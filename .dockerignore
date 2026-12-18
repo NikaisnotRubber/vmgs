@@ -1,0 +1,9 @@
+**
+!package.json
+!pnpm-lock.yaml
+!db/
+!db/**
+!src/
+!src/**
+!web/
+!web/**

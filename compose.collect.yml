@@ -1,0 +1,56 @@
+services:
+  explorer:
+    ports: !reset []
+    environment:
+      DDP_COLLECTION_ENABLED: "true"
+      DDP_PUBLIC_ORIGIN: ${DDP_PUBLIC_ORIGIN:?Set DDP_PUBLIC_ORIGIN to the browser HTTPS URL in .env}
+      AD_NETBIOS_DOMAIN: ${AD_NETBIOS_DOMAIN:?Set AD_NETBIOS_DOMAIN in .env}
+      DC_IP: ${DC_IP:?Set DC_IP in .env}
+      DNS_SUFFIX: ${DNS_SUFFIX:?Set DNS_SUFFIX in .env}
+      DDP_DNS_SERVERS: ${DDP_DNS_SERVERS:-}
+      ZENTERA_ONLINE_FIELD: ${ZENTERA_ONLINE_FIELD:-}
+      ZENTERA_ONLINE_VALUE: ${ZENTERA_ONLINE_VALUE:-online}
+      ZENTERA_OFFLINE_VALUE: ${ZENTERA_OFFLINE_VALUE:-offline}
+      DDP_ZCENTER_CA_BUNDLE: ${DDP_ZCENTER_CA_BUNDLE:-}
+      DDP_ZCENTER_INSECURE_TLS: ${DDP_ZCENTER_INSECURE_TLS:-false}
+    volumes:
+      - type: bind
+        source: ./credentials.json
+        target: /app/credentials.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./secrets
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+  proxy:
+    image: nginx:1.30-alpine
+    labels:
+      com.deltaww.vmgs.ddp.tls-sha256: ${DDP_TLS_SHA256:-}
+    depends_on:
+      explorer:
+        condition: service_healthy
+    ports:
+      - "${DDP_PROXY_BIND_ADDRESS:-0.0.0.0}:${DDP_PORT:-8787}:443"
+    volumes:
+      - type: bind
+        source: ./proxy.conf
+        target: /etc/nginx/conf.d/default.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./tls
+        target: /etc/nginx/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "-O", "/dev/null", "https://127.0.0.1/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped

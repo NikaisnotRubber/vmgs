@@ -1,0 +1,15 @@
+credentials.json
+.env
+.env.*
+!.env.example
+!.env.*.example
+secrets/
+tls/
+.ddp-ca/
+.ddp-deploy.*/
+node_modules/
+dist/
+*.log
+*.sqlite
+*.sqlite-*
+*.bak

@@ -1,0 +1,237 @@
+import type { Pool, PoolClient } from 'pg';
+import { insertUsers } from './db.ts';
+import { captureSnapshotUsers } from './sdp.ts';
+import type { Group, ServerScan } from './rpc.ts';
+import type { Account, Policy, VM, ZenteraUser, readInventory } from './zentera.ts';
+
+type Windows = {
+  scan(vm: VM): Promise<ServerScan>;
+  expand(scan: ServerScan, group: Group): Promise<{ users: Account[]; issues: string[] }>;
+};
+type Sources = {
+  discover(): Promise<ReturnType<typeof readInventory>>;
+  withWindows<T>(work: (windows: Windows) => Promise<T>): Promise<T>;
+  loadPolicies(report: (processed: number, total: number) => void): Promise<{ policies: Policy[]; users: ZenteraUser[] }>;
+};
+type Published = { status: 'SUCCESS' | 'PARTIAL'; diagnostics: Record<string, unknown> };
+export type SnapshotResult = { status: 'BUSY' | 'EXISTS' } | { id: string; status: 'SUCCESS' | 'PARTIAL' | 'FAILED' };
+export type CollectionPhase = 'PREPARE' | 'INVENTORY' | 'DOMAIN' | 'SCAN' | 'SAVE_RDP' | 'GROUPS' | 'POLICIES' | 'PUBLISH';
+export type CollectionProgress = (phase: CollectionPhase, counts?: {
+  processed: number; total: number; problems: number;
+}) => void;
+export type CollectionState = {
+  phase: CollectionPhase;
+  counts?: Parameters<CollectionProgress>[1];
+  status: 'RUNNING' | SnapshotResult['status'];
+  snapshotId?: string;
+  startedAt: number;
+  phaseStartedAt: number;
+  updatedAt: number;
+};
+
+export async function runSnapshot(pool: Pool, scheduledFor: string | null,
+  collect: (db: PoolClient, id: string) => Promise<Published>): Promise<SnapshotResult> {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const lock = await db.query<{ locked: boolean }>('SELECT pg_try_advisory_xact_lock(154213, 2) AS locked');
+    if (!lock.rows[0].locked) {
+      await db.query('ROLLBACK');
+      return { status: 'BUSY' };
+    }
+    const created = await db.query<{ id: string }>(`INSERT INTO snapshots (scheduled_for, status)
+      VALUES ($1, 'RUNNING') ON CONFLICT (scheduled_for) DO NOTHING RETURNING id`, [scheduledFor]);
+    if (!created.rows.length) {
+      await db.query('ROLLBACK');
+      return { status: 'EXISTS' };
+    }
+    const { id } = created.rows[0];
+    await db.query('SAVEPOINT import_data');
+    let result: { status: 'SUCCESS' | 'PARTIAL' | 'FAILED'; diagnostics: Record<string, unknown> };
+    try {
+      result = await collect(db, id);
+      await captureSnapshotUsers(db, id);
+    } catch (error) {
+      await db.query('ROLLBACK TO SAVEPOINT import_data');
+      result = { status: 'FAILED', diagnostics: {
+        error: error instanceof CollectionError ? error.message : '採集失敗，請檢查 zCenter、RPC 與 PostgreSQL 設定',
+      } };
+      console.error('快照採集失敗', error instanceof Error ? error.name : 'UnknownError',
+        typeof error === 'object' && error && 'code' in error ? error.code : '');
+    }
+    await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, finished_at=clock_timestamp() WHERE id=$1',
+      [id, result.status, result.diagnostics]);
+    await db.query('COMMIT');
+    return { id, status: result.status };
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  } finally {
+    db.release();
+  }
+}
+
+class CollectionError extends Error {}
+
+async function stage<T>(label: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof CollectionError) throw error;
+    throw new CollectionError(label, { cause: error });
+  }
+}
+
+async function updateVM(db: PoolClient, id: string, vm: VM, issues: string[], status = issues.length ? 'PARTIAL' : 'SCANNED') {
+  await db.query('UPDATE vms SET scan_status=$3, issues=$4 WHERE snapshot_id=$1 AND vm_id=$2',
+    [id, vm.vmId, status, JSON.stringify(issues.slice(0, 100))]);
+}
+
+async function savePrincipals(db: PoolClient, snapshot: string, vm: VM, scan: ServerScan) {
+  await insertUsers(db, snapshot, scan.principals.flatMap(p => p.kind === 'USER' ? [p.user] : []));
+  await db.query(`INSERT INTO rdp_principals (snapshot_id, vm_id, sid, principal_name, principal_kind, user_key, principal_source)
+    SELECT $1, $2, sid, name, kind, user_key, source FROM jsonb_to_recordset($3) AS r(sid text, name text, kind text, user_key text, source text)`,
+  [snapshot, vm.vmId, JSON.stringify(scan.principals.map(p => ({
+    sid: p.sid, name: p.name, kind: p.kind, user_key: p.kind === 'USER' ? p.user.accountKey : null,
+    source: p.sid.startsWith('S-1-5-32-') || (scan.localSid && p.sid.startsWith(scan.localSid + '-')) ||
+      (p.kind === 'USER' && p.user.accountKey.startsWith('local:')) ? 'Local' :
+      scan.adSid && p.sid.startsWith(scan.adSid + '-') ? 'ActiveDirectory' : null,
+  })))]);
+}
+
+type GroupMember = Account & { groupSid: string };
+
+async function saveGroupMembers(db: PoolClient, snapshot: string, vm: VM, members: GroupMember[]) {
+  if (!members.length) return;
+  await insertUsers(db, snapshot, [...new Map(members.map(member => [member.accountKey, member])).values()]);
+  await db.query(`INSERT INTO rdp_group_users (snapshot_id, vm_id, group_sid, user_key)
+    SELECT $1, $2, "groupSid", "accountKey" FROM jsonb_to_recordset($3) AS r("groupSid" text, "accountKey" text)
+    ON CONFLICT DO NOTHING`, [snapshot, vm.vmId, JSON.stringify(members)]);
+}
+
+async function savePolicies(db: PoolClient, snapshot: string, vms: VM[], policies: Policy[], users: ZenteraUser[]) {
+  const byId = new Map(vms.map(vm => [vm.vmId, vm]));
+  const byHost = new Map(vms.map(vm => [vm.hostKey, vm]));
+  await insertUsers(db, snapshot, users);
+  for (let offset = 0; offset < policies.length; offset += 250) {
+    const batch = policies.slice(offset, offset + 250);
+    const records = batch.map(({ policyId, name, roleId, roleName, status }) => ({ policyId, name, roleId, roleName, status }));
+    await db.query(`INSERT INTO policies (snapshot_id, policy_id, policy_name, role_id, role_name, policy_status)
+      SELECT $1, "policyId", name, "roleId", "roleName", status
+      FROM jsonb_to_recordset($2) AS p("policyId" text, name text, "roleId" text, "roleName" text, status text)`,
+    [snapshot, JSON.stringify(records)]);
+    const targets = batch.flatMap(policy => [...new Map(policy.targets.map(target => [
+      JSON.stringify([target.endServerId, target.hostname]), target,
+    ])).values()].map(target => {
+      // 有端點 ID 的 ACL 只用 ID 比對，保留未命中的原始目標。
+      const vm = target.endServerId ? byId.get(target.endServerId) : byHost.get(target.hostKey ?? '');
+      const status = !vm ? 'orphan' : vm.hostname.toLowerCase() === target.hostname.toLowerCase()
+        ? 'matched_exact' : 'matched_normalized';
+      return { ...target, policyId: policy.policyId, vmId: vm?.vmId, status };
+    }));
+    for (let start = 0; start < targets.length; start += 5000) {
+      await db.query(`INSERT INTO policy_targets (snapshot_id, policy_id, vm_id, target_end_server_id,
+        target_server_raw, target_server_key, target_match_status)
+        SELECT $1, "policyId", "vmId", "endServerId", hostname, "hostKey", status
+        FROM jsonb_to_recordset($2) AS r("policyId" text, "vmId" text, "endServerId" text, hostname text, "hostKey" text, status text)`,
+      [snapshot, JSON.stringify(targets.slice(start, start + 5000))]);
+    }
+  }
+  for (let start = 0; start < users.length; start += 500) {
+    const accounts = users.slice(start, start + 500).map(({ accountKey, roleIds }) => ({ accountKey, roleIds }));
+    await db.query(`INSERT INTO user_policies (snapshot_id, user_key, policy_id)
+      SELECT p.snapshot_id, u."accountKey", p.policy_id
+      FROM jsonb_to_recordset($2) AS u("accountKey" text, "roleIds" text[])
+      CROSS JOIN LATERAL unnest(u."roleIds") AS role(id)
+      JOIN policies p ON p.snapshot_id = $1 AND p.role_id = role.id
+      ON CONFLICT DO NOTHING`, [snapshot, JSON.stringify(accounts)]);
+  }
+}
+
+export async function collectInto(db: PoolClient, id: string, sources: Sources,
+  progress: CollectionProgress = () => {}): Promise<Published> {
+  progress('INVENTORY');
+  const inventory = await sources.discover();
+  const { vms, offline, rejected, onlineVerified } = inventory;
+  if (!vms.length && rejected.length) throw new CollectionError('沒有可安全辨識的 VM，請檢查主機名與 DNS 尾綴');
+  await db.query(`INSERT INTO vms (snapshot_id, vm_id, hostname, host_key, scan_status)
+    SELECT $1, "vmId", hostname, "hostKey", 'PENDING'
+    FROM jsonb_to_recordset($2) AS r("vmId" text, hostname text, "hostKey" text)`, [id, JSON.stringify(vms)]);
+
+  let failed = 0;
+  let incomplete = 0;
+  if (vms.length) {
+    progress('DOMAIN');
+    await stage('Windows RPC 採集失敗，請檢查 AD 認證、網域與 DNS 設定', () => sources.withWindows(async windows => {
+      const results = new Map<VM, ServerScan>();
+      let next = 0;
+      let processed = 0;
+      progress('SCAN', { processed, total: vms.length, problems: failed });
+      async function scanNext() {
+        while (next < vms.length) {
+          const vm = vms[next++];
+          try {
+            results.set(vm, await windows.scan(vm));
+          } catch {
+            failed++;
+          }
+          progress('SCAN', { processed: ++processed, total: vms.length, problems: failed });
+        }
+      }
+      await Promise.all([scanNext(), scanNext()]);
+      if (!results.size) throw new CollectionError('所有 VM 的 DNS 或 Windows RPC 查詢均失敗');
+
+      progress('SAVE_RDP');
+      for (const vm of vms) {
+        const scan = results.get(vm);
+        if (scan) await savePrincipals(db, id, vm, scan);
+        else await updateVM(db, id, vm, ['DNS_OR_RPC_FAILED'], 'FAILED');
+      }
+
+      // 直接成員寫入後才展開群組，兩個階段共享同一快照交易。
+      let groups = 0;
+      let groupProblems = 0;
+      const total = [...results.values()].reduce((sum, scan) =>
+        sum + scan.principals.filter(principal => principal.kind === 'GROUP').length, 0);
+      progress('GROUPS', { processed: 0, total, problems: 0 });
+      for (const vm of vms) {
+        const scan = results.get(vm);
+        if (!scan) continue;
+        scan.timeout = Date.now() + 180_000;
+        let members: GroupMember[] = [];
+        for (const group of scan.principals) {
+          if (group.kind !== 'GROUP') continue;
+          const { users, issues } = await windows.expand(scan, group);
+          if (issues.length) groupProblems++;
+          progress('GROUPS', { processed: ++groups, total, problems: groupProblems });
+          for (const user of users) members.push({ ...user, groupSid: group.sid });
+          if (members.length >= 5000) {
+            await saveGroupMembers(db, id, vm, members);
+            members = [];
+          }
+          scan.issues.push(...issues);
+        }
+        await saveGroupMembers(db, id, vm, members);
+        if (scan.issues.length) incomplete++;
+        await updateVM(db, id, vm, scan.issues);
+      }
+    }));
+  }
+  progress('POLICIES');
+  const { policies, users } = await stage('zCenter Policy、ACL 或使用者角色採集失敗', () =>
+    sources.loadPolicies((processed, total) => progress('POLICIES', { processed, total, problems: 0 })));
+  progress('PUBLISH');
+  await savePolicies(db, id, vms, policies, users);
+  return { status: failed || incomplete || rejected.length ? 'PARTIAL' : 'SUCCESS', diagnostics: {
+    scannedScope: onlineVerified ? 'ONLINE' : 'INVENTORY', principalSourceRecorded: true, candidateVms: vms.length,
+    offlineVms: offline, failedVms: failed, incompleteVms: incomplete,
+    rejectedVms: rejected.length, rejected: rejected.slice(0, 100),
+  } };
+}
+
+export async function collectSources(db: PoolClient, id: string, sources: Sources, progress?: CollectionProgress) {
+  return collectInto(db, id, {
+    ...sources,
+    discover: () => stage('VM 清單無法使用，請檢查 zCenter 與清單設定', sources.discover),
+  }, progress);
+}

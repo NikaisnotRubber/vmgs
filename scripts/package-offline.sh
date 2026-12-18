@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+version=${1:-$(sed -nE 's/^  "version": "([^"]+)",$/\1/p' package.json)}
+if [[ $# -gt 1 || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-][a-zA-Z0-9.-]+)?$ ]]; then
+  printf '用法：%s [版本]\n' "$0" >&2
+  exit 2
+fi
+
+bundle="ddp-explorer-$version-linux-amd64-offline"
+output=${DDP_PACKAGE_DIR:-"$PWD/dist"}
+mkdir -p -- "$output"
+output=$(cd -- "$output" && pwd)
+docker info --format '{{.ServerVersion}}' >/dev/null
+
+work=$(mktemp -d "$output/.ddp-package.XXXXXXXX")
+trap 'find "$work" -depth -delete' EXIT
+release="$work/$bundle"
+mkdir -p -- "$release/images" "$release/tools"
+
+export DDP_IMAGE_TAG="$version" DOCKER_DEFAULT_PLATFORM=linux/amd64
+docker compose --env-file .env.example build --pull explorer
+docker pull --platform linux/amd64 postgres:16
+docker pull --platform linux/amd64 nginx:1.30-alpine
+docker image save --platform linux/amd64 -o "$release/images/ddp-explorer-$version.tar" "ddp-explorer:$version"
+docker image save --platform linux/amd64 -o "$release/images/postgres-16.tar" postgres:16
+docker image save --platform linux/amd64 -o "$release/images/nginx-1.30-alpine.tar" nginx:1.30-alpine
+chmod 644 "$release"/images/*.tar
+
+compose_version=v2.40.3
+compose_url="https://github.com/docker/compose/releases/download/$compose_version/docker-compose-linux-x86_64"
+compose_source="https://raw.githubusercontent.com/docker/compose/$compose_version"
+curl --fail --silent --show-error --location "$compose_url" --output "$release/tools/docker-compose"
+curl --fail --silent --show-error --location "$compose_url.sha256" --output "$work/compose.sha256"
+read -r expected _ < "$work/compose.sha256"
+printf '%s  %s\n' "$expected" "$release/tools/docker-compose" | sha256sum --check
+chmod 755 "$release/tools/docker-compose"
+for file in LICENSE NOTICE; do
+  curl --fail --silent --show-error --location "$compose_source/$file" --output "$release/tools/docker-compose.$file"
+done
+
+# 跟隨開發用 Compose 的設定，離線套件只允許使用本機映像。
+sed -e '/^    build: \.$/d' \
+  -e "s|^    image: ddp-explorer:.*|    image: ddp-explorer:$version|" \
+  -e '/^    image: /a\    pull_policy: never' docker-compose.yml > "$release/docker-compose.yml"
+sed -e '/^    image: /a\    pull_policy: never' compose.collect.yml > "$release/compose.collect.yml"
+cp -- .env.example credentials.example.json proxy.conf "$release/"
+install -m 755 scripts/deploy.sh "$release/deploy.sh"
+sed -e "s/^VERSION=.*/VERSION=$version/" -e '/^<!-- end-offline-guide -->$/,$d' docs/offline-deployment.md > "$release/README.md"
+"$release/tools/docker-compose" --project-directory "$release" --env-file "$release/.env.example" config -q
+AD_NETBIOS_DOMAIN=EXAMPLE DC_IP=192.0.2.1 DNS_SUFFIX=example.test DDP_PUBLIC_ORIGIN=https://192.0.2.10:8787 \
+  "$release/tools/docker-compose" --project-directory "$release" --env-file "$release/.env.example" \
+  -f "$release/docker-compose.yml" -f "$release/compose.collect.yml" config -q
+
+tar -C "$work" -czf "$work/$bundle.tar.gz" "$bundle"
+(cd -- "$work" && sha256sum --binary "$bundle.tar.gz" > "$bundle.tar.gz.sha256")
+chmod 644 "$work/$bundle.tar.gz" "$work/$bundle.tar.gz.sha256"
+mv -- "$work/$bundle.tar.gz" "$work/$bundle.tar.gz.sha256" "$output/"
+printf '%s\n' "$output/$bundle.tar.gz" "$output/$bundle.tar.gz.sha256"

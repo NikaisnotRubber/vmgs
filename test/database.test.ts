@@ -1,0 +1,312 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createServer } from 'node:http';
+import { database, migrate } from '../src/db.ts';
+import { collectInto, runSnapshot } from '../src/snapshot.ts';
+import { queryGrants, queryUsers, queryValues, searchFilters, memberDetail, memberNames, serverDetail, summary } from '../src/search.ts';
+import { editRequest, listRequests, updateUserStatus } from '../src/sdp.ts';
+import { Sessions } from '../src/session.ts';
+import type { Account, Policy } from '../src/zentera.ts';
+import type { ServerScan } from '../src/rpc.ts';
+import type { PoolClient } from 'pg';
+import type { CollectionProgress } from '../src/snapshot.ts';
+
+const john: Account = { accountKey: 'ad\\john.doe', username: 'john.doe' };
+const mary: Account = { accountKey: 'ad\\mary.doe', username: 'mary.doe' };
+const localJohn: Account = { accountKey: 'local:vm2\\john.doe', username: 'john.doe' };
+const vms = [{ vmId: 'server-1', hostKey: 'vm1', hostname: 'VM1' }, { vmId: 'server-2', hostKey: 'vm2', hostname: 'VM2' }];
+const group = { sid: 'S-1-5-21-111-1', name: 'AD\\Remote Group', kind: 'GROUP', type: 2 } as const;
+const policies: Policy[] = ['allow-john', 'allow-mary', 'offline-policy'].map((name, i) => ({
+  policyId: name, roleId: 'role-' + i, roleName: 'Role ' + i, name, status: 'Active',
+  targets: [
+    { endServerId: i === 2 ? 'not-in-inventory' : 'server-1', hostKey: 'vm1', hostname: 'VM1' },
+    ...(i === 2 ? [] : [{ endServerId: 'server-2', hostKey: 'vm2', hostname: 'VM2' }]),
+  ],
+}));
+const fakeSources = {
+  discover: async () => ({ vms, offline: 1, rejected: [], onlineVerified: true }),
+  withWindows: async <T>(work: (source: {
+    scan: (vm: typeof vms[number]) => Promise<ServerScan>;
+    expand: () => Promise<{ users: Account[]; issues: string[] }>;
+  }) => Promise<T>) => work({
+    scan: async vm => ({
+      hostKey: vm.hostKey, address: '192.0.2.1', localSid: 'S-1-5-21-222', adSid: 'S-1-5-21-111',
+      timeout: 0, names: new Map(), issues: [],
+      principals: vm.hostKey === 'vm1'
+        ? [group, { sid: 'S-1-5-21-111-4', name: 'AD\\mary.doe', kind: 'USER', user: mary }]
+        : [{ sid: 'S-1-5-21-222-4', name: 'VM2\\john.doe', kind: 'USER', user: localJohn }],
+    }),
+    expand: async () => ({ users: [john], issues: [] }),
+  }),
+  loadPolicies: async () => ({ policies, users: [{ ...john, roleIds: ['role-0', 'role-2'] }, { ...mary, roleIds: ['role-1'] }] }),
+};
+
+test('VM scan replaces a finished worker while another VM is still waiting', { timeout: 1500 }, async () => {
+  const nextVM = { vmId: 'server-3', hostKey: 'vm3', hostname: 'VM3' };
+  let releaseSlowVM!: () => void;
+  const slowVM = new Promise<void>(resolve => { releaseSlowVM = resolve; });
+  let running = 0;
+  let maxRunning = 0;
+  const progress: Parameters<CollectionProgress>[] = [];
+  const db = { query: async () => ({ rows: [] }) } as unknown as PoolClient;
+  const result = await collectInto(db, '1', {
+    ...fakeSources,
+    discover: async () => ({ vms: [...vms, nextVM], offline: 0, rejected: [], onlineVerified: true }),
+    withWindows: work => fakeSources.withWindows(windows => work({
+      ...windows,
+      scan: async vm => {
+        maxRunning = Math.max(maxRunning, ++running);
+        try {
+          if (vm === vms[0]) await slowVM;
+          if (vm === vms[1]) throw new Error('fixture timeout');
+          if (vm === nextVM) releaseSlowVM();
+          return await windows.scan(vm);
+        } finally {
+          running--;
+        }
+      },
+    })),
+  }, (...event) => progress.push(event));
+  assert.equal(maxRunning, 2);
+  assert.equal(result.status, 'PARTIAL');
+  assert.equal(result.diagnostics.failedVms, 1);
+  assert.deepEqual(progress.filter(([phase]) => phase === 'SCAN').map(([, counts]) => counts), [
+    { processed: 0, total: 3, problems: 0 }, { processed: 1, total: 3, problems: 1 },
+    { processed: 2, total: 3, problems: 1 }, { processed: 3, total: 3, problems: 1 },
+  ]);
+  assert.deepEqual(progress.filter(([phase]) => phase === 'GROUPS').at(-1)?.[1],
+    { processed: 1, total: 1, problems: 0 });
+});
+
+test('PostgreSQL collection requires the policy, VM, group and user to agree', {
+  skip: !process.env.DDP_TEST_POSTGRES,
+}, async () => {
+  const pool = database();
+  try {
+    await migrate(pool, process.env.DDP_SQL_PASSWORD);
+    const slot = new Date().toISOString();
+    const result = await runSnapshot(pool, slot, (db, id) => collectInto(db, id, fakeSources));
+    assert.equal(result.status, 'SUCCESS');
+    if (!('id' in result)) throw new Error('沒有快照 ID');
+    const snapshot = result.id;
+    assert.equal((await runSnapshot(pool, slot, (db, id) => collectInto(db, id, fakeSources))).status, 'EXISTS');
+
+    const johnRows = await queryGrants(pool, snapshot, searchFilters(new URLSearchParams('member=john.doe&member_mode=exact')));
+    assert.deepEqual(johnRows.rows.map(r => [r.policy_name, r.ps_computer_name, r.group_name]), [['allow-john', 'VM1', 'Remote Group']]);
+    assert.equal(johnRows.rows[0].principal_source, 'ActiveDirectory');
+    assert.equal(johnRows.rows[0].target_count, 2);
+    assert.equal((await memberNames(pool, snapshot, 'server-1', group.sid)).value, 'john.doe');
+    assert.equal((await queryGrants(pool, snapshot, searchFilters(new URLSearchParams({ filters: JSON.stringify({target_count:{include:[1]}}) })))).rows.every(row => row.target_count === 1), true);
+    const maryRows = await queryGrants(pool, snapshot, searchFilters(new URLSearchParams('member=mary.doe&member_mode=exact')));
+    assert.deepEqual(maryRows.rows.map(r => [r.policy_name, r.object_class]), [['allow-mary', 'USER']]);
+    const invalid = await queryGrants(pool, snapshot, searchFilters(new URLSearchParams('member=john.doe&policy=allow-mary')));
+    assert.equal(invalid.total, 0);
+    const accounts = await queryUsers(pool, snapshot, searchFilters(new URLSearchParams('page_size=1')));
+    assert.equal(accounts.total, 2);
+    assert.equal(accounts.page_count, 2);
+    assert.deepEqual(accounts.rows.map(row => [row.member_name, row.relations.length]), [['john.doe', 1]]);
+    const selected = await queryUsers(pool, snapshot, searchFilters(new URLSearchParams('member=john.doe&ps=VM1')));
+    assert.equal(selected.total, 1);
+    assert.equal(selected.rows[0].relations[0].matched, true);
+    const candidates = await queryValues(pool, snapshot, new URLSearchParams({ column: 'group_name',
+      filters: JSON.stringify({ group_name: { include: ['missing'] } }), member: 'john.doe' }));
+    assert.deepEqual(candidates.values, ['Remote Group']);
+    const exact = await queryGrants(pool, snapshot, searchFilters(new URLSearchParams('policy=offline-policy')));
+    assert.equal(exact.rows[0].target_match_status, 'orphan');
+    assert.deepEqual((await memberDetail(pool, snapshot, 'john.doe')).rows.map(r => r.policy_name), ['allow-john']);
+    assert.deepEqual((await serverDetail(pool, snapshot, 'vm2')).grants, []);
+
+    // 同一帳號在第二台 VM 有授權時，只有上方帳號搜尋會帶出未命中的關聯。
+    await pool.query(`INSERT INTO rdp_principals(snapshot_id, vm_id, sid, principal_name, principal_kind, user_key)
+      VALUES ($1, 'server-2', 'fixture-ad-john', 'AD\\john.doe', 'USER', $2)`, [snapshot, john.accountKey]);
+    const context = await queryUsers(pool, snapshot, searchFilters(new URLSearchParams('member=john.doe&ps=VM1')));
+    assert.deepEqual(context.rows[0].relations.map(row => [row.ps_computer_name, row.matched]), [['VM1', true], ['VM2', false]]);
+    const onlyVM = await queryUsers(pool, snapshot, searchFilters(new URLSearchParams('ps=VM1')));
+    assert(onlyVM.rows.every(row => row.relations.every(relation => relation.ps_computer_name === 'VM1')));
+
+    const failed = await runSnapshot(pool, null, async (db, id) => {
+      await db.query("INSERT INTO vms VALUES ($1, 'partial', 'PARTIAL', 'partial', 'PENDING', '[]')", [id]);
+      throw new Error('模擬故障');
+    });
+    assert.equal(failed.status, 'FAILED');
+    assert.equal((await pool.query("SELECT FROM vms WHERE vm_id = 'partial'")).rowCount, 0);
+  } finally {
+    await pool.end();
+  }
+});
+
+test('HTTP serves verified grants, exports and the operator-only SQL console', {
+  skip: !process.env.DDP_TEST_POSTGRES,
+}, async () => {
+  const { createApp } = await import('../src/http.ts');
+  const { default: ExcelJS } = await import('exceljs');
+  const pool = database();
+  const reader = database({ ...process.env, DDP_SQL_PASSWORD: 'temporary-test-reader' }, true);
+  const directory = createServer((_req, res) => res.end('<dl><dt>帳號</dt><dd>john.doe</dd><dt>CN</dt><dd>Demo User</dd><dt>FirstName</dt><dd>Demo</dd><dt>LastName</dt><dd>User</dd></dl>'));
+  await new Promise<void>(resolve => directory.listen(0, '127.0.0.1', resolve));
+  const directoryAddress = directory.address();
+  if (!directoryAddress || typeof directoryAddress === 'string') throw new Error('測試人員目錄未啟動');
+  const operatorToken = 'temporary-test-operator';
+  let started = false;
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const app = createApp(pool, {
+    operatorToken, sqlReader: reader,
+    profile: { domain: 'ad', url: new URL('http://127.0.0.1:' + directoryAddress.port) },
+    isCollecting: () => started,
+    collection: {
+      sessions: new Sessions(),
+      verify: async credentials => {
+        assert.deepEqual(credentials, { username: 'john.doe', password: 'fixture-password' });
+      },
+      start: credentials => {
+        assert.deepEqual(credentials, { username: 'john.doe', password: 'fixture-password' });
+        if (started) return null;
+        started = true;
+        return gate.then(() => runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources)))
+          .finally(() => { started = false; });
+      },
+    },
+  });
+  try {
+    await migrate(pool, 'temporary-test-reader');
+    const result = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
+    if (!('id' in result) || result.status !== 'SUCCESS') throw new Error('快照未建立');
+    await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
+    const address = app.address();
+    if (!address || typeof address === 'string') throw new Error('HTTP 服務未啟動');
+    const origin = 'http://127.0.0.1:' + address.port;
+    const at = (path: string) => origin + path;
+    const login = await fetch(at('/api/session/login'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ username: 'john.doe', password: 'fixture-password' }),
+    });
+    assert.equal(login.status, 200);
+    const cookie = login.headers.get('set-cookie')?.split(';')[0];
+    assert(cookie);
+    const go = (path: string) => fetch(at(path), { headers: { cookie } });
+    const home = await go('/');
+    assert.match(await home.text(), /授權查詢/);
+    assert.equal((await go('/api/health')).status, 200);
+    assert.equal((await go('/credentials.json')).status, 404);
+    assert.equal((await go('/api/sdp/sync')).status, 404);
+    const filters = '?dataset=' + result.id + '&member=john.doe&member_mode=exact';
+    const response = await (await go('/api/query' + filters)).json();
+    assert.deepEqual(response.rows.map((row: { policy_name: string }) => row.policy_name), ['allow-john']);
+    const grouped = await (await go('/api/query' + filters + '&view=users')).json();
+    assert.equal(grouped.total, 1);
+    assert.equal(grouped.rows[0].relations[0].policy_name, 'allow-john');
+    assert.equal((await go('/api/query' + filters + '&source=all')).status, 403);
+    assert.equal((await fetch(at('/api/query' + filters + '&source=all'), { headers: {cookie, 'X-SDP-Request': '1'} })).status, 200);
+    const legacy = await (await go('/api/member-profile?dataset=' + result.id + '&key=john.doe')).json();
+    assert.equal(legacy.profile.name, 'Demo User');
+    assert.equal(legacy.profile.firstName, undefined);
+    const profileBody = JSON.stringify({dataset: result.id, accounts: [john.accountKey]});
+    const profileHeaders = {'Content-Type': 'application/json', Origin: origin, cookie};
+    assert.equal((await fetch(at('/api/snapshot/users'), { method: 'POST', headers: profileHeaders, body: profileBody })).status, 403);
+    const localProfile = await fetch(at('/api/snapshot/users'), {method: 'POST', headers: {...profileHeaders, 'X-SDP-Request': '1'}, body: profileBody});
+    assert.equal(localProfile.status, 200);
+    assert.equal((await localProfile.json()).users[john.accountKey].firstName, 'Demo');
+    const reports = await (await go('/api/reports/orphans?dataset=' + result.id)).json();
+    assert.deepEqual(reports.rows.map((row: { target_server_raw: string }) => row.target_server_raw), ['VM1']);
+    const csv = await (await go('/api/export.csv' + filters)).text();
+    assert.match(csv, /"allow-john","VM1","Remote Group","john.doe"/);
+    assert.doesNotMatch(csv, /allow-mary/);
+    const xlsx = await go('/api/export.xlsx' + filters);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(await xlsx.arrayBuffer());
+    const rows = workbook.getWorksheet('access_grant');
+    assert.equal(rows?.rowCount, 2);
+    assert.deepEqual([rows?.getCell('A2').text, rows?.getCell('D2').text], ['allow-john', 'john.doe']);
+
+    const post = (path: string, body: unknown, token?: string) => fetch(at(path), {
+      method: 'POST', headers: {
+        'Content-Type': 'application/json', Origin: origin, cookie,
+        ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    assert.equal((await post('/api/snapshot/collect', {}, 'invalid')).status, 403);
+    const accepted = await post('/api/snapshot/collect', {}, operatorToken);
+    assert.equal(accepted.status, 202);
+    const { jobId } = await accepted.json();
+    const jobUrl = '/api/snapshot/collect/' + jobId;
+    assert.deepEqual(await (await go(jobUrl)).json(), { status: 'RUNNING' });
+    assert.equal((await post('/api/snapshot/collect', {}, operatorToken)).status, 409);
+    release();
+    let job = await (await go(jobUrl)).json();
+    for (let attempt = 0; job.status === 'RUNNING' && attempt < 100; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      job = await (await go(jobUrl)).json();
+    }
+    assert.equal(job.status, 'SUCCESS');
+    assert.notEqual(job.id, result.id);
+    const manual = await (await go('/api/query?dataset=' + job.id + '&member=john.doe&member_mode=exact')).json();
+    assert.deepEqual(manual.rows.map((row: { policy_name: string }) => row.policy_name), ['allow-john']);
+    assert.equal((await post('/api/sql', { sql: 'SELECT 1' })).status, 403);
+    const sql = await post('/api/sql', { sql: "SELECT current_user, current_setting('transaction_read_only')" }, operatorToken);
+    assert.equal(sql.status, 200);
+    assert.deepEqual((await sql.json()).rows, [['ddp_sql_reader', 'on']]);
+    const limited = await post('/api/sql', { sql: 'SELECT generate_series(1,4)', limit: 2 }, operatorToken);
+    assert.equal(limited.status, 200);
+    assert.deepEqual((await limited.json()).rows, [[1],[2]]);
+    assert.equal((await post('/api/sql', { sql: 'SELECT * FROM snapshot_user_sdp' }, operatorToken)).status, 400);
+    assert.equal((await post('/api/sql', { sql: 'SELECT * FROM v_access_grant; DELETE FROM vms' }, operatorToken)).status, 400);
+  } finally {
+    release();
+    app.close();
+    directory.close();
+    await Promise.all([pool.end(), reader.end()]);
+  }
+});
+
+test('Existing SDP data, edits and cross-snapshot status keep pending requests outside authorization', {
+  skip: !process.env.DDP_TEST_POSTGRES,
+}, async () => {
+  const pool = database();
+  try {
+    await migrate(pool);
+    const first = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
+    if (!('id' in first)) throw new Error('快照未建立');
+    const candidate = { account: 'john.doe', bg: 'TEST', bu: 'Test BU', vm: 'VM1',
+      policy_name: 'Requested Role', group_name: 'Requested Group', nb_hostnames: ['NB1', 'nb1', 'NB2'] };
+    await pool.query(`INSERT INTO sdp_user (snapshot_id,user_key,account,bg,nb_hostnames) VALUES ($1,$2,'john.doe','TEST',ARRAY['NB1','NB2'])`, [first.id, john.accountKey]);
+    await pool.query(`INSERT INTO sdp_vm VALUES ($1,'vm1','VM1'),($1,'vm2','VM2')`, [first.id]);
+    await pool.query(`INSERT INTO sdp_request (snapshot_id,request_id,user_key,bg,bu,host_key)
+      VALUES ($1,'0001',$2,'TEST','Test BU','vm1'),($1,'0002',$2,'TEST','Test BU','vm2')`, [first.id, john.accountKey]);
+    await pool.query(`INSERT INTO sdp_request_match (request_fk,policy_name,group_name)
+      SELECT id,'Requested Role','Requested Group' FROM sdp_request WHERE snapshot_id=$1`, [first.id]);
+    assert.equal((await summary(pool, first.id, true)).sdp_pairs, 2);
+    assert.equal((await queryGrants(pool, first.id, searchFilters(new URLSearchParams('source=sdp')), true)).total, 2);
+    assert.equal((await queryGrants(pool, first.id, searchFilters(new URLSearchParams('source=all&target_match_status=matched_exact')), true)).rows.some(row => row.record_source === 'sdp_request'), false);
+    assert.deepEqual((await memberDetail(pool, first.id, 'john.doe')).rows.map(row => row.policy_name), ['allow-john']);
+
+    const row = (await listRequests(pool, first.id)).rows[0];
+    await editRequest(pool, first.id, row.edit, {...candidate, vm: row.hostname, nb_hostnames: ['NB3']}, 'ad', '');
+    assert((await listRequests(pool, first.id)).rows.every(item => item.nb_hostnames.join(',') === 'NB3'));
+    await assert.rejects(() => editRequest(pool, first.id, row.edit, candidate, 'ad', ''), /申請已變更/);
+
+    await assert.rejects(() => updateUserStatus(pool, first.id, john.accountKey, 'Pending', 'Active', null), /必須填寫/);
+    await updateUserStatus(pool, first.id, john.accountKey, 'Pending', 'Active', '2026-12-19T10:15:00+08:00');
+    await assert.rejects(() => updateUserStatus(pool, first.id, john.accountKey, 'Inactive', 'Active', null), /已變更/);
+    const second = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
+    if (!('id' in second)) throw new Error('快照未建立');
+    const userFilter = searchFilters(new URLSearchParams('member=john.doe'));
+    const user = (await queryUsers(pool, second.id, userFilter, true)).rows[0];
+    assert.equal(user.status, 'Pending');
+    assert.deepEqual(user.sdp_request_ids, ['0001', '0002']);
+    assert.deepEqual(user.nb_hostnames, ['NB3']);
+    assert.equal((await queryUsers(pool, second.id, userFilter)).rows[0].sdp_request_ids, undefined);
+    await updateUserStatus(pool, second.id, john.accountKey, 'Active', 'Pending', null);
+    assert.equal((await queryUsers(pool, first.id, userFilter)).rows[0].reinstated_time, null);
+
+    await pool.query(`DELETE FROM sdp_request WHERE snapshot_id=$1 AND request_id='0001'`, [first.id]);
+    assert.equal((await listRequests(pool, first.id)).rows.length, 1);
+    await pool.query(`DELETE FROM sdp_request WHERE snapshot_id=$1`, [first.id]);
+    await pool.query(`INSERT INTO sdp_import_state (snapshot_id) VALUES ($1)`, [first.id]);
+    const third = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
+    if (!('id' in third)) throw new Error('快照未建立');
+    assert.equal((await queryUsers(pool, third.id, userFilter, true)).rows[0].sdp_request_ids, null);
+    assert.deepEqual((await queryUsers(pool, second.id, userFilter, true)).rows[0].sdp_request_ids, ['0001', '0002']);
+  } finally { await pool.end(); }
+});

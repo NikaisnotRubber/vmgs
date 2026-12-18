@@ -1,0 +1,22 @@
+{
+  "name": "vmgs",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/main.ts",
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "exceljs": "4.4.0",
+    "pg": "8.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.12.0",
+    "@types/pg": "8.18.0",
+    "typescript": "5.9.3"
+  }
+}

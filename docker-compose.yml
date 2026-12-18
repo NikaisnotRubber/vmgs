@@ -1,0 +1,48 @@
+name: ddp-explorer
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ddp_explorer}
+      POSTGRES_USER: ${POSTGRES_USER:-ddp_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  explorer:
+    image: ddp-explorer:${DDP_IMAGE_TAG:-1.1.0}
+    build: .
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-ddp_explorer}
+      POSTGRES_USER: ${POSTGRES_USER:-ddp_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      DDP_OPERATOR_TOKEN: ${DDP_OPERATOR_TOKEN:-}
+      DDP_SQL_PASSWORD: ${DDP_SQL_PASSWORD:-}
+      DDP_USER_INFO_URL: ${DDP_USER_INFO_URL:-}
+      AD_NETBIOS_DOMAIN: ${AD_NETBIOS_DOMAIN:-}
+      DDP_COLLECTION_ENABLED: ${DDP_COLLECTION_ENABLED:-true}
+      DDP_PUBLIC_ORIGIN: ${DDP_PUBLIC_ORIGIN:-}
+      TZ: Asia/Taipei
+    ports:
+      - "${DDP_BIND_ADDRESS:-127.0.0.1}:${DDP_PORT:-8787}:8787"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
