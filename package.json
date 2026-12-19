@@ -4,17 +4,22 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.23.0",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24",
+    "bun": ">=1.4.5"
+  },
   "scripts": {
-    "start": "node src/main.ts",
+    "start": "bun --no-env-file src/main.ts",
     "check": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "bun --no-env-file test test/*.test.ts"
   },
   "dependencies": {
     "exceljs": "4.4.0",
+    "hono": "5.0.3",
     "pg": "8.20.0"
   },
   "devDependencies": {
+    "@types/bun": "1.4.5",
     "@types/node": "24.12.0",
     "@types/pg": "8.18.0",
     "typescript": "5.9.3"

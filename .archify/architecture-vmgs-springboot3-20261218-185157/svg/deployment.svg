@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" role="img" aria-label="VMGS Explorer｜部署、設定與交付架構">
+<style>
+      svg { font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, -apple-system, sans-serif; }
+      .svg-bg { fill: #0a1424; }
+      .svg-grid { stroke: rgba(148, 163, 184, 0.08); stroke-width: 1; }
+      .region-box { fill: rgba(15, 29, 50, 0.48); stroke: rgba(251, 191, 36, 0.55); stroke-width: 2; stroke-dasharray: 10 6; }
+      .lane-box { fill: rgba(15, 29, 50, 0.45); stroke: rgba(56, 189, 248, 0.4); stroke-width: 1.8; stroke-dasharray: 8 6; }
+      .lane-box-exception { fill: rgba(60, 18, 34, 0.34); stroke: rgba(251, 113, 133, 0.55); stroke-width: 1.8; stroke-dasharray: 8 6; }
+      .region-title { fill: #fbbf24; font-size: 16px; font-weight: 700; }
+      .lane-title { fill: #7dd3fc; font-size: 16px; font-weight: 700; }
+      .lane-title-exception { fill: #fda4af; font-size: 16px; font-weight: 700; }
+      .node-rect { stroke-width: 2.2; }
+      .node-emphasis { stroke-width: 3.2; }
+      .node-frontend { fill: #102a42; stroke: #38bdf8; }
+      .node-backend { fill: #0e2e2b; stroke: #34d399; }
+      .node-database { fill: #231e47; stroke: #a78bfa; }
+      .node-security { fill: #3b172a; stroke: #fb7185; }
+      .node-external { fill: #1b2536; stroke: #94a3b8; }
+      .node-title { fill: #f8fafc; font-size: 20px; font-weight: 700; }
+      .node-sub { fill: #cbd5e1; font-size: 14px; font-weight: 500; }
+      .drill-badge { fill: rgba(52, 211, 153, 0.2); stroke: #34d399; stroke-width: 1.6; }
+      .drill-icon { fill: none; stroke: #34d399; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+      .node-drillable-halo { fill: none; stroke: rgba(52, 211, 153, 0.28); stroke-width: 6; }
+      .edge-default { stroke: #94a3b8; stroke-width: 2.4; fill: none; }
+      .edge-emphasis { stroke: #34d399; stroke-width: 3; fill: none; }
+      .edge-security { stroke: #fb7185; stroke-width: 2.6; stroke-dasharray: 7 5; fill: none; }
+      .edge-dashed { stroke: #a78bfa; stroke-width: 2.4; stroke-dasharray: 7 5; fill: none; }
+      .edge-pill { fill: #0d1a2e; stroke: rgba(148, 163, 184, 0.45); stroke-width: 1.2; }
+      .edge-label { fill: #e2e8f0; font-size: 13.5px; font-weight: 600; }
+    </style>
+<defs>
+    <marker id="arrow-default" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arrow-emphasis" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrow-security" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="#fb7185"/>
+    </marker>
+    <marker id="arrow-dashed" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="#a78bfa"/>
+    </marker>
+    <pattern id="bp-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" class="svg-grid"/>
+    </pattern>
+  </defs>
+<g class="diagram-region">
+      <rect x="316" y="40" width="932" height="324" rx="14" class="region-box"/>
+      <text x="334" y="68" class="region-title">Ubuntu 主機 · Docker Compose 私有網路</text>
+    </g>
+<g class="diagram-edge" data-edge-id="c-n" data-from="clients" data-to="nginx">
+      <path d="M 264 192 L 348 192" class="edge-security" marker-end="url(#arrow-security)"/>
+
+      <rect x="272" y="161" width="68" height="26" rx="7" class="edge-pill"/>
+      <text x="306" y="179" text-anchor="middle" class="edge-label">HTTPS</text>
+</g>
+<g class="diagram-edge" data-edge-id="n-b" data-from="nginx" data-to="boot">
+      <path d="M 560 192 L 612 192" class="edge-emphasis" marker-end="url(#arrow-emphasis)"/>
+
+      <rect x="546" y="105" width="80" height="26" rx="7" class="edge-pill"/>
+      <text x="586" y="123" text-anchor="middle" class="edge-label">內部轉發</text>
+</g>
+<g class="diagram-edge" data-edge-id="b-db" data-from="boot" data-to="db">
+      <path d="M 856 192 L 912 192" class="edge-emphasis" marker-end="url(#arrow-emphasis)"/>
+
+      <rect x="844" y="105" width="80" height="26" rx="7" class="edge-pill"/>
+      <text x="884" y="123" text-anchor="middle" class="edge-label">資料存取</text>
+</g>
+<g class="diagram-edge" data-edge-id="cfg-n" data-from="config" data-to="nginx">
+      <path d="M 520 456 L 520 366 Q 520 352 506 352 L 468 352 Q 454 352 454 338 L 454 248" class="edge-security" marker-end="url(#arrow-security)"/>
+
+      <rect x="444.5" y="339" width="85" height="26" rx="7" class="edge-pill"/>
+      <text x="487" y="357" text-anchor="middle" class="edge-label">TLS 憑證</text>
+</g>
+<g class="diagram-edge" data-edge-id="cfg-b" data-from="config" data-to="boot">
+      <path d="M 520 456 L 520 366 Q 520 352 534 352 L 720 352 Q 734 352 734 338 L 734 248" class="edge-security" marker-end="url(#arrow-security)"/>
+
+      <rect x="564.5" y="339" width="125" height="26" rx="7" class="edge-pill"/>
+      <text x="627" y="357" text-anchor="middle" class="edge-label">設定與 Secret</text>
+</g>
+<g class="diagram-edge" data-edge-id="b-in" data-from="boot" data-to="intranet">
+      <path d="M 734 248 L 734 338 Q 734 352 748 352 L 972 352 Q 986 352 986 366 L 986 456" class="edge-dashed" marker-end="url(#arrow-dashed)"/>
+
+      <rect x="820" y="339" width="80" height="26" rx="7" class="edge-pill"/>
+      <text x="860" y="357" text-anchor="middle" class="edge-label">資料收集</text>
+</g>
+<g class="diagram-edge" data-edge-id="del-cfg" data-from="delivery" data-to="config">
+      <path d="M 300 512 L 348 512" class="edge-default" marker-end="url(#arrow-default)"/>
+
+      <rect x="276.5" y="425" width="95" height="26" rx="7" class="edge-pill"/>
+      <text x="324" y="443" text-anchor="middle" class="edge-label">交付與設定</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="clients" aria-label="內網 Client：瀏覽器 / 整合系統">
+  <rect x="32" y="136" width="232" height="112" rx="12" class="node-rect node-frontend"/>
+      <text x="148" y="184" text-anchor="middle" class="node-title">內網 Client</text>
+  <text x="148" y="211" text-anchor="middle" class="node-sub">瀏覽器 / 整合系統</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="nginx" aria-label="Nginx 容器：對外 HTTPS 入口">
+  <rect x="348" y="136" width="212" height="112" rx="12" class="node-rect node-security"/>
+      <text x="454" y="184" text-anchor="middle" class="node-title">Nginx 容器</text>
+  <text x="454" y="211" text-anchor="middle" class="node-sub">對外 HTTPS 入口</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="boot" aria-label="Spring Boot 容器：核心應用服務">
+  <rect x="612" y="136" width="244" height="112" rx="12" class="node-rect node-backend node-emphasis"/>
+      <text x="734" y="184" text-anchor="middle" class="node-title">Spring Boot 容器</text>
+  <text x="734" y="211" text-anchor="middle" class="node-sub">核心應用服務</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="db" aria-label="PostgreSQL 16：主要資料庫與保存區">
+  <rect x="912" y="136" width="304" height="112" rx="12" class="node-rect node-database"/>
+      <text x="1064" y="184" text-anchor="middle" class="node-title">PostgreSQL 16</text>
+  <text x="1064" y="211" text-anchor="middle" class="node-sub">主要資料庫與保存區</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="config" aria-label="外部設定與憑證掛載：環境參數與 Secret 注入">
+  <rect x="348" y="456" width="344" height="112" rx="12" class="node-rect node-external"/>
+      <text x="520" y="504" text-anchor="middle" class="node-title">外部設定與憑證掛載</text>
+  <text x="520" y="531" text-anchor="middle" class="node-sub">環境參數與 Secret 注入</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="delivery" aria-label="離線 Image 交付與驗收：打包交付與上線檢查">
+  <rect x="32" y="456" width="268" height="112" rx="12" class="node-rect node-external"/>
+      <text x="166" y="504" text-anchor="middle" class="node-title">離線 Image 交付與驗收</text>
+  <text x="166" y="531" text-anchor="middle" class="node-sub">打包交付與上線檢查</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="intranet" aria-label="OA / RD 內網服務：zCenter / AD / VM / 目錄">
+  <rect x="804" y="456" width="364" height="112" rx="12" class="node-rect node-external"/>
+      <text x="986" y="504" text-anchor="middle" class="node-title">OA / RD 內網服務</text>
+  <text x="986" y="531" text-anchor="middle" class="node-sub">zCenter / AD / VM / 目錄</text>
+</g>
+</svg>

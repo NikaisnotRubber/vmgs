@@ -1,0 +1,1747 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VMGS Explorer｜對外唯讀 API v1 規格</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #07101f;
+      --surface: #0e1b30;
+      --surface-elevated: #142542;
+      --code-bg: #091224;
+      --border: rgba(148, 163, 184, 0.24);
+      --text: #f8fafc;
+      --text-muted: #cbd5e1;
+      --text-faint: #94a3b8;
+      --accent: #34d399;
+      --accent-soft: rgba(52, 211, 153, 0.16);
+      --get-bg: rgba(52, 211, 153, 0.18);
+      --get-fg: #34d399;
+      --post-bg: rgba(56, 189, 248, 0.18);
+      --post-fg: #38bdf8;
+      --warn-bg: rgba(251, 191, 36, 0.16);
+      --warn-fg: #fbbf24;
+      --err-bg: rgba(251, 113, 133, 0.16);
+      --err-fg: #fb7185;
+    }
+
+    html[data-theme="light"] {
+      --bg: #f4f7fb;
+      --surface: #ffffff;
+      --surface-elevated: #ffffff;
+      --code-bg: #f1f5f9;
+      --border: rgba(15, 23, 42, 0.14);
+      --text: #0f172a;
+      --text-muted: #334155;
+      --text-faint: #475569;
+      --accent: #059669;
+      --accent-soft: rgba(5, 150, 105, 0.12);
+      --get-bg: #d1fae5;
+      --get-fg: #047857;
+      --post-bg: #e0f2fe;
+      --post-fg: #0369a1;
+      --warn-bg: #fef3c7;
+      --warn-fg: #b45309;
+      --err-bg: #ffe4e6;
+      --err-fg: #be123c;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-block-size: 100dvh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
+      line-height: 1.5;
+      text-align: start;
+    }
+
+    .top-bar {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.65rem 1.25rem;
+      background: color-mix(in srgb, var(--surface) 92%, transparent);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+    }
+    .bar-left, .bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+
+    .back-link, .ctrl-btn, .nav-pill, .filter-btn, .copy-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      min-block-size: 2.35rem;
+      padding: 0.35rem 0.85rem;
+      border: 1px solid var(--border);
+      border-radius: 0.55rem;
+      background: var(--surface-elevated);
+      color: var(--text);
+      font: inherit;
+      font-size: clamp(0.875rem, 0.82rem + 0.2vw, 0.975rem);
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 150ms ease-out, background 150ms ease-out, box-shadow 150ms ease-out, scale 150ms ease-out;
+    }
+    .back-link { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: var(--accent-soft); color: var(--accent); }
+    .ctrl-btn:hover, .back-link:hover, .nav-pill:hover, .filter-btn:hover, .copy-btn:hover { border-color: var(--accent); box-shadow: 0 2px 10px rgb(0 0 0 / 0.2); }
+    .ctrl-btn:active, .back-link:active, .filter-btn:active, .copy-btn:active { scale: 0.97; }
+    :where(a, button, summary, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+    .level-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.2rem 0.65rem;
+      border-radius: 999px;
+      background: var(--post-bg);
+      border: 1px solid color-mix(in srgb, var(--post-fg) 45%, transparent);
+      color: var(--post-fg);
+      font-size: 0.875rem;
+      font-weight: 700;
+    }
+
+    .nav-popover {
+      margin: auto;
+      padding: 1.25rem;
+      width: min(36rem, calc(100vw - 2rem));
+      border: 1px solid var(--border);
+      border-radius: 0.9rem;
+      background: var(--surface-elevated);
+      color: var(--text);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+    }
+    .nav-popover::backdrop { background: rgba(2, 6, 23, 0.55); backdrop-filter: blur(4px); }
+    .nav-popover h2 { margin: 0 0 0.85rem; font-size: 1.2rem; text-wrap: balance; }
+    .nav-grid { display: flex; flex-wrap: wrap; gap: 0.55rem; }
+    .nav-pill.is-current { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+
+    .page { max-width: 1360px; margin: 0 auto; padding: 1.25rem 1.25rem 2.5rem; }
+
+    .hero { margin-bottom: 1.25rem; }
+    .hero h1 {
+      margin: 0;
+      font-size: clamp(1.5rem, 1.15rem + 1.1vw, 2.2rem);
+      line-height: 1.25;
+      text-wrap: balance;
+    }
+    .hero p {
+      margin: 0.35rem 0 0;
+      color: var(--text-muted);
+      font-size: clamp(0.98rem, 0.9rem + 0.3vw, 1.15rem);
+      max-width: 72ch;
+      text-wrap: pretty;
+    }
+
+    /* Audience-first 3 overview cards */
+    .overview-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr));
+      gap: 1rem;
+      margin-bottom: 1.4rem;
+    }
+    .overview-card {
+      container-type: inline-size;
+      padding: 1.1rem 1.25rem;
+      border: 1px solid var(--border);
+      border-radius: 0.85rem;
+      background: var(--surface);
+    }
+    .overview-card h2 {
+      margin: 0 0 0.45rem;
+      font-size: clamp(1.02rem, 0.96rem + 0.25vw, 1.16rem);
+      color: var(--accent);
+      text-wrap: balance;
+    }
+    .overview-card p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.95rem;
+      line-height: 1.55;
+    }
+    .overview-card code {
+      padding: 0.1rem 0.35rem;
+      border-radius: 0.3rem;
+      background: var(--code-bg);
+      color: var(--text);
+      font-size: 0.9em;
+    }
+
+    /* Filter & Expand/Collapse bar */
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+    }
+    .filter-group { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+    .filter-btn[aria-pressed="true"] {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .search-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+    .search-input {
+      min-block-size: 2.35rem;
+      width: min(18rem, 100%);
+      padding: 0.35rem 0.8rem;
+      border: 1px solid var(--border);
+      border-radius: 0.55rem;
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.95rem;
+    }
+    [data-toggle-all][aria-expanded="true"] .lbl-expand,
+    [data-toggle-all][aria-expanded="false"] .lbl-collapse { display: none; }
+
+    /* Swagger-like Accordion (<details> + <summary>) following modern-web-guidance: accordion */
+    .ep-accordion { display: grid; gap: 0.75rem; }
+    .ep-item {
+      border: 1px solid var(--border);
+      border-radius: 0.85rem;
+      background: var(--surface);
+      overflow: hidden;
+      transition: border-color 150ms ease-out;
+    }
+    .ep-item[open] { border-color: color-mix(in srgb, var(--accent) 48%, var(--border)); }
+    .ep-item[hidden] { display: none; }
+
+    .ep-summary {
+      list-style: none;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.65rem 0.85rem;
+      padding: 0.9rem 1.15rem;
+      cursor: pointer;
+      user-select: none;
+    }
+    .ep-summary::-webkit-details-marker { display: none; }
+    .ep-summary:hover { background: color-mix(in srgb, var(--accent-soft) 45%, transparent); }
+    .ep-summary::before {
+      content: "";
+      inline-size: 0.62rem;
+      block-size: 0.62rem;
+      flex: none;
+      border-right: 2.4px solid var(--text-muted);
+      border-bottom: 2.4px solid var(--text-muted);
+      transform: rotate(-45deg);
+      margin-inline-end: 0.15rem;
+    }
+    .ep-item[open] > .ep-summary::before { transform: rotate(45deg); border-color: var(--accent); }
+    @media (prefers-reduced-motion: no-preference) {
+      .ep-summary::before { transition: transform 0.2s ease-out; }
+    }
+
+    /* Smooth accordion disclosure animation (progressive enhancement) */
+    .ep-item::details-content {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      contain: layout;
+    }
+    .ep-item:not([open])::details-content { block-size: 0; }
+    @media (prefers-reduced-motion: no-preference) {
+      .ep-item::details-content {
+        transition: block-size 0.26s ease-in-out, content-visibility 0.26s ease-in-out;
+        transition-behavior: allow-discrete;
+      }
+    }
+
+    .ep-method {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-inline-size: 4.1rem;
+      padding: 0.2rem 0.55rem;
+      border-radius: 0.45rem;
+      font-size: 0.85rem;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }
+    .method-get { background: var(--get-bg); color: var(--get-fg); }
+    .method-post { background: var(--post-bg); color: var(--post-fg); }
+
+    .ep-path {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: clamp(0.95rem, 0.9rem + 0.2vw, 1.06rem);
+      font-weight: 700;
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
+    .ep-title {
+      color: var(--text-muted);
+      font-size: clamp(0.95rem, 0.9rem + 0.2vw, 1.05rem);
+      font-weight: 600;
+    }
+    .ep-scopes {
+      margin-inline-start: auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+    }
+    .scope-pill {
+      padding: 0.18rem 0.55rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--code-bg);
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+
+    .ep-body {
+      padding: 0.25rem 1.25rem 1.25rem;
+      border-top: 1px solid var(--border);
+      display: grid;
+      gap: 1rem;
+    }
+    .ep-note {
+      margin: 0.75rem 0 0;
+      color: var(--text);
+      font-size: clamp(0.98rem, 0.94rem + 0.2vw, 1.08rem);
+      max-width: 75ch;
+      text-wrap: pretty;
+    }
+    .ep-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(26rem, 100%), 1fr));
+      gap: 1rem;
+    }
+    .ep-panel {
+      display: grid;
+      align-content: start;
+      gap: 0.6rem;
+      padding: 0.95rem 1.05rem;
+      border: 1px solid var(--border);
+      border-radius: 0.7rem;
+      background: color-mix(in srgb, var(--surface-elevated) 55%, transparent);
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-size: 0.98rem;
+    }
+    .copy-btn { min-block-size: 2rem; padding: 0.2rem 0.65rem; font-size: 0.85rem; }
+
+    .table-scroll { overflow-x: auto; }
+    .schema-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+    .schema-table th, .schema-table td {
+      padding: 0.45rem 0.55rem;
+      border-bottom: 1px solid var(--border);
+      text-align: start;
+      vertical-align: top;
+    }
+    .schema-table th { color: var(--text-faint); font-weight: 700; white-space: nowrap; }
+    .schema-table code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; color: var(--text); }
+    .type-pill { color: var(--post-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; }
+    .req-yes { color: var(--err-fg); font-weight: 700; white-space: nowrap; }
+    .req-no { color: var(--text-faint); white-space: nowrap; }
+    .empty-note { margin: 0; color: var(--text-faint); font-size: 0.92rem; }
+
+    .code-box {
+      margin: 0;
+      padding: 0.75rem 0.9rem;
+      border-radius: 0.55rem;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85rem;
+      line-height: 1.45;
+      color: var(--text-muted);
+    }
+
+    .status-bar { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+    .st-pill {
+      padding: 0.2rem 0.6rem;
+      border-radius: 0.4rem;
+      font-size: 0.84rem;
+      font-weight: 700;
+    }
+    .st-ok { background: var(--get-bg); color: var(--get-fg); }
+    .st-warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .st-err { background: var(--err-bg); color: var(--err-fg); }
+    .st-muted { background: var(--code-bg); color: var(--text-muted); border: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <header class="top-bar">
+    <div class="bar-left">
+      <a class="back-link" href="application.html">← L2 應用與安全</a>
+      <span class="level-badge">OpenAPI 3.1 · v1.0.0</span>
+      <button type="button" class="ctrl-btn" popovertarget="nav-popover">切換視角</button>
+    </div>
+    <div class="bar-actions">
+      <button type="button" class="ctrl-btn" id="btn-theme">淺色模式</button>
+    </div>
+  </header>
+
+  <nav id="nav-popover" class="nav-popover" popover="auto" aria-label="架構視角切換">
+    <h2>架構視角切換</h2>
+    <div class="nav-grid">
+      <a href="context.html" class="nav-pill">L1 系統全貌</a>
+      <a href="application.html" class="nav-pill">L2 應用安全</a>
+      <a href="data.html" class="nav-pill">L2 資料交集</a>
+      <a href="collection.html" class="nav-pill">L2 Snapshot 收集</a>
+      <a href="deployment.html" class="nav-pill">L2 部署設定</a>
+      <a href="api-docs.html" class="nav-pill is-current" aria-current="page">L3 API v1 規格</a>
+      <a href="erd-access.html" class="nav-pill">L3 證據 ERD</a>
+      <a href="erd-sdp.html" class="nav-pill">L3 SDP ERD</a>
+    </div>
+  </nav>
+
+  <main class="page">
+    <section class="hero">
+      <h1>VMGS Explorer｜對外唯讀 API v1 規格</h1>
+      <p>提供 9 個固定格式唯讀 Endpoint供內部系統進行權限盤點、反查與待開通 SDP 查詢；所有Endpoint皆受服務帳號 Token、Scope 與Snapshot Revision（revision）保護。</p>
+    </section>
+
+    <section class="overview-grid" aria-label="API 串接重點">
+      <article class="overview-card">
+        <h2>① 服務帳號與權限（Auth）</h2>
+        <p>每次呼叫攜帶 <code>Authorization: Bearer &lt;token&gt;</code>；伺服器僅存 SHA-256 Hash，依 <code>snapshot:read</code>、<code>sdp:read</code>、<code>directory:read</code>、<code>people:read</code> 四種 Scope 控管。</p>
+      </article>
+      <article class="overview-card">
+        <h2>② 標準兩步查詢流程</h2>
+        <p>先呼叫 <code>GET /api/v1/datasets</code> 取得允許存取的Snapshot名稱與 <code>revision</code>，再於資料集 POST 查詢帶入 <code>snapshot_revision</code>（版本過期即回 <code>409</code> 防呆）。</p>
+      </article>
+      <article class="overview-card">
+        <h2>③ 安全與資源上限</h2>
+        <p>使用專用唯讀資料庫帳號 <code>ddp_integration_reader</code>；單次請求 ≤ <code>2 MiB</code>、回應 ≤ <code>16 MiB</code>、單帳號最多 <code>4</code> 並行請求，內建 <code>X-Request-Id</code> 追蹤。</p>
+      </article>
+    </section>
+
+    <div class="toolbar">
+      <div class="filter-group" role="group" aria-label="依分類篩選Endpoint">
+        <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">全部（9）</button>
+        <button type="button" class="filter-btn" data-filter="system" aria-pressed="false">系統與目錄（3）</button>
+        <button type="button" class="filter-btn" data-filter="evidence" aria-pressed="false">授權證據（4）</button>
+        <button type="button" class="filter-btn" data-filter="people" aria-pressed="false">人員與 SDP（2）</button>
+      </div>
+      <div class="search-wrap">
+        <input type="search" class="search-input" id="ep-search" placeholder="篩選路徑、用途或 Scope…" aria-label="篩選 API Endpoint">
+        <button type="button" class="ctrl-btn" id="btn-toggle-all" data-toggle-all commandfor="ep-accordion" command="--toggle-all" aria-expanded="false">
+          <span class="lbl-expand">展開全部</span>
+          <span class="lbl-collapse">收合全部</span>
+        </button>
+      </div>
+    </div>
+
+    <section class="ep-accordion" id="ep-accordion" aria-label="API v1 Endpoint清單">
+      
+  <details class="ep-item" data-group="system" data-search="get /api/v1/health 健康檢查與服務狀態 任一有效 scope">
+    <summary class="ep-summary">
+      <span class="ep-method method-get">GET</span>
+      <code class="ep-path">/api/v1/health</code>
+      <span class="ep-title">健康檢查與服務狀態</span>
+      <span class="ep-scopes"><span class="scope-pill">任一有效 scope</span></span>
+    </summary>
+    <div class="ep-body">
+      <p class="ep-note">供監控與呼叫端確認 API v1 服務存活、資料庫連線正常且憑證有效。</p>
+      <div class="ep-grid">
+        <div class="ep-panel">
+          <div class="panel-head"><strong>請求參數（Request Body）</strong></div>
+          <p class="empty-note">GET Endpoint無需 Request Body。</p>
+          
+        </div>
+        <div class="ep-panel">
+          <div class="panel-head">
+            <strong>回應結構（200 OK）</strong>
+            <button type="button" class="copy-btn" data-copy="curl -sS -H &quot;Authorization: Bearer &lt;TOKEN&gt;&quot; \
+  &quot;https://&lt;host&gt;/api/v1/health&quot;">複製 curl</button>
+          </div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>trace_id</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>status</code></td>
+          <td><span class="type-pill">object</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>api_version</code></td>
+          <td><span class="type-pill">object</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>database</code></td>
+          <td><span class="type-pill">object</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;trace_id&quot;: &quot;string&quot;,
+  &quot;status&quot;: &quot;ok&quot;,
+  &quot;api_version&quot;: &quot;v1&quot;,
+  &quot;database&quot;: &quot;ready&quot;
+}</code></pre>
+        </div>
+      </div>
+      <div class="status-bar" aria-label="常見狀態碼">
+        <span class="st-pill st-ok">200 成功</span>
+        <span class="st-pill st-err">401 Token 無效或過期</span>
+        <span class="st-pill st-err">403 缺少 Scope / 未授權資料集</span>
+        
+        <span class="st-pill st-muted">422 欄位驗證失敗</span>
+        <span class="st-pill st-muted">429 超過同時請求上限（4）</span>
+      </div>
+    </div>
+  </details>
+
+  <details class="ep-item" data-group="system" data-search="get /api/v1/datasets 列出可查詢的已發布 snapshot（dataset） snapshot:read sdp:read" open>
+    <summary class="ep-summary">
+      <span class="ep-method method-get">GET</span>
+      <code class="ep-path">/api/v1/datasets</code>
+      <span class="ep-title">列出可查詢的已發布 Snapshot（Dataset）</span>
+      <span class="ep-scopes"><span class="scope-pill">snapshot:read</span><span class="scope-pill">sdp:read</span></span>
+    </summary>
+    <div class="ep-body">
+      <p class="ep-note">所有資料集查詢的第一步：先從此Endpoint取得允許存取的 dataset 名稱與最新 snapshot_revision。</p>
+      <div class="ep-grid">
+        <div class="ep-panel">
+          <div class="panel-head"><strong>請求參數（Request Body）</strong></div>
+          <p class="empty-note">GET Endpoint無需 Request Body。</p>
+          
+        </div>
+        <div class="ep-panel">
+          <div class="panel-head">
+            <strong>回應結構（200 OK）</strong>
+            <button type="button" class="copy-btn" data-copy="curl -sS -H &quot;Authorization: Bearer &lt;TOKEN&gt;&quot; \
+  &quot;https://&lt;host&gt;/api/v1/datasets&quot;">複製 curl</button>
+          </div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>trace_id</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>datasets</code></td>
+          <td><span class="type-pill">DatasetDetails[]</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;trace_id&quot;: &quot;string&quot;,
+  &quot;datasets&quot;: [
+    {
+      &quot;name&quot;: &quot;string&quot;,
+      &quot;revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+      &quot;imported_at&quot;: &quot;2026-12-18T07:30:00Z&quot;,
+      &quot;status&quot;: &quot;SUCCESS&quot;,
+      &quot;snapshot_type&quot;: &quot;string&quot;,
+      &quot;collection_method&quot;: &quot;string&quot;,
+      &quot;policy_membership_mode&quot;: &quot;string&quot;,
+      &quot;coverage&quot;: &quot;string&quot;
+    }
+  ]
+}</code></pre>
+        </div>
+      </div>
+      <div class="status-bar" aria-label="常見狀態碼">
+        <span class="st-pill st-ok">200 成功</span>
+        <span class="st-pill st-err">401 Token 無效或過期</span>
+        <span class="st-pill st-err">403 缺少 Scope / 未授權資料集</span>
+        
+        <span class="st-pill st-muted">422 欄位驗證失敗</span>
+        <span class="st-pill st-muted">429 超過同時請求上限（4）</span>
+      </div>
+    </div>
+  </details>
+
+  <details class="ep-item" data-group="system" data-search="post /api/v1/directory/lookups 批次查詢人員目錄資訊 directory:read">
+    <summary class="ep-summary">
+      <span class="ep-method method-post">POST</span>
+      <code class="ep-path">/api/v1/directory/lookups</code>
+      <span class="ep-title">批次查詢人員目錄資訊</span>
+      <span class="ep-scopes"><span class="scope-pill">directory:read</span></span>
+    </summary>
+    <div class="ep-body">
+      <p class="ep-note">依帳號或 Email 批次補齊人員姓名、信箱與組織部門（BG / BU），結果共享 300 秒快取。</p>
+      <div class="ep-grid">
+        <div class="ep-panel">
+          <div class="panel-head"><strong>請求參數（Request Body）</strong></div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>lookups</code></td>
+          <td><span class="type-pill">object[]</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>最多 20 筆</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;lookups&quot;: [
+    {
+      &quot;id&quot;: &quot;string&quot;,
+      &quot;kind&quot;: &quot;account&quot;,
+      &quot;value&quot;: &quot;string&quot;
+    }
+  ]
+}</code></pre>
+        </div>
+        <div class="ep-panel">
+          <div class="panel-head">
+            <strong>回應結構（200 OK）</strong>
+            <button type="button" class="copy-btn" data-copy="curl -sS -X POST \
+  -H &quot;Authorization: Bearer &lt;TOKEN&gt;&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{ &quot;lookups&quot;: [ { &quot;id&quot;: &quot;string&quot;, &quot;kind&quot;: &quot;account&quot;, &quot;value&quot;: &quot;string&quot; } ] }' \
+  &quot;https://&lt;host&gt;/api/v1/directory/lookups&quot;">複製 curl</button>
+          </div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>trace_id</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>ttl_seconds</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>results</code></td>
+          <td><span class="type-pill">DirectoryResult[]</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;trace_id&quot;: &quot;string&quot;,
+  &quot;ttl_seconds&quot;: 1,
+  &quot;results&quot;: [
+    {
+      &quot;id&quot;: &quot;string&quot;,
+      &quot;status&quot;: &quot;ok&quot;,
+      &quot;account_key&quot;: &quot;string&quot;,
+      &quot;profile&quot;: &quot;string&quot;,
+      &quot;fetched_at&quot;: &quot;2026-12-18T07:30:00Z&quot;,
+      &quot;cached&quot;: true,
+      &quot;error&quot;: &quot;string&quot;
+    }
+  ]
+}</code></pre>
+        </div>
+      </div>
+      <div class="status-bar" aria-label="常見狀態碼">
+        <span class="st-pill st-ok">200 成功</span>
+        <span class="st-pill st-err">401 Token 無效或過期</span>
+        <span class="st-pill st-err">403 缺少 Scope / 未授權資料集</span>
+        
+        <span class="st-pill st-muted">422 欄位驗證失敗</span>
+        <span class="st-pill st-muted">429 超過同時請求上限（4）</span>
+      </div>
+    </div>
+  </details>
+
+  <details class="ep-item" data-group="evidence" data-search="post /api/v1/datasets/{dataset}/grant-lookups 批次驗證帳號與 vm 授權證據 snapshot:read">
+    <summary class="ep-summary">
+      <span class="ep-method method-post">POST</span>
+      <code class="ep-path">/api/v1/datasets/{dataset}/grant-lookups</code>
+      <span class="ep-title">批次驗證帳號與 VM 授權證據</span>
+      <span class="ep-scopes"><span class="scope-pill">snapshot:read</span></span>
+    </summary>
+    <div class="ep-body">
+      <p class="ep-note">比對 Windows 成員與 zCenter Policy 的真實交集，供外部系統批次驗證「某帳號是否真的能連入某 VM」。</p>
+      <div class="ep-grid">
+        <div class="ep-panel">
+          <div class="panel-head"><strong>請求參數（Request Body）</strong></div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>snapshot_revision</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>policy_match_status</code></td>
+          <td><span class="type-pill">enum(matched | mixed | orphan | empty…)</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>允許值：matched, mixed, orphan, empty, all</td>
+        </tr>
+        <tr>
+          <td><code>lookups</code></td>
+          <td><span class="type-pill">GrantLookup[]</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>最多 20 筆</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;snapshot_revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+  &quot;policy_match_status&quot;: &quot;matched&quot;,
+  &quot;lookups&quot;: [
+    {
+      &quot;id&quot;: &quot;string&quot;,
+      &quot;kind&quot;: &quot;host&quot;,
+      &quot;value&quot;: &quot;string&quot;,
+      &quot;conditions&quot;: {
+        &quot;groups&quot;: &quot;...&quot;,
+        &quot;members&quot;: &quot;...&quot;
+      },
+      &quot;page&quot;: 1,
+      &quot;page_size&quot;: 1
+    }
+  ]
+}</code></pre>
+        </div>
+        <div class="ep-panel">
+          <div class="panel-head">
+            <strong>回應結構（200 OK）</strong>
+            <button type="button" class="copy-btn" data-copy="curl -sS -X POST \
+  -H &quot;Authorization: Bearer &lt;TOKEN&gt;&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{ &quot;snapshot_revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;, &quot;policy_match_status&quot;: &quot;matched&quot;, &quot;lookups&quot;: [ { &quot;id&quot;: &quot;string&quot;, &quot;kind&quot;: &quot;host&quot;, &quot;value&quot;: &quot;string&quot;, &quot;conditions&quot;: { &quot;groups&quot;: &quot;...&quot;, &quot;members&quot;: &quot;...&quot; }, &quot;page&quot;: 1, &quot;page_size&quot;: 1 } ] }' \
+  &quot;https://&lt;host&gt;/api/v1/datasets/snapshot-42/grant-lookups&quot;">複製 curl</button>
+          </div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>trace_id</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>dataset</code></td>
+          <td><span class="type-pill">Dataset</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>record_source</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>policy_match_status</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>results</code></td>
+          <td><span class="type-pill">GrantResult[]</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;trace_id&quot;: &quot;string&quot;,
+  &quot;dataset&quot;: {
+    &quot;name&quot;: &quot;string&quot;,
+    &quot;revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+    &quot;imported_at&quot;: &quot;2026-12-18T07:30:00Z&quot;,
+    &quot;status&quot;: &quot;SUCCESS&quot;
+  },
+  &quot;record_source&quot;: &quot;snapshot&quot;,
+  &quot;policy_match_status&quot;: &quot;string&quot;,
+  &quot;results&quot;: [
+    {
+      &quot;id&quot;: &quot;string&quot;,
+      &quot;kind&quot;: &quot;host&quot;,
+      &quot;value&quot;: &quot;string&quot;,
+      &quot;status&quot;: &quot;found&quot;,
+      &quot;policy_membership_mode&quot;: &quot;enforced&quot;,
+      &quot;page&quot;: 1,
+      &quot;page_size&quot;: 1,
+      &quot;total&quot;: 1
+    }
+  ]
+}</code></pre>
+        </div>
+      </div>
+      <div class="status-bar" aria-label="常見狀態碼">
+        <span class="st-pill st-ok">200 成功</span>
+        <span class="st-pill st-err">401 Token 無效或過期</span>
+        <span class="st-pill st-err">403 缺少 Scope / 未授權資料集</span>
+        <span class="st-pill st-warn">409 snapshot_revision 已過期</span>
+        <span class="st-pill st-muted">422 欄位驗證失敗</span>
+        <span class="st-pill st-muted">429 超過同時請求上限（4）</span>
+      </div>
+    </div>
+  </details>
+
+  <details class="ep-item" data-group="evidence" data-search="post /api/v1/datasets/{dataset}/relations/search 查詢帳號 × vm × policy 關聯候選 snapshot:read">
+    <summary class="ep-summary">
+      <span class="ep-method method-post">POST</span>
+      <code class="ep-path">/api/v1/datasets/{dataset}/relations/search</code>
+      <span class="ep-title">查詢帳號 × VM × Policy 關聯候選</span>
+      <span class="ep-scopes"><span class="scope-pill">snapshot:read</span></span>
+    </summary>
+    <div class="ep-body">
+      <p class="ep-note">依 member / host / group / supervisor 模式檢索授權關聯，支援分頁與候選清單回傳。</p>
+      <div class="ep-grid">
+        <div class="ep-panel">
+          <div class="panel-head"><strong>請求參數（Request Body）</strong></div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>snapshot_revision</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>filters</code></td>
+          <td><span class="type-pill">object</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>page</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>上限 9007199254740991</td>
+        </tr>
+        <tr>
+          <td><code>page_size</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>上限 1000</td>
+        </tr>
+        <tr>
+          <td><code>include_raw</code></td>
+          <td><span class="type-pill">boolean</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>include_admin_roles</code></td>
+          <td><span class="type-pill">boolean</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>account_scope</code></td>
+          <td><span class="type-pill">enum(scan_membership | policy_membership)</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>允許值：scan_membership, policy_membership</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;snapshot_revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+  &quot;filters&quot;: {
+    &quot;policy_names&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;hosts&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;access_policy_types&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;policy_statuses&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;policy_match_statuses&quot;: [
+      &quot;matched&quot;
+    ],
+    &quot;target_match_statuses&quot;: [
+      &quot;matched_exact&quot;
+    ],
+    &quot;accounts&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;groups&quot;: [
+      &quot;string&quot;
+    ]
+  },
+  &quot;page&quot;: 1,
+  &quot;page_size&quot;: 1,
+  &quot;include_raw&quot;: true,
+  &quot;include_admin_roles&quot;: true,
+  &quot;account_scope&quot;: &quot;scan_membership&quot;
+}</code></pre>
+        </div>
+        <div class="ep-panel">
+          <div class="panel-head">
+            <strong>回應結構（200 OK）</strong>
+            <button type="button" class="copy-btn" data-copy="curl -sS -X POST \
+  -H &quot;Authorization: Bearer &lt;TOKEN&gt;&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{ &quot;snapshot_revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;, &quot;filters&quot;: { &quot;policy_names&quot;: [ &quot;string&quot; ], &quot;hosts&quot;: [ &quot;string&quot; ], &quot;access_policy_types&quot;: [ &quot;string&quot; ], &quot;policy_statuses&quot;: [ &quot;string&quot; ], &quot;policy_match_statuses&quot;: [ &quot;matched&quot; ], &quot;target_match_statuses&quot;: [ &quot;matched_exact&quot; ], &quot;accounts&quot;: [ &quot;string&quot; ], &quot;groups&quot;: [ &quot;string&quot; ] }, &quot;page&quot;: 1, &quot;page_size&quot;: 1, &quot;include_raw&quot;: true, &quot;include_admin_roles&quot;: true, &quot;account_scope&quot;: &quot;scan_membership&quot; }' \
+  &quot;https://&lt;host&gt;/api/v1/datasets/snapshot-42/relations/search&quot;">複製 curl</button>
+          </div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>trace_id</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>dataset</code></td>
+          <td><span class="type-pill">Dataset</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>record_source</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>page</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>page_size</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>total</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>has_more</code></td>
+          <td><span class="type-pill">boolean</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>rows</code></td>
+          <td><span class="type-pill">RelationRow[]</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>policy_membership_mode</code></td>
+          <td><span class="type-pill">enum(enforced | not_applied)</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>允許值：enforced, not_applied</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;trace_id&quot;: &quot;string&quot;,
+  &quot;dataset&quot;: {
+    &quot;name&quot;: &quot;string&quot;,
+    &quot;revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+    &quot;imported_at&quot;: &quot;2026-12-18T07:30:00Z&quot;,
+    &quot;status&quot;: &quot;SUCCESS&quot;
+  },
+  &quot;record_source&quot;: &quot;snapshot&quot;,
+  &quot;page&quot;: 1,
+  &quot;page_size&quot;: 1,
+  &quot;total&quot;: 1,
+  &quot;has_more&quot;: true,
+  &quot;rows&quot;: [
+    {
+      &quot;record_source&quot;: &quot;snapshot&quot;,
+      &quot;policy_id&quot;: &quot;string&quot;,
+      &quot;policy_name&quot;: &quot;string&quot;,
+      &quot;from_role&quot;: &quot;string&quot;,
+      &quot;access_policy_type&quot;: &quot;string&quot;,
+      &quot;policy_status&quot;: &quot;string&quot;,
+      &quot;policy_match_status&quot;: &quot;matched&quot;,
+      &quot;target_id&quot;: &quot;string&quot;
+    }
+  ]
+}</code></pre>
+        </div>
+      </div>
+      <div class="status-bar" aria-label="常見狀態碼">
+        <span class="st-pill st-ok">200 成功</span>
+        <span class="st-pill st-err">401 Token 無效或過期</span>
+        <span class="st-pill st-err">403 缺少 Scope / 未授權資料集</span>
+        <span class="st-pill st-warn">409 snapshot_revision 已過期</span>
+        <span class="st-pill st-muted">422 欄位驗證失敗</span>
+        <span class="st-pill st-muted">429 超過同時請求上限（4）</span>
+      </div>
+    </div>
+  </details>
+
+  <details class="ep-item" data-group="evidence" data-search="post /api/v1/datasets/{dataset}/rdp-memberships/search 查詢 windows vm rdp 直接與群組成員 snapshot:read">
+    <summary class="ep-summary">
+      <span class="ep-method method-post">POST</span>
+      <code class="ep-path">/api/v1/datasets/{dataset}/rdp-memberships/search</code>
+      <span class="ep-title">查詢 Windows VM RDP 直接與群組成員</span>
+      <span class="ep-scopes"><span class="scope-pill">snapshot:read</span></span>
+    </summary>
+    <div class="ep-body">
+      <p class="ep-note">查閱掃描取得的 Windows 主機 RDP 直接成員及 AD／本機群組展開結果。</p>
+      <div class="ep-grid">
+        <div class="ep-panel">
+          <div class="panel-head"><strong>請求參數（Request Body）</strong></div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>snapshot_revision</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>filters</code></td>
+          <td><span class="type-pill">object</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>page</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>上限 9007199254740991</td>
+        </tr>
+        <tr>
+          <td><code>page_size</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>上限 1000</td>
+        </tr>
+        <tr>
+          <td><code>include_raw</code></td>
+          <td><span class="type-pill">boolean</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;snapshot_revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+  &quot;filters&quot;: {
+    &quot;accounts&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;groups&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;hosts&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;object_classes&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;principal_sources&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;has_policy&quot;: true
+  },
+  &quot;page&quot;: 1,
+  &quot;page_size&quot;: 1,
+  &quot;include_raw&quot;: true
+}</code></pre>
+        </div>
+        <div class="ep-panel">
+          <div class="panel-head">
+            <strong>回應結構（200 OK）</strong>
+            <button type="button" class="copy-btn" data-copy="curl -sS -X POST \
+  -H &quot;Authorization: Bearer &lt;TOKEN&gt;&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{ &quot;snapshot_revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;, &quot;filters&quot;: { &quot;accounts&quot;: [ &quot;string&quot; ], &quot;groups&quot;: [ &quot;string&quot; ], &quot;hosts&quot;: [ &quot;string&quot; ], &quot;object_classes&quot;: [ &quot;string&quot; ], &quot;principal_sources&quot;: [ &quot;string&quot; ], &quot;has_policy&quot;: true }, &quot;page&quot;: 1, &quot;page_size&quot;: 1, &quot;include_raw&quot;: true }' \
+  &quot;https://&lt;host&gt;/api/v1/datasets/snapshot-42/rdp-memberships/search&quot;">複製 curl</button>
+          </div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>trace_id</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>dataset</code></td>
+          <td><span class="type-pill">Dataset</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>record_source</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>page</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>page_size</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>total</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>has_more</code></td>
+          <td><span class="type-pill">boolean</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>rows</code></td>
+          <td><span class="type-pill">MembershipRow[]</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>host_results</code></td>
+          <td><span class="type-pill">object[]</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;trace_id&quot;: &quot;string&quot;,
+  &quot;dataset&quot;: {
+    &quot;name&quot;: &quot;string&quot;,
+    &quot;revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+    &quot;imported_at&quot;: &quot;2026-12-18T07:30:00Z&quot;,
+    &quot;status&quot;: &quot;SUCCESS&quot;
+  },
+  &quot;record_source&quot;: &quot;snapshot&quot;,
+  &quot;page&quot;: 1,
+  &quot;page_size&quot;: 1,
+  &quot;total&quot;: 1,
+  &quot;has_more&quot;: true,
+  &quot;rows&quot;: [
+    {
+      &quot;record_source&quot;: &quot;snapshot&quot;,
+      &quot;vm_id&quot;: &quot;string&quot;,
+      &quot;rdp_id&quot;: &quot;string&quot;,
+      &quot;principal_name&quot;: &quot;string&quot;,
+      &quot;group_name&quot;: &quot;string&quot;,
+      &quot;group_key&quot;: &quot;string&quot;,
+      &quot;object_class&quot;: &quot;string&quot;,
+      &quot;principal_source&quot;: &quot;string&quot;
+    }
+  ]
+}</code></pre>
+        </div>
+      </div>
+      <div class="status-bar" aria-label="常見狀態碼">
+        <span class="st-pill st-ok">200 成功</span>
+        <span class="st-pill st-err">401 Token 無效或過期</span>
+        <span class="st-pill st-err">403 缺少 Scope / 未授權資料集</span>
+        <span class="st-pill st-warn">409 snapshot_revision 已過期</span>
+        <span class="st-pill st-muted">422 欄位驗證失敗</span>
+        <span class="st-pill st-muted">429 超過同時請求上限（4）</span>
+      </div>
+    </div>
+  </details>
+
+  <details class="ep-item" data-group="evidence" data-search="post /api/v1/datasets/{dataset}/policy-targets/search 查詢 zcenter policy 與 acl 目標主機 snapshot:read">
+    <summary class="ep-summary">
+      <span class="ep-method method-post">POST</span>
+      <code class="ep-path">/api/v1/datasets/{dataset}/policy-targets/search</code>
+      <span class="ep-title">查詢 zCenter Policy 與 ACL 目標主機</span>
+      <span class="ep-scopes"><span class="scope-pill">snapshot:read</span></span>
+    </summary>
+    <div class="ep-body">
+      <p class="ep-note">檢索 Policy 對應的 VM 清單、End Server ID 比對狀態與未對應（orphan）目標。</p>
+      <div class="ep-grid">
+        <div class="ep-panel">
+          <div class="panel-head"><strong>請求參數（Request Body）</strong></div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>snapshot_revision</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>filters</code></td>
+          <td><span class="type-pill">object</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>page</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>上限 9007199254740991</td>
+        </tr>
+        <tr>
+          <td><code>page_size</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>上限 1000</td>
+        </tr>
+        <tr>
+          <td><code>include_raw</code></td>
+          <td><span class="type-pill">boolean</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>include_admin_roles</code></td>
+          <td><span class="type-pill">boolean</span></td>
+          <td><span class="req-no">選填</span></td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;snapshot_revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+  &quot;filters&quot;: {
+    &quot;policy_names&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;hosts&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;access_policy_types&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;policy_statuses&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;policy_match_statuses&quot;: [
+      &quot;matched&quot;
+    ],
+    &quot;target_match_statuses&quot;: [
+      &quot;matched_exact&quot;
+    ]
+  },
+  &quot;page&quot;: 1,
+  &quot;page_size&quot;: 1,
+  &quot;include_raw&quot;: true,
+  &quot;include_admin_roles&quot;: true
+}</code></pre>
+        </div>
+        <div class="ep-panel">
+          <div class="panel-head">
+            <strong>回應結構（200 OK）</strong>
+            <button type="button" class="copy-btn" data-copy="curl -sS -X POST \
+  -H &quot;Authorization: Bearer &lt;TOKEN&gt;&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{ &quot;snapshot_revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;, &quot;filters&quot;: { &quot;policy_names&quot;: [ &quot;string&quot; ], &quot;hosts&quot;: [ &quot;string&quot; ], &quot;access_policy_types&quot;: [ &quot;string&quot; ], &quot;policy_statuses&quot;: [ &quot;string&quot; ], &quot;policy_match_statuses&quot;: [ &quot;matched&quot; ], &quot;target_match_statuses&quot;: [ &quot;matched_exact&quot; ] }, &quot;page&quot;: 1, &quot;page_size&quot;: 1, &quot;include_raw&quot;: true, &quot;include_admin_roles&quot;: true }' \
+  &quot;https://&lt;host&gt;/api/v1/datasets/snapshot-42/policy-targets/search&quot;">複製 curl</button>
+          </div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>trace_id</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>dataset</code></td>
+          <td><span class="type-pill">Dataset</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>record_source</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>page</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>page_size</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>total</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>has_more</code></td>
+          <td><span class="type-pill">boolean</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>rows</code></td>
+          <td><span class="type-pill">TargetRow[]</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;trace_id&quot;: &quot;string&quot;,
+  &quot;dataset&quot;: {
+    &quot;name&quot;: &quot;string&quot;,
+    &quot;revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+    &quot;imported_at&quot;: &quot;2026-12-18T07:30:00Z&quot;,
+    &quot;status&quot;: &quot;SUCCESS&quot;
+  },
+  &quot;record_source&quot;: &quot;snapshot&quot;,
+  &quot;page&quot;: 1,
+  &quot;page_size&quot;: 1,
+  &quot;total&quot;: 1,
+  &quot;has_more&quot;: true,
+  &quot;rows&quot;: [
+    {
+      &quot;record_source&quot;: &quot;snapshot&quot;,
+      &quot;policy_id&quot;: &quot;string&quot;,
+      &quot;policy_name&quot;: &quot;string&quot;,
+      &quot;from_role&quot;: &quot;string&quot;,
+      &quot;access_policy_type&quot;: &quot;string&quot;,
+      &quot;policy_status&quot;: &quot;string&quot;,
+      &quot;policy_match_status&quot;: &quot;matched&quot;,
+      &quot;target_id&quot;: &quot;string&quot;
+    }
+  ]
+}</code></pre>
+        </div>
+      </div>
+      <div class="status-bar" aria-label="常見狀態碼">
+        <span class="st-pill st-ok">200 成功</span>
+        <span class="st-pill st-err">401 Token 無效或過期</span>
+        <span class="st-pill st-err">403 缺少 Scope / 未授權資料集</span>
+        <span class="st-pill st-warn">409 snapshot_revision 已過期</span>
+        <span class="st-pill st-muted">422 欄位驗證失敗</span>
+        <span class="st-pill st-muted">429 超過同時請求上限（4）</span>
+      </div>
+    </div>
+  </details>
+
+  <details class="ep-item" data-group="people" data-search="post /api/v1/datasets/{dataset}/snapshot-users/lookups 查詢snapshot 內人員與擷取欄位 snapshot:read people:read">
+    <summary class="ep-summary">
+      <span class="ep-method method-post">POST</span>
+      <code class="ep-path">/api/v1/datasets/{dataset}/snapshot-users/lookups</code>
+      <span class="ep-title">查詢Snapshot 內人員與擷取欄位</span>
+      <span class="ep-scopes"><span class="scope-pill">snapshot:read</span><span class="scope-pill">people:read</span></span>
+    </summary>
+    <div class="ep-body">
+      <p class="ep-note">讀取特定 Snapshot內的人員識別與已擷取之 NB、工單、BG / BU 等欄位（需同時具備 people:read）。</p>
+      <div class="ep-grid">
+        <div class="ep-panel">
+          <div class="panel-head"><strong>請求參數（Request Body）</strong></div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>snapshot_revision</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>accounts</code></td>
+          <td><span class="type-pill">string[]</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>最多 100 筆</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;snapshot_revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+  &quot;accounts&quot;: [
+    &quot;string&quot;
+  ]
+}</code></pre>
+        </div>
+        <div class="ep-panel">
+          <div class="panel-head">
+            <strong>回應結構（200 OK）</strong>
+            <button type="button" class="copy-btn" data-copy="curl -sS -X POST \
+  -H &quot;Authorization: Bearer &lt;TOKEN&gt;&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{ &quot;snapshot_revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;, &quot;accounts&quot;: [ &quot;string&quot; ] }' \
+  &quot;https://&lt;host&gt;/api/v1/datasets/snapshot-42/snapshot-users/lookups&quot;">複製 curl</button>
+          </div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>trace_id</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>dataset</code></td>
+          <td><span class="type-pill">Dataset</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>record_source</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>observed_at</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>rows</code></td>
+          <td><span class="type-pill">SnapshotUserRow[]</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;trace_id&quot;: &quot;string&quot;,
+  &quot;dataset&quot;: {
+    &quot;name&quot;: &quot;string&quot;,
+    &quot;revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+    &quot;imported_at&quot;: &quot;2026-12-18T07:30:00Z&quot;,
+    &quot;status&quot;: &quot;SUCCESS&quot;
+  },
+  &quot;record_source&quot;: &quot;snapshot&quot;,
+  &quot;observed_at&quot;: &quot;2026-12-18T07:30:00Z&quot;,
+  &quot;rows&quot;: [
+    {
+      &quot;user_key&quot;: &quot;string&quot;,
+      &quot;found&quot;: true,
+      &quot;username&quot;: &quot;string&quot;,
+      &quot;sdp_request_ids&quot;: &quot;string&quot;,
+      &quot;sdp_updated_at&quot;: &quot;2026-12-18T07:30:00Z&quot;,
+      &quot;nb_hostnames&quot;: &quot;string&quot;,
+      &quot;sdp_bg&quot;: &quot;string&quot;,
+      &quot;sdp_bu&quot;: &quot;string&quot;
+    }
+  ]
+}</code></pre>
+        </div>
+      </div>
+      <div class="status-bar" aria-label="常見狀態碼">
+        <span class="st-pill st-ok">200 成功</span>
+        <span class="st-pill st-err">401 Token 無效或過期</span>
+        <span class="st-pill st-err">403 缺少 Scope / 未授權資料集</span>
+        <span class="st-pill st-warn">409 snapshot_revision 已過期</span>
+        <span class="st-pill st-muted">422 欄位驗證失敗</span>
+        <span class="st-pill st-muted">429 超過同時請求上限（4）</span>
+      </div>
+    </div>
+  </details>
+
+  <details class="ep-item" data-group="people" data-search="post /api/v1/datasets/{dataset}/sdp-requests/search 查詢已確認之待開通 sdp 申請配對 sdp:read">
+    <summary class="ep-summary">
+      <span class="ep-method method-post">POST</span>
+      <code class="ep-path">/api/v1/datasets/{dataset}/sdp-requests/search</code>
+      <span class="ep-title">查詢已確認之待開通 SDP 申請配對</span>
+      <span class="ep-scopes"><span class="scope-pill">sdp:read</span></span>
+    </summary>
+    <div class="ep-body">
+      <p class="ep-note">僅讀取已確認的待開通 SDP 配對資料（單次最多 2,000 筆），與真實 Snapshot授權證據嚴格隔離。</p>
+      <div class="ep-grid">
+        <div class="ep-panel">
+          <div class="panel-head"><strong>請求參數（Request Body）</strong></div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>snapshot_revision</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>filters</code></td>
+          <td><span class="type-pill">object</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;snapshot_revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+  &quot;filters&quot;: {
+    &quot;request_ids&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;accounts&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;hosts&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;groups&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;policy_names&quot;: [
+      &quot;string&quot;
+    ],
+    &quot;bgs&quot;: [
+      &quot;string&quot;
+    ]
+  }
+}</code></pre>
+        </div>
+        <div class="ep-panel">
+          <div class="panel-head">
+            <strong>回應結構（200 OK）</strong>
+            <button type="button" class="copy-btn" data-copy="curl -sS -X POST \
+  -H &quot;Authorization: Bearer &lt;TOKEN&gt;&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -d '{ &quot;snapshot_revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;, &quot;filters&quot;: { &quot;request_ids&quot;: [ &quot;string&quot; ], &quot;accounts&quot;: [ &quot;string&quot; ], &quot;hosts&quot;: [ &quot;string&quot; ], &quot;groups&quot;: [ &quot;string&quot; ], &quot;policy_names&quot;: [ &quot;string&quot; ], &quot;bgs&quot;: [ &quot;string&quot; ] } }' \
+  &quot;https://&lt;host&gt;/api/v1/datasets/snapshot-42/sdp-requests/search&quot;">複製 curl</button>
+          </div>
+          <div class="table-scroll">
+    <table class="schema-table">
+      <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>trace_id</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>dataset</code></td>
+          <td><span class="type-pill">Dataset</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>observed_at</code></td>
+          <td><span class="type-pill">string</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>total</code></td>
+          <td><span class="type-pill">integer</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td><code>rows</code></td>
+          <td><span class="type-pill">SdpRow[]</span></td>
+          <td><span class="req-yes">必填</span></td>
+          <td>最多 2000 筆</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+          <pre class="code-box"><code>{
+  &quot;trace_id&quot;: &quot;string&quot;,
+  &quot;dataset&quot;: {
+    &quot;name&quot;: &quot;string&quot;,
+    &quot;revision&quot;: &quot;550e8400-e29b-41d4-a716-446655440000&quot;,
+    &quot;imported_at&quot;: &quot;2026-12-18T07:30:00Z&quot;,
+    &quot;status&quot;: &quot;SUCCESS&quot;
+  },
+  &quot;observed_at&quot;: &quot;2026-12-18T07:30:00Z&quot;,
+  &quot;total&quot;: 1,
+  &quot;rows&quot;: [
+    {
+      &quot;record_source&quot;: &quot;sdp_request&quot;,
+      &quot;request_state&quot;: &quot;pending_activation&quot;,
+      &quot;request_id&quot;: &quot;string&quot;,
+      &quot;ad_account&quot;: &quot;string&quot;,
+      &quot;account_key&quot;: &quot;string&quot;,
+      &quot;bg&quot;: &quot;string&quot;,
+      &quot;bu&quot;: &quot;string&quot;,
+      &quot;nb_hostname&quot;: &quot;string&quot;
+    }
+  ]
+}</code></pre>
+        </div>
+      </div>
+      <div class="status-bar" aria-label="常見狀態碼">
+        <span class="st-pill st-ok">200 成功</span>
+        <span class="st-pill st-err">401 Token 無效或過期</span>
+        <span class="st-pill st-err">403 缺少 Scope / 未授權資料集</span>
+        <span class="st-pill st-warn">409 snapshot_revision 已過期</span>
+        <span class="st-pill st-muted">422 欄位驗證失敗</span>
+        <span class="st-pill st-muted">429 超過同時請求上限（4）</span>
+      </div>
+    </div>
+  </details>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      // Theme sync with architecture pages
+      const themeBtn = document.getElementById('btn-theme');
+      const savedTheme = localStorage.getItem('vmgs-arch-theme') || 'dark';
+      document.documentElement.dataset.theme = savedTheme;
+      themeBtn.textContent = savedTheme === 'dark' ? '淺色模式' : '深色模式';
+      themeBtn.addEventListener('click', () => {
+        const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = next;
+        localStorage.setItem('vmgs-arch-theme', next);
+        themeBtn.textContent = next === 'dark' ? '淺色模式' : '深色模式';
+      });
+
+      // Popover fallback for older browsers
+      if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
+        document.querySelectorAll('[popovertarget]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const target = document.getElementById(btn.getAttribute('popovertarget'));
+            if (target) target.classList.toggle(':popover-open');
+          });
+        });
+      }
+
+      // Category & text filter
+      const accordion = document.getElementById('ep-accordion');
+      const items = Array.from(accordion.querySelectorAll(':scope > details'));
+      const filterBtns = Array.from(document.querySelectorAll('.filter-btn'));
+      const searchInput = document.getElementById('ep-search');
+      let activeGroup = 'all';
+
+      function applyFilters() {
+        const q = searchInput.value.trim().toLowerCase();
+        for (const item of items) {
+          const groupMatch = activeGroup === 'all' || item.dataset.group === activeGroup;
+          const textMatch = !q || item.dataset.search.includes(q);
+          item.hidden = !(groupMatch && textMatch);
+        }
+        syncToggleAllState();
+      }
+
+      filterBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeGroup = btn.dataset.filter;
+          filterBtns.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+          applyFilters();
+        });
+      });
+      searchInput.addEventListener('input', applyFilters);
+
+      // Expand/Collapse all following modern-web-guidance: accordion (commandfor + click fallback)
+      const toggleBtn = document.getElementById('btn-toggle-all');
+      function runToggleAll() {
+        const expand = toggleBtn.getAttribute('aria-expanded') !== 'true';
+        for (const d of items) {
+          if (!d.hidden) d.open = expand;
+        }
+        syncToggleAllState();
+      }
+      function syncToggleAllState() {
+        const visible = items.filter((d) => !d.hidden);
+        const allOpen = visible.length > 0 && visible.every((d) => d.open);
+        toggleBtn.setAttribute('aria-expanded', String(allOpen));
+      }
+
+      if (Object.hasOwn(HTMLButtonElement.prototype, 'commandForElement')) {
+        document.addEventListener('command', (ev) => {
+          if (ev.command === '--toggle-all') runToggleAll();
+        }, { capture: true });
+      } else {
+        toggleBtn.addEventListener('click', runToggleAll);
+      }
+
+      document.addEventListener('toggle', (ev) => {
+        if (ev.target.matches('#ep-accordion > details')) syncToggleAllState();
+      }, { capture: true });
+
+      // Copy curl button
+      document.querySelectorAll('.copy-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(btn.dataset.copy);
+            const orig = btn.textContent;
+            btn.textContent = '已複製';
+            setTimeout(() => { btn.textContent = orig; }, 1400);
+          } catch {}
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

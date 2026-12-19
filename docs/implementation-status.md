@@ -1,6 +1,6 @@
 # VMGS 規格對照與實作狀態
 
-2026-12-18。VMGS 是原 DDP Explorer 的獨立 GitLab 專案，沿用 Ubuntu／Node.js／PostgreSQL 與自動採集架構。三份參考規格紀錄 Windows Python／SQLite 版的行為，其中歷史檔案、測試紀錄及截圖連結仍指向舊版來源。現行部署、API 與資料模型以本文件、[架構](architecture.md) 及程式為準。
+2026-12-18。VMGS 是原 DDP Explorer 的獨立 GitLab 專案，沿用 Ubuntu／Hono v5、Bun／PostgreSQL 與自動採集架構。三份參考規格紀錄 Windows Python／SQLite 版的行為，其中歷史檔案、測試紀錄及截圖連結仍指向舊版來源。現行部署、API 與資料模型以本文件、[架構](architecture.md) 及程式為準。
 
 ## 功能對照
 
@@ -41,7 +41,7 @@
 | `GET /api/sdp/requests` | 已確認的申請列表與編輯版本 |
 | `POST /api/sdp/requests/edit` | 保存一筆待開通配對，NB 依帳號與 BG 共用 |
 
-申請來源查詢、匯出及上述本機操作要求 loopback 連線、localhost／127.0.0.1／[::1] Host、`X-SDP-Request: 1`，POST 另需同源 Origin。採集模式仍須通過原 AD 工作階段檢查。若經 Docker bridge 或遠端反向代理連入，後端無法認證為 loopback 時，以快照查詢提供服務。本機可直接啟動 Node.js 服務並連線至隔離 PostgreSQL 進行驗證。
+申請來源查詢、匯出及上述本機操作要求 loopback 連線、localhost／127.0.0.1／[::1] Host、`X-SDP-Request: 1`，POST 另需同源 Origin。採集模式仍須通過原 AD 工作階段檢查。若經 Docker bridge 或遠端反向代理連入，後端無法認證為 loopback 時，以快照查詢提供服務。本機可直接啟動 Bun 服務並連線至隔離 PostgreSQL 進行驗證。
 
 原 `GET /api/member-profile` 維持現行部署既有的授權與 response 欄位。新版主查詢及成員頁的人員補全使用本機專用 POST API。
 

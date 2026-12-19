@@ -30,6 +30,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       DDP_OPERATOR_TOKEN: ${DDP_OPERATOR_TOKEN:-}
       DDP_SQL_PASSWORD: ${DDP_SQL_PASSWORD:-}
+      DDP_INTEGRATION_DB_PASSWORD: ${DDP_INTEGRATION_DB_PASSWORD:-}
+      DDP_INTEGRATION_ACCOUNTS: ${DDP_INTEGRATION_ACCOUNTS:-}
+      DDP_INTEGRATION_ALLOW_REMOTE: ${DDP_INTEGRATION_ALLOW_REMOTE:-false}
+      DNS_SUFFIX: ${DNS_SUFFIX:-}
       DDP_USER_INFO_URL: ${DDP_USER_INFO_URL:-}
       AD_NETBIOS_DOMAIN: ${AD_NETBIOS_DOMAIN:-}
       DDP_COLLECTION_ENABLED: ${DDP_COLLECTION_ENABLED:-true}
@@ -38,7 +42,7 @@ services:
     ports:
       - "${DDP_BIND_ADDRESS:-127.0.0.1}:${DDP_PORT:-8787}:8787"
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      test: ["CMD", "bun", "--no-env-file", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 5

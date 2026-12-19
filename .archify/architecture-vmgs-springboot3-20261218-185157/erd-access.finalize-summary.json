@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "erd",
+  "quality": "standard",
+  "specification": {
+    "path": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/erd-access.candidate.json",
+    "sha256": "fd39e1d4b580fcc4d4ccdfb140be0c411156fc09875f5f93d610af22ec52ed02",
+    "bytes": 13316
+  },
+  "artifact": {
+    "path": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/erd-access.html",
+    "sha256": "f9d9ed71d5b771a62f5130dc83cc0664cb457fba9c02634f3ce349d59a6cba8b",
+    "bytes": 977065
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/erd-access.finalize.json",
+    "summaryReceipt": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/erd-access.finalize-summary.json",
+    "browserCheckReceipt": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/erd-access.browser-check.json"
+  },
+  "repositoryReferences": {
+    "status": "verified",
+    "revision": "ca33154fed014288f7a0b0f6ee4c3d7b66c2b617",
+    "count": 10
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-18T10:56:43.161Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 3168,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

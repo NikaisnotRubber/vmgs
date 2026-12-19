@@ -168,14 +168,16 @@ test('HTTP serves verified grants, exports and the operator-only SQL console', {
       },
     },
   });
+  let server: ReturnType<typeof Bun.serve> | undefined;
   try {
     await migrate(pool, 'temporary-test-reader');
     const result = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
     if (!('id' in result) || result.status !== 'SUCCESS') throw new Error('快照未建立');
-    await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
-    const address = app.address();
-    if (!address || typeof address === 'string') throw new Error('HTTP 服務未啟動');
-    const origin = 'http://127.0.0.1:' + address.port;
+    server = Bun.serve({
+      port: 0, hostname: '127.0.0.1',
+      fetch: (request, server) => app.fetch(request, { peer: server.requestIP(request)?.address }),
+    });
+    const origin = 'http://127.0.0.1:' + server.port;
     const at = (path: string) => origin + path;
     const login = await fetch(at('/api/session/login'), {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin },
@@ -254,7 +256,7 @@ test('HTTP serves verified grants, exports and the operator-only SQL console', {
     assert.equal((await post('/api/sql', { sql: 'SELECT * FROM v_access_grant; DELETE FROM vms' }, operatorToken)).status, 400);
   } finally {
     release();
-    app.close();
+    await server?.stop(true);
     directory.close();
     await Promise.all([pool.end(), reader.end()]);
   }
@@ -309,4 +311,106 @@ test('Existing SDP data, edits and cross-snapshot status keep pending requests o
     assert.equal((await queryUsers(pool, third.id, userFilter, true)).rows[0].sdp_request_ids, null);
     assert.deepEqual((await queryUsers(pool, second.id, userFilter, true)).rows[0].sdp_request_ids, ['0001', '0002']);
   } finally { await pool.end(); }
+});
+
+test('v1 uses scoped read-only snapshots and preserves candidate evidence for all nine endpoints', {
+  skip: !process.env.DDP_TEST_POSTGRES,
+}, async () => {
+  const { createHash } = await import('node:crypto');
+  const { createApp } = await import('../src/http.ts');
+  const { serviceAccounts } = await import('../src/integration/accounts.ts');
+  const { integrationDatabase } = await import('../src/db.ts');
+  const pool = database();
+  const reader = integrationDatabase({ ...process.env, DDP_INTEGRATION_DB_PASSWORD: 'temporary-integration-reader' });
+  try {
+    await migrate(pool, undefined, 'temporary-integration-reader');
+    const result = await runSnapshot(pool, null, (db,id) => collectInto(db,id,fakeSources));
+    if (!('id' in result)) throw new Error('快照未建立');
+    const name = 'snapshot-' + result.id;
+    const token = 'fixture-integration';
+    const scopes = ['snapshot:read','directory:read','people:read','sdp:read'];
+    const accounts = serviceAccounts(JSON.stringify([
+      { id: 'fixture', token_sha256: createHash('sha256').update(token).digest('hex'), scopes, datasets: [name,'snapshot-9223372036854775807'], expires_at: '2099-01-01T00:00:00Z' },
+      { id: 'directory', token_sha256: createHash('sha256').update('fixture-directory').digest('hex'), scopes: ['directory:read'], datasets: [], expires_at: '2099-01-01T00:00:00Z' },
+      { id: 'snapshot', token_sha256: createHash('sha256').update('fixture-snapshot').digest('hex'), scopes: ['snapshot:read'], datasets: [name], expires_at: '2099-01-01T00:00:00Z' },
+    ]));
+    const app = createApp(pool, { isCollecting: () => false, integration: { pool: reader, accounts, domain: 'ad', dnsSuffix: 'example.test' } });
+    const request = (path: string, payload?: unknown, access = token, method = payload === undefined ? 'GET' : 'POST', peer = '127.0.0.1') =>
+      app.request('/api/v1' + path, { method, headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json', 'X-Request-Id': 'untrusted' },
+        ...(payload === undefined ? {} : {body: JSON.stringify(payload)}) }, { peer });
+    const health = await request('/health');
+    assert.equal(health.status,200);
+    const healthBody = await health.json();
+    assert.equal(healthBody.trace_id, health.headers.get('x-request-id'));
+    assert.notEqual(healthBody.trace_id,'untrusted');
+    assert.equal((await request('/health',undefined,'bad')).status,401);
+    assert.equal((await request('/health',undefined,token,'HEAD')).status,405);
+    assert.equal((await request('/health',undefined,token,'GET','192.0.2.1')).status,403);
+    assert.equal((await request('/health',undefined,'fixture-directory')).status,200);
+    assert.equal((await request('/datasets',undefined,'fixture-directory')).status,403);
+    const list = await (await request('/datasets')).json();
+    assert.equal(list.datasets.length,1);
+    assert.equal(list.datasets[0].name,name);
+    const snapshot_revision = list.datasets[0].revision;
+    const path = '/datasets/' + name;
+    const lookups = [
+      {id:'member',kind:'member',value:'john.doe'},
+      {id:'supervisor',kind:'supervisor',value:'AD\\john.doe'},
+      {id:'host',kind:'host',value:'VM1.example.test',conditions:{groups:['Remote Group'],members:['john.doe']}},
+      {id:'group',kind:'group',value:'Remote Group',conditions:{members:['john.doe']}},
+      {id:'local',kind:'host',value:'vm2'},
+      {id:'page',kind:'member',value:'john.doe',page:2,page_size:1},
+    ];
+    const grants = await request(path + '/grant-lookups',{snapshot_revision,lookups});
+    assert.equal(grants.status,200,await grants.clone().text());
+    const data = await grants.json();
+    assert.deepEqual(data.results.map((r: {id:string}) => r.id),lookups.map(l => l.id));
+    assert.deepEqual(data.results[0].rows.map((r: {policy_name:string}) => r.policy_name),['allow-john']);
+    for (const i of [1,2,3]) assert.deepEqual(data.results[i].rows.map((r: {policy_name:string}) => r.policy_name),['allow-john','allow-mary']);
+    assert.equal(data.results[4].total,0);
+    assert.equal(data.results[5].status,'found');
+    assert.deepEqual(data.results[5].rows,[]);
+    assert.equal((await request(path + '/grant-lookups',{snapshot_revision:'00000000-0000-0000-0000-000000000000',lookups})).status,409);
+    assert.equal((await request('/datasets/snapshot-999/grant-lookups',{snapshot_revision,lookups})).status,403);
+    assert.equal((await request('/datasets/snapshot-9223372036854775807/grant-lookups',{snapshot_revision,lookups})).status,404);
+    assert.equal((await request(path + '/grant-lookups',{snapshot_revision,lookups:[lookups[0],lookups[0]]})).status,400);
+    const relationsResponse = await request(path + '/relations/search',{snapshot_revision,filters:{accounts:['john.doe']},account_scope:'policy_membership'});
+    assert.equal(relationsResponse.status,200,await relationsResponse.clone().text());
+    assert.equal((await relationsResponse.json()).rows.length,1);
+    const membershipsResponse = await request(path + '/rdp-memberships/search',{snapshot_revision,filters:{hosts:['VM1','missing'],has_policy:true}});
+    assert.equal(membershipsResponse.status,200,await membershipsResponse.clone().text());
+    const memberData = await membershipsResponse.json();
+    assert.equal(memberData.total,2);
+    assert.equal(memberData.host_results[1].vm_id,null);
+    const targets = await request(path + '/policy-targets/search',{snapshot_revision,filters:{target_match_statuses:['orphan']}});
+    assert.equal(targets.status,200,await targets.clone().text());
+    assert.equal((await targets.json()).total,1);
+    const users = await request(path + '/snapshot-users/lookups',{snapshot_revision,accounts:['john.doe','missing']});
+    assert.equal(users.status,200,await users.clone().text());
+    assert.deepEqual((await users.json()).rows.map((r: {found:boolean}) => r.found),[true,false]);
+    assert.equal((await request(path + '/snapshot-users/lookups',{snapshot_revision,accounts:['john.doe']},'fixture-snapshot')).status,403);
+    const emptySdp = await request(path + '/sdp-requests/search',{snapshot_revision,filters:{accounts:['john.doe']}});
+    assert.equal(emptySdp.status,200,await emptySdp.clone().text());
+    assert.equal((await emptySdp.json()).total,0);
+    await pool.query(`INSERT INTO sdp_user (snapshot_id,user_key,account,bg,nb_hostnames) VALUES ($1,$2,'john.doe','TEST',ARRAY['NB1','NB2'])`, [result.id,john.accountKey]);
+    await pool.query(`INSERT INTO sdp_vm VALUES ($1,'vm1','VM1')`,[result.id]);
+    await pool.query(`INSERT INTO sdp_request (snapshot_id,request_id,user_key,bg,bu,host_key) VALUES ($1,'000007',$2,'TEST','BU','vm1')`,[result.id,john.accountKey]);
+    await pool.query(`INSERT INTO sdp_request_match (request_fk,policy_name,group_name) SELECT id,'pending-role','pending-group' FROM sdp_request WHERE snapshot_id=$1`,[result.id]);
+    const sdp = await request(path + '/sdp-requests/search',{snapshot_revision,filters:{request_ids:['000007'],accounts:['john.doe']}});
+    assert.equal(sdp.status,200,await sdp.clone().text());
+    const sdpRows = (await sdp.json()).rows;
+    assert.equal(sdpRows.length,1);
+    assert.equal(sdpRows[0].request_id,'000007');
+    assert.equal(sdpRows[0].nb_hostname,'NB1 / NB2');
+    assert.equal(sdpRows[0].request_state,'pending_activation');
+    assert.equal(sdpRows[0].version,undefined);
+    const afterSdp = await (await request(path + '/grant-lookups',{snapshot_revision,lookups})).json();
+    assert.deepEqual(afterSdp.results,data.results);
+    const directory = await request('/directory/lookups',{lookups:[{id:'new',kind:'account',value:'new.user'}]});
+    assert.equal(directory.status,200);
+    assert.equal((await directory.json()).results[0].status,'unavailable');
+    await assert.rejects(reader.query("UPDATE snapshots SET status='FAILED'"));
+  } finally {
+    await Promise.all([pool.end(),reader.end()]);
+  }
 });

@@ -1,0 +1,2996 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "VMGS Explorer 對外唯讀 API",
+    "version": "1.0.0",
+    "description": "依 Hono v5／Bun 評估規格，以已發布快照、固定 revision、服務帳號 scope 和資料集 allowlist 查詢。每次 POST 至多 2 MiB，回應至多 16 MiB。"
+  },
+  "servers": [
+    {
+      "url": "/api/v1"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "health",
+        "description": "Scope 任一有效 scope",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error504"
+          }
+        }
+      }
+    },
+    "/datasets": {
+      "get": {
+        "operationId": "datasets",
+        "description": "Scope snapshot:read 或 sdp:read",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Datasets"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error504"
+          }
+        }
+      }
+    },
+    "/directory/lookups": {
+      "post": {
+        "operationId": "directoryLookups",
+        "description": "Scope directory:read",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DirectoryInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error504"
+          }
+        }
+      }
+    },
+    "/datasets/{dataset}/grant-lookups": {
+      "post": {
+        "operationId": "grantLookups",
+        "description": "Scope snapshot:read",
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^snapshot-[1-9][0-9]*$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error504"
+          }
+        }
+      }
+    },
+    "/datasets/{dataset}/relations/search": {
+      "post": {
+        "operationId": "relationsSearch",
+        "description": "Scope snapshot:read",
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^snapshot-[1-9][0-9]*$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RelationsInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelationsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error504"
+          }
+        }
+      }
+    },
+    "/datasets/{dataset}/rdp-memberships/search": {
+      "post": {
+        "operationId": "rdpMembershipsSearch",
+        "description": "Scope snapshot:read",
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^snapshot-[1-9][0-9]*$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MembershipsInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MembershipsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error504"
+          }
+        }
+      }
+    },
+    "/datasets/{dataset}/policy-targets/search": {
+      "post": {
+        "operationId": "policyTargetsSearch",
+        "description": "Scope snapshot:read",
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^snapshot-[1-9][0-9]*$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetsInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error504"
+          }
+        }
+      }
+    },
+    "/datasets/{dataset}/snapshot-users/lookups": {
+      "post": {
+        "operationId": "snapshotUsersLookups",
+        "description": "Scope snapshot:read 與 people:read",
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^snapshot-[1-9][0-9]*$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnapshotUsersInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotUsersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error504"
+          }
+        }
+      }
+    },
+    "/datasets/{dataset}/sdp-requests/search": {
+      "post": {
+        "operationId": "sdpRequestsSearch",
+        "description": "Scope sdp:read",
+        "parameters": [
+          {
+            "name": "dataset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^snapshot-[1-9][0-9]*$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SdpInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SdpResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "504": {
+            "$ref": "#/components/responses/Error504"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trace_id": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "field": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "retryable",
+              "field"
+            ]
+          }
+        },
+        "required": [
+          "trace_id",
+          "error"
+        ]
+      },
+      "Health": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trace_id": {
+            "type": "string"
+          },
+          "status": {
+            "const": "ok"
+          },
+          "api_version": {
+            "const": "v1"
+          },
+          "database": {
+            "const": "ready"
+          }
+        },
+        "required": [
+          "trace_id",
+          "status",
+          "api_version",
+          "database"
+        ]
+      },
+      "Dataset": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^snapshot-[1-9][0-9]*$"
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "imported_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "SUCCESS",
+              "PARTIAL"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "revision",
+          "imported_at",
+          "status"
+        ]
+      },
+      "DatasetDetails": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^snapshot-[1-9][0-9]*$"
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "imported_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "SUCCESS",
+              "PARTIAL"
+            ]
+          },
+          "snapshot_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "collection_method": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "policy_membership_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "inventory_scope": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "candidate_vm_count": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "failed_vm_count": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "incomplete_vm_count": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "rejected_vm_count": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "inventory_scope",
+                  "candidate_vm_count",
+                  "failed_vm_count",
+                  "incomplete_vm_count",
+                  "rejected_vm_count"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "revision",
+          "imported_at",
+          "status",
+          "snapshot_type",
+          "collection_method",
+          "policy_membership_mode",
+          "coverage"
+        ]
+      },
+      "Datasets": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trace_id": {
+            "type": "string"
+          },
+          "datasets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DatasetDetails"
+            }
+          }
+        },
+        "required": [
+          "trace_id",
+          "datasets"
+        ]
+      },
+      "DirectoryInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "lookups": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "account",
+                    "email",
+                    "name"
+                  ]
+                },
+                "value": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "value"
+              ]
+            },
+            "maxItems": 20,
+            "minItems": 1
+          }
+        },
+        "required": [
+          "lookups"
+        ]
+      },
+      "DirectoryProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "adName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cn": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chineseName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "firstName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "department": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supervisor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bg": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bu": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "adName",
+          "cn",
+          "chineseName",
+          "firstName",
+          "lastName",
+          "email",
+          "department",
+          "supervisor",
+          "bg",
+          "bu"
+        ]
+      },
+      "DirectoryResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_found",
+              "ambiguous",
+              "unverified",
+              "unavailable"
+            ]
+          },
+          "account_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DirectoryProfile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fetched_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "cached": {
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "code",
+                  "retryable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "account_key",
+          "profile",
+          "fetched_at",
+          "cached",
+          "error"
+        ]
+      },
+      "DirectoryResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trace_id": {
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "type": "integer"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DirectoryResult"
+            }
+          }
+        },
+        "required": [
+          "trace_id",
+          "ttl_seconds",
+          "results"
+        ]
+      },
+      "GrantLookup": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "host",
+              "group",
+              "member",
+              "supervisor"
+            ]
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "conditions": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "groups": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "members": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              }
+            },
+            "required": []
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "default": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 200
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "value"
+        ]
+      },
+      "GrantInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "snapshot_revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "policy_match_status": {
+            "type": "string",
+            "enum": [
+              "matched",
+              "mixed",
+              "orphan",
+              "empty",
+              "all"
+            ],
+            "default": "mixed"
+          },
+          "lookups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GrantLookup"
+            },
+            "maxItems": 20,
+            "minItems": 1
+          }
+        },
+        "required": [
+          "snapshot_revision",
+          "lookups"
+        ]
+      },
+      "GrantRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "policy_name": {
+            "type": "string"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "ps_computer_name": {
+            "type": "string"
+          },
+          "server_key": {
+            "type": "string"
+          },
+          "object_class": {
+            "type": "string",
+            "enum": [
+              "Group",
+              "User"
+            ]
+          }
+        },
+        "required": [
+          "policy_name",
+          "group_name",
+          "ps_computer_name",
+          "server_key",
+          "object_class"
+        ]
+      },
+      "GrantResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "host",
+              "group",
+              "member",
+              "supervisor"
+            ]
+          },
+          "value": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "found",
+              "no_match"
+            ]
+          },
+          "policy_membership_mode": {
+            "type": "string",
+            "enum": [
+              "enforced",
+              "not_applied"
+            ]
+          },
+          "page": {
+            "type": "integer"
+          },
+          "page_size": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GrantRow"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "value",
+          "status",
+          "policy_membership_mode",
+          "page",
+          "page_size",
+          "total",
+          "has_more",
+          "rows"
+        ]
+      },
+      "GrantResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trace_id": {
+            "type": "string"
+          },
+          "dataset": {
+            "$ref": "#/components/schemas/Dataset"
+          },
+          "record_source": {
+            "type": "string",
+            "const": "snapshot"
+          },
+          "policy_match_status": {
+            "type": "string"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GrantResult"
+            }
+          }
+        },
+        "required": [
+          "trace_id",
+          "dataset",
+          "record_source",
+          "policy_match_status",
+          "results"
+        ]
+      },
+      "RelationsInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "snapshot_revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filters": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "policy_names": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "access_policy_types": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "policy_statuses": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "policy_match_statuses": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "matched",
+                    "mixed",
+                    "orphan",
+                    "empty"
+                  ]
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "target_match_statuses": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "matched_exact",
+                    "matched_normalized",
+                    "orphan"
+                  ]
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "groups": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "object_classes": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "principal_sources": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              }
+            },
+            "required": []
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "default": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 200
+          },
+          "include_raw": {
+            "type": "boolean",
+            "default": false
+          },
+          "include_admin_roles": {
+            "type": "boolean",
+            "default": true
+          },
+          "account_scope": {
+            "type": "string",
+            "enum": [
+              "scan_membership",
+              "policy_membership"
+            ],
+            "default": "scan_membership"
+          }
+        },
+        "required": [
+          "snapshot_revision"
+        ]
+      },
+      "RelationRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "record_source": {
+            "type": "string",
+            "const": "snapshot"
+          },
+          "policy_id": {
+            "type": "string"
+          },
+          "policy_name": {
+            "type": "string"
+          },
+          "from_role": {
+            "type": "string"
+          },
+          "access_policy_type": {
+            "type": "string"
+          },
+          "policy_status": {
+            "type": "string"
+          },
+          "policy_match_status": {
+            "type": "string",
+            "enum": [
+              "matched",
+              "mixed",
+              "orphan",
+              "empty"
+            ]
+          },
+          "target_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_server_raw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_server_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vm_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_match_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "matched_exact",
+              "matched_normalized",
+              "orphan",
+              null
+            ]
+          },
+          "scan_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rdp_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "principal_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "object_class": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "principal_source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "member_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "member_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "member_count": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ps_computer_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_account_policy": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "target_count": {
+            "type": "integer"
+          },
+          "policy_row_no": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "target_seq": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name_list_raw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to_raw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "record_source",
+          "policy_id",
+          "policy_name",
+          "from_role",
+          "access_policy_type",
+          "policy_status",
+          "policy_match_status",
+          "target_id",
+          "target_server_raw",
+          "target_server_key",
+          "vm_id",
+          "target_match_status",
+          "scan_status",
+          "rdp_id",
+          "principal_name",
+          "group_name",
+          "group_key",
+          "object_class",
+          "principal_source",
+          "member_name",
+          "member_key",
+          "member_count",
+          "ps_computer_name",
+          "server_key",
+          "has_account_policy",
+          "target_count",
+          "policy_row_no",
+          "target_seq"
+        ]
+      },
+      "RelationsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trace_id": {
+            "type": "string"
+          },
+          "dataset": {
+            "$ref": "#/components/schemas/Dataset"
+          },
+          "record_source": {
+            "type": "string",
+            "const": "snapshot"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "page_size": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RelationRow"
+            }
+          },
+          "policy_membership_mode": {
+            "type": "string",
+            "enum": [
+              "enforced",
+              "not_applied"
+            ]
+          }
+        },
+        "required": [
+          "trace_id",
+          "dataset",
+          "record_source",
+          "page",
+          "page_size",
+          "total",
+          "has_more",
+          "rows",
+          "policy_membership_mode"
+        ]
+      },
+      "MembershipsInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "snapshot_revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filters": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "groups": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "object_classes": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "principal_sources": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "has_policy": {
+                "type": "boolean"
+              }
+            },
+            "required": []
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "default": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 200
+          },
+          "include_raw": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "snapshot_revision"
+        ]
+      },
+      "MembershipRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "record_source": {
+            "type": "string",
+            "const": "snapshot"
+          },
+          "vm_id": {
+            "type": "string"
+          },
+          "rdp_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "principal_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "object_class": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "principal_source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "member_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "member_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "member_count": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ps_computer_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "server_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rdp_row_no": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "scan_status": {
+            "type": "string"
+          },
+          "policy_count": {
+            "type": "integer"
+          },
+          "name_list_raw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "record_source",
+          "vm_id",
+          "rdp_id",
+          "principal_name",
+          "group_name",
+          "group_key",
+          "object_class",
+          "principal_source",
+          "member_name",
+          "member_key",
+          "member_count",
+          "ps_computer_name",
+          "server_key",
+          "rdp_row_no",
+          "scan_status",
+          "policy_count"
+        ]
+      },
+      "MembershipsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trace_id": {
+            "type": "string"
+          },
+          "dataset": {
+            "$ref": "#/components/schemas/Dataset"
+          },
+          "record_source": {
+            "type": "string",
+            "const": "snapshot"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "page_size": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MembershipRow"
+            }
+          },
+          "host_results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "server_key": {
+                  "type": "string"
+                },
+                "vm_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "scan_status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "server_key",
+                "vm_id",
+                "scan_status"
+              ]
+            }
+          }
+        },
+        "required": [
+          "trace_id",
+          "dataset",
+          "record_source",
+          "page",
+          "page_size",
+          "total",
+          "has_more",
+          "rows"
+        ]
+      },
+      "TargetsInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "snapshot_revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filters": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "policy_names": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "access_policy_types": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "policy_statuses": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "policy_match_statuses": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "matched",
+                    "mixed",
+                    "orphan",
+                    "empty"
+                  ]
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "target_match_statuses": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "matched_exact",
+                    "matched_normalized",
+                    "orphan"
+                  ]
+                },
+                "maxItems": 253,
+                "minItems": 1
+              }
+            },
+            "required": []
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "default": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 200
+          },
+          "include_raw": {
+            "type": "boolean",
+            "default": false
+          },
+          "include_admin_roles": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "snapshot_revision"
+        ]
+      },
+      "TargetRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "record_source": {
+            "type": "string",
+            "const": "snapshot"
+          },
+          "policy_id": {
+            "type": "string"
+          },
+          "policy_name": {
+            "type": "string"
+          },
+          "from_role": {
+            "type": "string"
+          },
+          "access_policy_type": {
+            "type": "string"
+          },
+          "policy_status": {
+            "type": "string"
+          },
+          "policy_match_status": {
+            "type": "string",
+            "enum": [
+              "matched",
+              "mixed",
+              "orphan",
+              "empty"
+            ]
+          },
+          "target_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_server_raw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_server_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vm_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_match_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "matched_exact",
+              "matched_normalized",
+              "orphan",
+              null
+            ]
+          },
+          "scan_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "policy_row_no": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "target_seq": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "target_count": {
+            "type": "integer"
+          },
+          "matched_rdp_count": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "server_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from_raw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to_raw": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "record_source",
+          "policy_id",
+          "policy_name",
+          "from_role",
+          "access_policy_type",
+          "policy_status",
+          "policy_match_status",
+          "target_id",
+          "target_server_raw",
+          "target_server_key",
+          "vm_id",
+          "target_match_status",
+          "scan_status",
+          "policy_row_no",
+          "target_seq",
+          "target_count",
+          "matched_rdp_count",
+          "server_key"
+        ]
+      },
+      "TargetsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trace_id": {
+            "type": "string"
+          },
+          "dataset": {
+            "$ref": "#/components/schemas/Dataset"
+          },
+          "record_source": {
+            "type": "string",
+            "const": "snapshot"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "page_size": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TargetRow"
+            }
+          }
+        },
+        "required": [
+          "trace_id",
+          "dataset",
+          "record_source",
+          "page",
+          "page_size",
+          "total",
+          "has_more",
+          "rows"
+        ]
+      },
+      "SnapshotUsersInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "snapshot_revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "maxItems": 100,
+            "minItems": 1
+          }
+        },
+        "required": [
+          "snapshot_revision",
+          "accounts"
+        ]
+      },
+      "SnapshotUserRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "user_key": {
+            "type": "string"
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sdp_request_ids": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sdp_updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "nb_hostnames": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sdp_bg": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sdp_bu": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "management_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reinstated_time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "user_key",
+          "found",
+          "username",
+          "sdp_request_ids",
+          "sdp_updated_at",
+          "nb_hostnames",
+          "sdp_bg",
+          "sdp_bu",
+          "management_status",
+          "reinstated_time"
+        ]
+      },
+      "SnapshotUsersResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trace_id": {
+            "type": "string"
+          },
+          "dataset": {
+            "$ref": "#/components/schemas/Dataset"
+          },
+          "record_source": {
+            "type": "string",
+            "const": "snapshot"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SnapshotUserRow"
+            }
+          }
+        },
+        "required": [
+          "trace_id",
+          "dataset",
+          "record_source",
+          "observed_at",
+          "rows"
+        ]
+      },
+      "SdpInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "snapshot_revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filters": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "request_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$",
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "groups": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "policy_names": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              },
+              "bgs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "maxItems": 253,
+                "minItems": 1
+              }
+            },
+            "required": [],
+            "minProperties": 1
+          }
+        },
+        "required": [
+          "snapshot_revision",
+          "filters"
+        ]
+      },
+      "SdpRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "record_source": {
+            "const": "sdp_request"
+          },
+          "request_state": {
+            "const": "pending_activation"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "ad_account": {
+            "type": "string"
+          },
+          "account_key": {
+            "type": "string"
+          },
+          "bg": {
+            "type": "string"
+          },
+          "bu": {
+            "type": "string"
+          },
+          "nb_hostname": {
+            "type": "string"
+          },
+          "policy_name": {
+            "type": "string"
+          },
+          "group_name": {
+            "type": "string"
+          },
+          "group_key": {
+            "type": "string"
+          },
+          "vm_hostname": {
+            "type": "string"
+          },
+          "server_key": {
+            "type": "string"
+          },
+          "imported_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "record_source",
+          "request_state",
+          "request_id",
+          "ad_account",
+          "account_key",
+          "bg",
+          "bu",
+          "nb_hostname",
+          "policy_name",
+          "group_name",
+          "group_key",
+          "vm_hostname",
+          "server_key",
+          "imported_at",
+          "updated_at"
+        ]
+      },
+      "SdpResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "trace_id": {
+            "type": "string"
+          },
+          "dataset": {
+            "$ref": "#/components/schemas/Dataset"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SdpRow"
+            },
+            "maxItems": 2000
+          }
+        },
+        "required": [
+          "trace_id",
+          "dataset",
+          "observed_at",
+          "total",
+          "rows"
+        ]
+      }
+    },
+    "responses": {
+      "Error400": {
+        "description": "INVALID_ARGUMENT",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error401": {
+        "description": "UNAUTHENTICATED",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          },
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error403": {
+        "description": "FORBIDDEN",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error404": {
+        "description": "DATASET_NOT_FOUND / ENDPOINT_NOT_FOUND",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error405": {
+        "description": "METHOD_NOT_ALLOWED",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error409": {
+        "description": "SNAPSHOT_CHANGED / SCHEMA_UPGRADE_REQUIRED",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error413": {
+        "description": "REQUEST_TOO_LARGE",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error415": {
+        "description": "UNSUPPORTED_MEDIA_TYPE",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error422": {
+        "description": "RESULT_LIMIT_EXCEEDED",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error429": {
+        "description": "RATE_LIMITED",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          },
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error500": {
+        "description": "INTERNAL_ERROR",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error503": {
+        "description": "DATABASE_UNAVAILABLE / SERVICE_UNAVAILABLE",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error504": {
+        "description": "QUERY_TIMEOUT",
+        "headers": {
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    }
+  }
+}

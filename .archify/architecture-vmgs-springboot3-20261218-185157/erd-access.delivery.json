@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "1def6f7a-3a18-4ace-b7ce-da93785730bc",
+  "status": "current",
+  "command": "deliver",
+  "type": "erd",
+  "input": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/erd-access.candidate.json",
+  "output": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/erd-access.html",
+  "specification": {
+    "sha256": "fd39e1d4b580fcc4d4ccdfb140be0c411156fc09875f5f93d610af22ec52ed02",
+    "bytes": 13316
+  },
+  "artifact": {
+    "sha256": "f9d9ed71d5b771a62f5130dc83cc0664cb457fba9c02634f3ce349d59a6cba8b",
+    "bytes": 977065
+  }
+}

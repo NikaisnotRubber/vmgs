@@ -1,7 +1,12 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { PassThrough, Readable } from 'node:stream';
+import { Hono } from 'hono';
+import { createIntegrationApp } from './integration/app.ts';
+import type { IntegrationOptions } from './integration/app.ts';
+import { defineMiddleware } from 'hono/handler';
+import type { Context } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import ExcelJS from 'exceljs';
 import type { Pool } from 'pg';
 import { columns, InvalidRequest, memberDetail, memberNames, queryGrants, queryUsers, queryValues, report, searchFilters, serverDetail, summary } from './search.ts';
@@ -21,6 +26,7 @@ const assets = new Map([
 
 type Options = {
   operatorToken?: string;
+  integration?: IntegrationOptions;
   sqlReader?: Pool;
   profile?: { domain: string; url: URL };
   publicOrigin?: string;
@@ -35,6 +41,9 @@ type Options = {
   };
 };
 
+type HttpEnv = { Bindings: { peer?: string } };
+type HttpContext = Context<HttpEnv>;
+
 type ManualRun = { sessionId: string; result: SnapshotResult | { status: 'RUNNING' | 'FAILED' } };
 
 function httpsOrigin(value?: string) {
@@ -46,24 +55,23 @@ function httpsOrigin(value?: string) {
   return url.origin;
 }
 
-function sameOrigin(req: IncomingMessage, publicOrigin?: string) {
-  if (publicOrigin) return req.headers.origin === publicOrigin;
-  const host = req.headers.host;
+function sameOrigin(req: Request, publicOrigin?: string) {
+  if (publicOrigin) return req.headers.get('origin') === publicOrigin;
+  const host = req.headers.get('host');
   return Boolean(host && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) &&
-    req.headers.origin === 'http://' + host.toLowerCase());
+    req.headers.get('origin') === 'http://' + host.toLowerCase());
 }
 
-function localRequest(req: IncomingMessage, requireHeader = true) {
-  const host = req.headers.host?.toLowerCase();
-  const peer = req.socket.remoteAddress;
+function localRequest(req: Request, peer?: string, requireHeader = true) {
+  const host = req.headers.get('host')?.toLowerCase();
   return Boolean(peer && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer) && host &&
     /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(host) &&
-    (!req.headers.origin || req.headers.origin === 'http://' + host || req.headers.origin === 'https://' + host) &&
-    (!requireHeader || req.headers['x-sdp-request'] === '1'));
+    (!req.headers.get('origin') || req.headers.get('origin') === 'http://' + host || req.headers.get('origin') === 'https://' + host) &&
+    (!requireHeader || req.headers.get('x-sdp-request') === '1'));
 }
 
-function sessionId(req: IncomingMessage, name: string) {
-  for (const cookie of req.headers.cookie?.split(';') ?? []) {
+function sessionId(req: Request, name: string) {
+  for (const cookie of req.headers.get('cookie')?.split(';') ?? []) {
     const pair = cookie.trimStart();
     if (pair.startsWith(name + '=')) {
       const id = pair.slice(name.length + 1);
@@ -72,40 +80,49 @@ function sessionId(req: IncomingMessage, name: string) {
   }
 }
 
-function setSessionCookie(res: ServerResponse, name: string, secure: boolean, id?: string) {
+function setSessionCookie(res: HttpContext, name: string, secure: boolean, id?: string) {
   const maxAge = id ? sessionTtlSeconds : 0;
-  res.setHeader('Set-Cookie', `${name}=${id ?? ''}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
+  res.header('Set-Cookie', `${name}=${id ?? ''}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
 }
 
-function json(res: ServerResponse, code: number, body: unknown) {
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(body));
+function json(res: HttpContext, code: ContentfulStatusCode, body: unknown) {
+  return res.json(body, code);
 }
 
-function bearer(req: IncomingMessage, token?: string) {
-  const supplied = req.headers.authorization;
+function bearer(req: Request, token?: string) {
+  const supplied = req.headers.get('authorization');
   if (!token || !supplied?.startsWith('Bearer ')) return false;
   const digest = (value: string) => createHash('sha256').update(value).digest();
   return timingSafeEqual(digest(supplied.slice(7)), digest(token));
 }
 
-async function readBody(req: IncomingMessage, limit: number, malformed: string, tooLong: string) {
-  if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+async function readBody(req: Request, limit: number, malformed: string, tooLong: string) {
+  if (req.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new InvalidRequest(malformed);
   }
   let data = '';
-  req.setEncoding('utf8');
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    data += chunk;
-    if (data.length > limit) {
-      req.resume();
-      throw new InvalidRequest(tooLong);
+  const decoder = new TextDecoder();
+  const reader = req.body?.getReader();
+  if (!reader) return data;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      data += decoder.decode(value, { stream: true });
+      if (data.length > limit) {
+        await reader.cancel();
+        throw new InvalidRequest(tooLong);
+      }
     }
+    data += decoder.decode();
+    if (data.length > limit) throw new InvalidRequest(tooLong);
+  } finally {
+    reader.releaseLock();
   }
   return data;
 }
 
-async function readCredentials(req: IncomingMessage): Promise<Credentials> {
+async function readCredentials(req: Request): Promise<Credentials> {
   const data = await readBody(req, 4_096, '登入資料格式須為 JSON', '登入資料過長');
   try {
     const { username, password } = JSON.parse(data);
@@ -117,7 +134,7 @@ async function readCredentials(req: IncomingMessage): Promise<Credentials> {
   throw new InvalidRequest('請輸入有效的 AD 短帳號與密碼');
 }
 
-async function readSql(req: IncomingMessage) {
+async function readSql(req: Request) {
   const data = await readBody(req, 16_000, '查詢格式須為 JSON', 'SQL 查詢過長');
   try {
     const parsed: unknown = JSON.parse(data);
@@ -132,7 +149,7 @@ async function readSql(req: IncomingMessage) {
   }
 }
 
-async function readJson(req: IncomingMessage) {
+async function readJson(req: Request) {
   const data = await readBody(req, 64_000, '操作資料須為 JSON', '操作資料過長');
   try {
     const body = JSON.parse(data);
@@ -194,13 +211,20 @@ export function createApp(pool: Pool, options: Options) {
     };
   }
 
-  return createServer(async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'same-origin');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  const app = new Hono<HttpEnv>();
+  app.use('*', defineMiddleware<HttpEnv>(async (res, next) => {
+    res.header('Cache-Control', 'no-store');
+    res.header('X-Content-Type-Options', 'nosniff');
+    res.header('Referrer-Policy', 'same-origin');
+    res.header('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    await next();
+  }));
+  app.route('/api/v1', createIntegrationApp(options.integration ?? { accounts: [], domain: '', dnsSuffix: '' }));
+  const guiHandler = async (res: HttpContext) => {
+    const req = res.req.raw;
+    const peer = res.env?.peer;
     try {
-      const url = new URL(req.url ?? '/', 'http://localhost');
+      const url = new URL(req.url);
       const { pathname, searchParams: params } = url;
       if (!['GET', 'POST'].includes(req.method ?? '')) return json(res, 405, { error: '不支援此方法' });
 
@@ -250,7 +274,7 @@ export function createApp(pool: Pool, options: Options) {
 
       if (req.method === 'POST') {
         if (['/api/snapshot/user-status', '/api/snapshot/users', '/api/sdp/users', '/api/sdp/requests/edit'].includes(pathname)) {
-          if (!localRequest(req) || !req.headers.origin) return json(res, 403, { error: '請透過本機服務網址操作' });
+          if (!localRequest(req, peer) || !req.headers.get('origin')) return json(res, 403, { error: '請透過本機服務網址操作' });
           const body = await readJson(req);
           if (typeof body.dataset !== 'string') throw new InvalidRequest('請指定快照');
           const snapshot = await selectedSnapshot(pool, body.dataset);
@@ -305,8 +329,8 @@ export function createApp(pool: Pool, options: Options) {
       if (asset) {
         const [file, type] = asset;
         const body = await readFile(new URL('../web/' + file, import.meta.url));
-        res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
-        return res.end(body);
+        res.header('Content-Type', type + '; charset=utf-8');
+        return res.body(new Uint8Array(body));
       }
       if (pathname === '/api/health') {
         await pool.query('SELECT 1');
@@ -329,7 +353,7 @@ export function createApp(pool: Pool, options: Options) {
           runs: rows, collecting: options.isCollecting(), scheduleEnabled: Boolean(collection),
           scheduleReady: Boolean(sessions?.schedule()), manualEnabled: Boolean(collection && options.operatorToken),
           sqlEnabled: Boolean(options.sqlReader && options.operatorToken), profileEnabled: Boolean(options.profile),
-          localOperations: localRequest(req, false),
+          localOperations: localRequest(req, peer, false),
         } : { datasets: rows });
       }
 
@@ -338,7 +362,7 @@ export function createApp(pool: Pool, options: Options) {
       if (!paths.includes(pathname)) return json(res, 404, { error: '找不到此功能' });
       const source = params.get('source') || 'snapshot';
       if (!['snapshot', 'all', 'sdp'].includes(source)) throw new InvalidRequest('無效的資料來源');
-      const local = localRequest(req);
+      const local = localRequest(req, peer);
       if ((source !== 'snapshot' || pathname.startsWith('/api/sdp/')) && !local) return json(res, 403, { error: '請透過本機服務網址操作' });
       const snapshot = await selectedSnapshot(pool, params.get('dataset'));
       if (!snapshot) return json(res, 404, { error: '目前無法查詢所選快照' });
@@ -356,18 +380,20 @@ export function createApp(pool: Pool, options: Options) {
         const filters = searchFilters(params);
         const { rows } = await queryGrants(pool, snapshot, filters, true);
         if (pathname.endsWith('.csv')) {
-          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="access_grant.csv"' });
+          res.header('Content-Type', 'text/csv; charset=utf-8');
+          res.header('Content-Disposition', 'attachment; filename="access_grant.csv"');
           const lines = [columns.map(csv).join(','), ...rows.map(row => columns.map(key => csv(row[key])).join(','))];
-          return res.end('\ufeff' + lines.join('\r\n') + '\r\n');
+          return res.body('\ufeff' + lines.join('\r\n') + '\r\n');
         }
-        res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'Content-Disposition': 'attachment; filename="access_grant.xlsx"' });
-        const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: res });
+        res.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.header('Content-Disposition', 'attachment; filename="access_grant.xlsx"');
+        const stream = new PassThrough();
+        const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream });
         const sheet = workbook.addWorksheet('access_grant');
         sheet.columns = columns.map(key => ({ header: key, width: Math.max(18, key.length + 2) }));
         for (const row of rows) sheet.addRow(columns.map(key => row[key] ?? '')).commit();
-        await workbook.commit();
-        return;
+        void workbook.commit().catch(error => stream.destroy(error));
+        return res.body(Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>);
       }
       const key = params.get('key')?.trim();
       if (!key || key.length > 256 || key.includes('\0')) throw new InvalidRequest('請輸入有效的主機名稱或使用者帳號');
@@ -379,12 +405,20 @@ export function createApp(pool: Pool, options: Options) {
       const { firstName: _firstName, lastName: _lastName, ...legacyProfile } = profile;
       return json(res, 200, { profile: legacyProfile });
     } catch (error) {
-      if (res.headersSent) return res.destroy();
       if (error instanceof InvalidRequest) return json(res, 400, { error: error.message });
       if (error instanceof Conflict) return json(res, 409, { error: error.message });
       console.error('HTTP 請求失敗', error instanceof Error ? error.name : 'UnknownError',
         typeof error === 'object' && error && 'code' in error ? error.code : '');
       return json(res, 500, { error: '服務暫時無法完成請求' });
     }
-  });
+  };
+  const getPaths = [...assets.keys(), '/api/session', '/api/health', '/api/snapshot/collect/:jobId', '/api/datasets', '/api/status',
+    '/api/query', '/api/query/values', '/api/query/name-list', '/api/summary', '/api/server', '/api/member', '/api/member-profile',
+    '/api/sdp/requests', '/api/export.csv', '/api/export.xlsx', '/api/reports/orphans', '/api/reports/no_target', '/api/reports/multi_server_members'];
+  const postPaths = ['/api/session/login', '/api/session/logout', '/api/session/schedule', '/api/snapshot/collect', '/api/sql',
+    '/api/snapshot/user-status', '/api/snapshot/users', '/api/sdp/users', '/api/sdp/requests/edit'];
+  for (const path of getPaths) app.get(path, guiHandler);
+  for (const path of postPaths) app.post(path, guiHandler);
+  app.all('*', guiHandler);
+  return app;
 }

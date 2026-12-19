@@ -1,0 +1,1373 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VMGS Explorer｜部署、設定與交付架構</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #07101f;
+      --surface: #0e1b30;
+      --surface-elevated: #142542;
+      --border: rgba(148, 163, 184, 0.24);
+      --text: #f8fafc;
+      --text-muted: #cbd5e1;
+      --text-faint: #94a3b8;
+      --accent: #34d399;
+      --accent-soft: rgba(52, 211, 153, 0.16);
+
+      --frontend-fill: #102a42;
+      --frontend-stroke: #38bdf8;
+      --backend-fill: #0e2e2b;
+      --backend-stroke: #34d399;
+      --database-fill: #231e47;
+      --database-stroke: #a78bfa;
+      --security-fill: #3b172a;
+      --security-stroke: #fb7185;
+      --external-fill: #1b2536;
+      --external-stroke: #94a3b8;
+
+      --edge-default: #94a3b8;
+      --edge-emphasis: #34d399;
+      --edge-security: #fb7185;
+      --edge-dashed: #a78bfa;
+      --pill-bg: #0c182c;
+      --region-bg: rgba(15, 29, 50, 0.5);
+      --region-stroke: rgba(251, 191, 36, 0.58);
+      --region-title: #fbbf24;
+      --lane-bg: rgba(15, 29, 50, 0.45);
+      --lane-stroke: rgba(56, 189, 248, 0.42);
+      --lane-title: #7dd3fc;
+      --lane-ex-bg: rgba(60, 18, 34, 0.34);
+      --lane-ex-stroke: rgba(251, 113, 133, 0.55);
+      --lane-ex-title: #fda4af;
+      --grid-line: rgba(148, 163, 184, 0.08);
+      --erd-card: #122038;
+      --erd-head: #1b2f52;
+    }
+
+    html[data-theme="light"] {
+      --bg: #f4f7fb;
+      --surface: #ffffff;
+      --surface-elevated: #ffffff;
+      --border: rgba(15, 23, 42, 0.14);
+      --text: #0f172a;
+      --text-muted: #334155;
+      --text-faint: #475569;
+      --accent: #059669;
+      --accent-soft: rgba(5, 150, 105, 0.12);
+
+      --frontend-fill: #e0f2fe;
+      --frontend-stroke: #0284c7;
+      --backend-fill: #d1fae5;
+      --backend-stroke: #059669;
+      --database-fill: #ede9fe;
+      --database-stroke: #7c3aed;
+      --security-fill: #ffe4e6;
+      --security-stroke: #e11d48;
+      --external-fill: #f1f5f9;
+      --external-stroke: #475569;
+
+      --edge-default: #475569;
+      --edge-emphasis: #059669;
+      --edge-security: #e11d48;
+      --edge-dashed: #7c3aed;
+      --pill-bg: #ffffff;
+      --region-bg: rgba(241, 245, 249, 0.72);
+      --region-stroke: rgba(217, 119, 6, 0.55);
+      --region-title: #b45309;
+      --lane-bg: rgba(224, 242, 254, 0.4);
+      --lane-stroke: rgba(2, 132, 199, 0.35);
+      --lane-title: #0369a1;
+      --lane-ex-bg: rgba(255, 228, 230, 0.45);
+      --lane-ex-stroke: rgba(225, 29, 72, 0.45);
+      --lane-ex-title: #be123c;
+      --grid-line: rgba(15, 23, 42, 0.06);
+      --erd-card: #ffffff;
+      --erd-head: #e2e8f0;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-block-size: 100dvh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
+      line-height: 1.5;
+      text-align: start;
+    }
+
+    /* Compact single-row top bar (< 12% viewport height) */
+    .top-bar {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.65rem 1.25rem;
+      background: color-mix(in srgb, var(--surface) 92%, transparent);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+    }
+
+    .bar-left, .bar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .back-link, .ctrl-btn, .nav-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      min-block-size: 2.35rem;
+      padding: 0.35rem 0.85rem;
+      border: 1px solid var(--border);
+      border-radius: 0.55rem;
+      background: var(--surface-elevated);
+      color: var(--text);
+      font: inherit;
+      font-size: clamp(0.875rem, 0.82rem + 0.2vw, 0.975rem);
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: border-color 150ms ease-out, background 150ms ease-out, box-shadow 150ms ease-out, scale 150ms ease-out;
+    }
+
+    .back-link {
+      border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .ctrl-btn:hover, .back-link:hover, .nav-pill:hover {
+      border-color: var(--accent);
+      box-shadow: 0 2px 10px rgb(0 0 0 / 0.22);
+    }
+
+    .ctrl-btn:active, .back-link:active, .nav-pill:active,
+    .drilldown-btn:active, .rel-chip:active, .detail-close:active {
+      scale: 0.97;
+    }
+
+    :where(a, button, summary, [tabindex]):focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+    }
+
+    .level-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.2rem 0.65rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+      color: var(--accent);
+      font-size: 0.875rem;
+      font-weight: 700;
+    }
+
+    /* Navigation popover for quick jump across the 3-level set */
+    .nav-popover {
+      margin: auto;
+      padding: 1.25rem;
+      width: min(36rem, calc(100vw - 2rem));
+      border: 1px solid var(--border);
+      border-radius: 0.9rem;
+      background: var(--surface-elevated);
+      color: var(--text);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+    }
+    .nav-popover::backdrop { background: rgba(2, 6, 23, 0.55); backdrop-filter: blur(4px); }
+    .nav-popover h2 { margin: 0 0 0.85rem; font-size: 1.2rem; text-wrap: balance; }
+    .nav-grid { display: flex; flex-wrap: wrap; gap: 0.55rem; }
+    .nav-pill.is-current { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+
+    /* Main presentation page */
+    .page {
+      max-width: 1480px;
+      margin: 0 auto;
+      padding: 1rem 1.25rem 2rem;
+    }
+
+    .hero-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.5rem 1.25rem;
+      margin-bottom: 0.85rem;
+    }
+
+    .hero-head h1 {
+      margin: 0;
+      font-size: clamp(1.45rem, 1.15rem + 1.1vw, 2.15rem);
+      line-height: 1.25;
+      letter-spacing: -0.015em;
+      text-wrap: balance;
+    }
+
+    .hero-subtitle {
+      margin: 0.2rem 0 0;
+      color: var(--text-muted);
+      font-size: clamp(0.95rem, 0.88rem + 0.35vw, 1.15rem);
+      text-wrap: pretty;
+    }
+
+    .hero-hint {
+      color: var(--text-faint);
+      font-size: 0.9rem;
+      font-weight: 600;
+    }
+
+    /* Interactive Diagram Stage */
+    .stage-wrap {
+      position: relative;
+      border: 1px solid var(--border);
+      border-radius: 0.9rem;
+      background: var(--surface);
+      overflow: hidden;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22);
+    }
+
+    .stage-viewport {
+      width: 100%;
+      overflow: auto;
+      cursor: grab;
+      padding: 0.75rem;
+    }
+    .stage-viewport:active { cursor: grabbing; }
+
+    .stage-canvas {
+      transform-origin: top center;
+      transition: transform 140ms ease;
+    }
+
+    .stage-canvas svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      max-height: 76dvh;
+      margin: 0 auto;
+    }
+
+    html[data-present="true"] .summary-grid { display: none; }
+    html[data-present="true"] .hero-head { margin-bottom: 0.5rem; }
+    html[data-present="true"] .stage-canvas svg { max-height: 84dvh; }
+
+    /* SVG Theme bindings */
+    .svg-bg { fill: var(--surface); }
+    .svg-grid { stroke: var(--grid-line); stroke-width: 1; }
+    .region-box { fill: var(--region-bg); stroke: var(--region-stroke); stroke-width: 2; stroke-dasharray: 10 6; }
+    .region-title { fill: var(--region-title); font-size: 16px; font-weight: 700; }
+    .lane-box { fill: var(--lane-bg); stroke: var(--lane-stroke); stroke-width: 1.8; stroke-dasharray: 8 6; }
+    .lane-box-exception { fill: var(--lane-ex-bg); stroke: var(--lane-ex-stroke); stroke-width: 1.8; stroke-dasharray: 8 6; }
+    .lane-title { fill: var(--lane-title); font-size: 16px; font-weight: 700; }
+    .lane-title-exception { fill: var(--lane-ex-title); font-size: 16px; font-weight: 700; }
+
+    .diagram-node { cursor: pointer; transition: opacity 160ms ease-out; }
+    .diagram-edge { transition: opacity 160ms ease-out; }
+    .stage-canvas.is-focusing .diagram-node:not(.is-related) { opacity: 0.36; }
+    .stage-canvas.is-focusing .diagram-edge:not(.is-related) { opacity: 0.22; }
+    .stage-canvas.is-focusing .diagram-edge.is-related path { stroke-width: 3.4; }
+    .diagram-node:hover .node-rect,
+    .diagram-node:focus-visible .node-rect,
+    .diagram-node:hover .erd-card,
+    .diagram-node:focus-visible .erd-card {
+      filter: brightness(1.12);
+      stroke-width: 3.4;
+    }
+    .diagram-node:focus-visible .node-rect,
+    .diagram-node:focus-visible .erd-card {
+      stroke: var(--accent);
+      stroke-width: 3.8;
+    }
+    .diagram-node:focus-visible { outline: none; }
+    .node-rect { stroke-width: 2.2; transition: stroke-width 150ms ease-out, filter 150ms ease-out; }
+    .node-emphasis { stroke-width: 3.2; }
+    .node-frontend { fill: var(--frontend-fill); stroke: var(--frontend-stroke); }
+    .node-backend { fill: var(--backend-fill); stroke: var(--backend-stroke); }
+    .node-database { fill: var(--database-fill); stroke: var(--database-stroke); }
+    .node-security { fill: var(--security-fill); stroke: var(--security-stroke); }
+    .node-external { fill: var(--external-fill); stroke: var(--external-stroke); }
+    .node-title { fill: var(--text); font-size: 20px; font-weight: 700; }
+    .node-sub { fill: var(--text-muted); font-size: 14px; font-weight: 500; }
+    .node-drillable-halo {
+      fill: none;
+      stroke: color-mix(in srgb, var(--accent) 30%, transparent);
+      stroke-width: 5.5;
+      transition: stroke 150ms ease-out, stroke-width 150ms ease-out;
+    }
+    .diagram-node[data-drillable="true"]:hover .node-drillable-halo,
+    .diagram-node[data-drillable="true"]:focus-visible .node-drillable-halo {
+      stroke: color-mix(in srgb, var(--accent) 68%, transparent);
+      stroke-width: 7.5;
+    }
+    .drill-badge {
+      fill: color-mix(in srgb, var(--accent) 22%, var(--surface));
+      stroke: var(--accent);
+      stroke-width: 1.8;
+      transition: fill 150ms ease-out;
+    }
+    .drill-icon {
+      fill: none;
+      stroke: var(--accent);
+      stroke-width: 2.2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      transition: stroke 150ms ease-out;
+    }
+    .diagram-node[data-drillable="true"]:hover .drill-badge,
+    .diagram-node[data-drillable="true"]:focus-visible .drill-badge {
+      fill: var(--accent);
+    }
+    .diagram-node[data-drillable="true"]:hover .drill-icon,
+    .diagram-node[data-drillable="true"]:focus-visible .drill-icon {
+      stroke: #052e25;
+    }
+
+    .edge-default { stroke: var(--edge-default); stroke-width: 2.4; fill: none; }
+    .edge-emphasis { stroke: var(--edge-emphasis); stroke-width: 3; fill: none; }
+    .edge-security { stroke: var(--edge-security); stroke-width: 2.6; stroke-dasharray: 7 5; fill: none; }
+    .edge-dashed { stroke: var(--edge-dashed); stroke-width: 2.4; stroke-dasharray: 7 5; fill: none; }
+    html[data-flow="true"] .diagram-edge path {
+      stroke-dasharray: 10 8;
+      animation: edge-flow 1.4s linear infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html[data-flow="true"] .diagram-edge path { animation: none; }
+    }
+    @keyframes edge-flow {
+      from { stroke-dashoffset: 36; }
+      to { stroke-dashoffset: 0; }
+    }
+    .export-popover {
+      margin: auto;
+      padding: 1.25rem 1.35rem;
+      width: min(30rem, calc(100vw - 2rem));
+      border: 1.5px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+      border-radius: 0.9rem;
+      background: var(--surface-elevated);
+      color: var(--text);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+    }
+    .export-popover::backdrop { background: rgba(2, 6, 23, 0.55); backdrop-filter: blur(4px); }
+    .export-popover h2 { margin: 0 0 0.4rem; font-size: 1.25rem; text-wrap: balance; }
+    .export-popover p { margin: 0 0 0.95rem; color: var(--text-muted); font-size: 0.95rem; }
+    .export-list { display: grid; gap: 0.6rem; }
+    .export-item {
+      display: grid;
+      gap: 0.15rem;
+      min-block-size: 3.1rem;
+      padding: 0.65rem 0.95rem;
+      border: 1px solid var(--border);
+      border-radius: 0.65rem;
+      background: color-mix(in srgb, var(--surface) 82%, transparent);
+      color: var(--text);
+      font: inherit;
+      text-align: start;
+      cursor: pointer;
+      transition: border-color 150ms ease-out, background 150ms ease-out, scale 150ms ease-out;
+    }
+    .export-item:hover { border-color: var(--accent); background: var(--accent-soft); }
+    .export-item:active { scale: 0.98; }
+    .export-item strong { font-size: 1rem; }
+    .export-item small { color: var(--text-muted); font-size: 0.875rem; }
+    .export-status { margin: 0.75rem 0 0; min-block-size: 1.4rem; color: var(--accent); font-size: 0.92rem; font-weight: 600; }
+    .edge-pill { fill: var(--pill-bg); stroke: var(--border); stroke-width: 1.4; }
+    .edge-label { fill: var(--text); font-size: 13.5px; font-weight: 600; }
+
+    .erd-card { fill: var(--erd-card); stroke: var(--external-stroke); stroke-width: 2; }
+    .erd-head { fill: var(--erd-head); }
+    .erd-title { fill: var(--text); font-size: 18px; font-weight: 700; }
+    .erd-sub { fill: var(--frontend-stroke); font-size: 13px; font-weight: 600; }
+    .erd-attr-name { fill: var(--text); font-size: 13.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .erd-attr-type { fill: var(--text-faint); font-size: 12.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .erd-key-pk { fill: #f59e0b; font-size: 11.5px; font-weight: 800; }
+    .erd-key-fk { fill: var(--frontend-stroke); font-size: 11.5px; font-weight: 800; }
+    .erd-key-uk { fill: var(--accent); font-size: 11.5px; font-weight: 800; }
+
+    .stage-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.6rem 1rem;
+      border-top: 1px solid var(--border);
+      background: color-mix(in srgb, var(--surface-elevated) 75%, transparent);
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.85rem;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 0.4rem; font-weight: 600; }
+    .legend-swatch { width: 0.85rem; height: 0.85rem; border-radius: 0.25rem; border: 2px solid currentColor; }
+
+    .zoom-controls { display: inline-flex; align-items: center; gap: 0.35rem; }
+    .zoom-readout { min-width: 3.6rem; text-align: center; font-weight: 700; font-size: 0.92rem; }
+
+    /* ========================================================================
+       LARGE PRESENTATION-READY NODE DETAIL POPOVER CARD
+       Follows modern-web-guidance: typography, card, content-first-noise-reduction
+       ======================================================================== */
+    .detail-popover {
+      container-type: inline-size;
+      margin: auto;
+      padding: 0;
+      width: min(36rem, calc(100vw - 2rem));
+      max-block-size: min(84dvh, 46rem);
+      overflow-y: auto;
+      border: 2px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+      border-radius: 1rem;
+      background: var(--surface-elevated);
+      color: var(--text);
+      box-shadow: 0 28px 72px rgba(0, 0, 0, 0.55);
+    }
+    .detail-popover::backdrop {
+      background: rgba(2, 6, 23, 0.56);
+      backdrop-filter: blur(4px);
+    }
+    /* Fallback for browsers lacking native :popover-open */
+    @supports not selector(:popover-open) {
+      [popover]:not(.:popover-open) { display: none; }
+      [popover].:popover-open {
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        display: block;
+      }
+    }
+    [popover]:is(:popover-open, .:popover-open) {
+      display: block;
+      animation: popover-fade-in 150ms ease-out both;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      [popover]:is(:popover-open, .:popover-open) {
+        animation: popover-grow 280ms linear(0, 0.45 15%, 1.06 38%, 0.98 62%, 1.01 82%, 1) both, popover-fade-in 150ms ease-out both;
+      }
+    }
+    @keyframes popover-grow { from { scale: 0.94; } }
+    @keyframes popover-fade-in { from { opacity: 0; } }
+
+    .detail-head {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: start;
+      gap: 0.85rem;
+      padding: 1.25rem 1.35rem 1rem;
+      border-bottom: 1px solid var(--border);
+      background: linear-gradient(125deg, var(--accent-soft), transparent 65%);
+    }
+
+    .detail-eyebrow {
+      display: inline-block;
+      margin-bottom: 0.35rem;
+      color: var(--accent);
+      font-size: clamp(0.85rem, 0.8rem + 0.2vw, 0.95rem);
+      font-weight: 800;
+      letter-spacing: 0.06em;
+    }
+
+    .detail-title {
+      margin: 0;
+      font-size: clamp(1.3rem, 1.1rem + 0.65vw, 1.65rem);
+      line-height: 1.25;
+      text-wrap: balance;
+    }
+
+    .detail-sublabel {
+      margin: 0.35rem 0 0;
+      color: var(--text-muted);
+      font-size: clamp(0.95rem, 0.9rem + 0.25vw, 1.1rem);
+      font-weight: 600;
+    }
+
+    .detail-close {
+      min-inline-size: 2.5rem;
+      min-block-size: 2.5rem;
+      border: 1px solid var(--border);
+      border-radius: 0.55rem;
+      background: transparent;
+      color: var(--text);
+      font-size: 1.4rem;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .detail-close:hover, .detail-close:focus-visible {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      outline: none;
+    }
+
+    .detail-body {
+      display: grid;
+      gap: 1.15rem;
+      padding: 1.25rem 1.35rem 1.4rem;
+    }
+
+    .detail-points {
+      margin: 0;
+      padding-left: 1.3rem;
+      display: grid;
+      gap: 0.65rem;
+      max-width: 60ch;
+      color: var(--text);
+      font-size: clamp(1rem, 0.95rem + 0.25vw, 1.12rem);
+      line-height: 1.6;
+      text-wrap: pretty;
+      overflow-wrap: break-word;
+    }
+    .detail-points li::marker { color: var(--accent); }
+    .detail-points strong { color: var(--text); font-weight: 700; }
+
+    .detail-section-title {
+      margin: 0 0 0.55rem;
+      color: var(--text-faint);
+      font-size: clamp(0.85rem, 0.82rem + 0.15vw, 0.95rem);
+      font-weight: 800;
+      letter-spacing: 0.05em;
+    }
+
+    .drilldown-list {
+      display: grid;
+      gap: 0.55rem;
+    }
+
+    .drilldown-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      min-block-size: 2.9rem;
+      padding: 0.65rem 1rem;
+      border: 1.5px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+      border-radius: 0.65rem;
+      background: var(--accent-soft);
+      color: var(--text);
+      font-size: clamp(1rem, 0.94rem + 0.25vw, 1.12rem);
+      font-weight: 700;
+      text-decoration: none;
+    }
+    .drilldown-btn:hover, .drilldown-btn:focus-visible {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 26%, transparent);
+      outline: none;
+    }
+
+    .rel-list {
+      display: grid;
+      gap: 0.45rem;
+    }
+
+    .rel-chip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      min-block-size: 2.5rem;
+      padding: 0.45rem 0.85rem;
+      border: 1px solid var(--border);
+      border-radius: 0.55rem;
+      background: color-mix(in srgb, var(--surface) 80%, transparent);
+      color: var(--text);
+      font: inherit;
+      font-size: clamp(0.92rem, 0.88rem + 0.18vw, 1.02rem);
+      text-align: start;
+      cursor: pointer;
+    }
+    .rel-chip:hover, .rel-chip:focus-visible {
+      border-color: var(--frontend-stroke);
+      outline: none;
+    }
+    .rel-chip small {
+      color: var(--text-muted);
+      font-size: 0.9em;
+      font-weight: 600;
+    }
+
+    /* Secondary source code references tucked in native <details> */
+    .detail-sources {
+      border-top: 1px solid var(--border);
+      padding-top: 0.85rem;
+    }
+    .detail-sources summary {
+      cursor: pointer;
+      color: var(--text-muted);
+      font-size: 0.95rem;
+      font-weight: 700;
+      min-block-size: 2.2rem;
+    }
+    .source-list {
+      margin: 0.5rem 0 0;
+      padding-left: 1.2rem;
+      display: grid;
+      gap: 0.35rem;
+      font-size: 0.92rem;
+      color: var(--text-muted);
+      overflow-wrap: anywhere;
+    }
+
+    /* Bottom Summary Cards with balanced 2- or 3-column layout */
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr));
+      gap: 1.15rem;
+      margin-top: 1.15rem;
+    }
+
+    .summary-card {
+      container-type: inline-size;
+      display: grid;
+      grid-template-rows: auto 1fr;
+      gap: 0.7rem;
+      padding: 1.3rem 1.5rem;
+      border: 1px solid var(--border);
+      border-radius: 0.85rem;
+      background: var(--surface);
+    }
+
+    .summary-card h2 {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      margin: 0;
+      font-size: clamp(1.05rem, 0.98rem + 0.3vw, 1.22rem);
+      line-height: 1.3;
+      text-wrap: balance;
+    }
+
+    .summary-card .dot {
+      width: 0.7rem;
+      height: 0.7rem;
+      border-radius: 999px;
+      background: var(--frontend-stroke);
+      flex: none;
+    }
+    .summary-card[data-accent="emerald"] .dot { background: var(--backend-stroke); }
+    .summary-card[data-accent="rose"] .dot { background: var(--security-stroke); }
+    .summary-card[data-accent="amber"] .dot { background: #f59e0b; }
+
+    .summary-card ul {
+      margin: 0;
+      padding-left: 1.25rem;
+      display: grid;
+      gap: 0.65rem;
+      color: var(--text-muted);
+      font-size: clamp(0.96rem, 0.92rem + 0.2vw, 1.08rem);
+      line-height: 1.6;
+      max-width: 72ch;
+      text-wrap: pretty;
+    }
+
+    @media print {
+      .top-bar, .stage-footer, .detail-popover, .nav-popover { display: none !important; }
+      .page { padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <header class="top-bar">
+    <div class="bar-left">
+      <a class="back-link" href="context.html">← L1 系統全貌</a>
+      <span class="level-badge">L2 部署與設定</span>
+      <button type="button" class="ctrl-btn" popovertarget="nav-popover">切換視角</button>
+    </div>
+    <div class="bar-actions">
+      <button type="button" class="ctrl-btn" id="btn-flow" title="切換連線資料流動態效果">動態流動</button>
+      <button type="button" class="ctrl-btn" id="btn-present" title="切換簡報全螢幕模式（F）">簡報模式</button>
+      <button type="button" class="ctrl-btn" id="btn-theme" title="切換明暗主題">淺色模式</button>
+      <button type="button" class="ctrl-btn" popovertarget="export-popover">匯出 PPT 素材</button>
+    </div>
+  </header>
+
+  <section id="export-popover" class="export-popover" popover="auto" aria-labelledby="export-title">
+    <h2 id="export-title">匯出 PowerPoint 簡報素材</h2>
+    <p>所有格式皆依目前深色／淺色主題即時產生，完全離線可用。</p>
+    <div class="export-list">
+      <button type="button" class="export-item" id="btn-export-png">
+        <strong>去背高解析 PNG（2x · 2560px · 透明背景）</strong>
+        <small>直接貼入任何底色的 PowerPoint 投影片，清晰不跑字</small>
+      </button>
+      <button type="button" class="export-item" id="btn-export-svg">
+        <strong>去背 PPT 相容 SVG（純實色向量 · 透明背景）</strong>
+        <small>零 CSS 變數且去背，插入 PowerPoint 後可「轉換成圖形」編輯</small>
+      </button>
+      <button type="button" class="export-item" id="btn-export-video">
+        <strong>錄製架構動畫影片（6 秒 · 1080p WebM / MP4）</strong>
+        <small>區塊依序進場 + 連線資料流光點，適合插入 PPT 自動循環播放</small>
+      </button>
+    </div>
+    <p class="export-status" id="export-status" aria-live="polite"></p>
+  </section>
+
+  <nav id="nav-popover" class="nav-popover" popover="auto" aria-label="架構視角切換">
+    <h2>架構視角切換</h2>
+    <div class="nav-grid">
+      <a href="context.html" class="nav-pill">L1 系統全貌</a>
+        <a href="application.html" class="nav-pill">L2 應用安全</a>
+        <a href="data.html" class="nav-pill">L2 資料交集</a>
+        <a href="collection.html" class="nav-pill">L2 Snapshot 收集</a>
+        <a href="deployment.html" class="nav-pill is-current" aria-current="page">L2 部署設定</a>
+        <a href="api-docs.html" class="nav-pill">L3 API v1 規格</a>
+        <a href="erd-access.html" class="nav-pill">L3 證據 ERD</a>
+        <a href="erd-sdp.html" class="nav-pill">L3 SDP ERD</a>
+    </div>
+  </nav>
+
+  <main class="page">
+    <div class="hero-head">
+      <div>
+        <h1>VMGS Explorer｜部署、設定與交付架構</h1>
+        <p class="hero-subtitle">L2 核心視角 · Ubuntu Docker Compose 拓撲、外部化設定注入與離線 Image 交付</p>
+      </div>
+      <span class="hero-hint">點選任一區塊檢視詳細說明</span>
+    </div>
+
+    <section class="stage-wrap" aria-label="架構圖畫布">
+      <div class="stage-viewport" id="stage-viewport">
+        <div class="stage-canvas" id="stage-canvas">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" role="img" aria-label="VMGS Explorer｜部署、設定與交付架構">
+<defs>
+    <marker id="arrow-default" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="var(--edge-default, #94a3b8)"/>
+    </marker>
+    <marker id="arrow-emphasis" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="var(--edge-emphasis, #34d399)"/>
+    </marker>
+    <marker id="arrow-security" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="var(--edge-security, #fb7185)"/>
+    </marker>
+    <marker id="arrow-dashed" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="var(--edge-dashed, #a78bfa)"/>
+    </marker>
+    <pattern id="bp-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" class="svg-grid"/>
+    </pattern>
+  </defs>
+<rect width="1280" height="640" rx="12" class="svg-bg"/>
+<rect width="1280" height="640" rx="12" fill="url(#bp-grid)"/>
+<g class="diagram-region">
+      <rect x="316" y="40" width="932" height="324" rx="14" class="region-box"/>
+      <text x="334" y="68" class="region-title">Ubuntu 主機 · Docker Compose 私有網路</text>
+    </g>
+<g class="diagram-edge" data-edge-id="c-n" data-from="clients" data-to="nginx">
+      <path d="M 264 192 L 348 192" class="edge-security" marker-end="url(#arrow-security)"/>
+
+      <rect x="272" y="161" width="68" height="26" rx="7" class="edge-pill"/>
+      <text x="306" y="179" text-anchor="middle" class="edge-label">HTTPS</text>
+</g>
+<g class="diagram-edge" data-edge-id="n-b" data-from="nginx" data-to="boot">
+      <path d="M 560 192 L 612 192" class="edge-emphasis" marker-end="url(#arrow-emphasis)"/>
+
+      <rect x="546" y="105" width="80" height="26" rx="7" class="edge-pill"/>
+      <text x="586" y="123" text-anchor="middle" class="edge-label">內部轉發</text>
+</g>
+<g class="diagram-edge" data-edge-id="b-db" data-from="boot" data-to="db">
+      <path d="M 856 192 L 912 192" class="edge-emphasis" marker-end="url(#arrow-emphasis)"/>
+
+      <rect x="844" y="105" width="80" height="26" rx="7" class="edge-pill"/>
+      <text x="884" y="123" text-anchor="middle" class="edge-label">資料存取</text>
+</g>
+<g class="diagram-edge" data-edge-id="cfg-n" data-from="config" data-to="nginx">
+      <path d="M 520 456 L 520 366 Q 520 352 506 352 L 468 352 Q 454 352 454 338 L 454 248" class="edge-security" marker-end="url(#arrow-security)"/>
+
+      <rect x="444.5" y="339" width="85" height="26" rx="7" class="edge-pill"/>
+      <text x="487" y="357" text-anchor="middle" class="edge-label">TLS 憑證</text>
+</g>
+<g class="diagram-edge" data-edge-id="cfg-b" data-from="config" data-to="boot">
+      <path d="M 520 456 L 520 366 Q 520 352 534 352 L 720 352 Q 734 352 734 338 L 734 248" class="edge-security" marker-end="url(#arrow-security)"/>
+
+      <rect x="564.5" y="339" width="125" height="26" rx="7" class="edge-pill"/>
+      <text x="627" y="357" text-anchor="middle" class="edge-label">設定與 Secret</text>
+</g>
+<g class="diagram-edge" data-edge-id="b-in" data-from="boot" data-to="intranet">
+      <path d="M 734 248 L 734 338 Q 734 352 748 352 L 972 352 Q 986 352 986 366 L 986 456" class="edge-dashed" marker-end="url(#arrow-dashed)"/>
+
+      <rect x="820" y="339" width="80" height="26" rx="7" class="edge-pill"/>
+      <text x="860" y="357" text-anchor="middle" class="edge-label">資料收集</text>
+</g>
+<g class="diagram-edge" data-edge-id="del-cfg" data-from="delivery" data-to="config">
+      <path d="M 300 512 L 348 512" class="edge-default" marker-end="url(#arrow-default)"/>
+
+      <rect x="276.5" y="425" width="95" height="26" rx="7" class="edge-pill"/>
+      <text x="324" y="443" text-anchor="middle" class="edge-label">交付與設定</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="clients" aria-label="內網 Client：瀏覽器 / 整合系統">
+  <rect x="32" y="136" width="232" height="112" rx="12" class="node-rect node-frontend"/>
+      <text x="148" y="184" text-anchor="middle" class="node-title">內網 Client</text>
+  <text x="148" y="211" text-anchor="middle" class="node-sub">瀏覽器 / 整合系統</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="nginx" aria-label="Nginx 容器：對外 HTTPS 入口">
+  <rect x="348" y="136" width="212" height="112" rx="12" class="node-rect node-security"/>
+      <text x="454" y="184" text-anchor="middle" class="node-title">Nginx 容器</text>
+  <text x="454" y="211" text-anchor="middle" class="node-sub">對外 HTTPS 入口</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="boot" aria-label="Spring Boot 容器：核心應用服務">
+  <rect x="612" y="136" width="244" height="112" rx="12" class="node-rect node-backend node-emphasis"/>
+      <text x="734" y="184" text-anchor="middle" class="node-title">Spring Boot 容器</text>
+  <text x="734" y="211" text-anchor="middle" class="node-sub">核心應用服務</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="db" aria-label="PostgreSQL 16：主要資料庫與保存區">
+  <rect x="912" y="136" width="304" height="112" rx="12" class="node-rect node-database"/>
+      <text x="1064" y="184" text-anchor="middle" class="node-title">PostgreSQL 16</text>
+  <text x="1064" y="211" text-anchor="middle" class="node-sub">主要資料庫與保存區</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="config" aria-label="外部設定與憑證掛載：環境參數與 Secret 注入">
+  <rect x="348" y="456" width="344" height="112" rx="12" class="node-rect node-external"/>
+      <text x="520" y="504" text-anchor="middle" class="node-title">外部設定與憑證掛載</text>
+  <text x="520" y="531" text-anchor="middle" class="node-sub">環境參數與 Secret 注入</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="delivery" aria-label="離線 Image 交付與驗收：打包交付與上線檢查">
+  <rect x="32" y="456" width="268" height="112" rx="12" class="node-rect node-external"/>
+      <text x="166" y="504" text-anchor="middle" class="node-title">離線 Image 交付與驗收</text>
+  <text x="166" y="531" text-anchor="middle" class="node-sub">打包交付與上線檢查</text>
+</g>
+<g class="diagram-node" role="button" tabindex="0" data-node-id="intranet" aria-label="OA / RD 內網服務：zCenter / AD / VM / 目錄">
+  <rect x="804" y="456" width="364" height="112" rx="12" class="node-rect node-external"/>
+      <text x="986" y="504" text-anchor="middle" class="node-title">OA / RD 內網服務</text>
+  <text x="986" y="531" text-anchor="middle" class="node-sub">zCenter / AD / VM / 目錄</text>
+</g>
+</svg>
+        </div>
+      </div>
+      <div class="stage-footer">
+        <div class="legend" aria-label="圖例">
+          <span class="legend-item"><span class="legend-swatch" style="color:var(--frontend-stroke);background:var(--frontend-fill)"></span>使用端 / 呈現</span>
+          <span class="legend-item"><span class="legend-swatch" style="color:var(--backend-stroke);background:var(--backend-fill)"></span>核心服務 / View</span>
+          <span class="legend-item"><span class="legend-swatch" style="color:var(--database-stroke);background:var(--database-fill)"></span>資料儲存 / 表</span>
+          <span class="legend-item"><span class="legend-swatch" style="color:var(--security-stroke);background:var(--security-fill)"></span>安全授權</span>
+          <span class="legend-item"><span class="legend-swatch" style="color:var(--external-stroke);background:var(--external-fill)"></span>外部系統</span>
+        </div>
+        <div class="zoom-controls" aria-label="縮放控制">
+          <button type="button" class="ctrl-btn" id="btn-zoom-out" aria-label="縮小">－</button>
+          <span class="zoom-readout" id="zoom-readout">100%</span>
+          <button type="button" class="ctrl-btn" id="btn-zoom-in" aria-label="放大">＋</button>
+          <button type="button" class="ctrl-btn" id="btn-zoom-reset">重設</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="summary-grid" aria-label="重點說明">
+      
+      <article class="summary-card" data-accent="cyan">
+        <h2><span class="dot" aria-hidden="true"></span>雙模式部署（查詢 / 資料收集）</h2>
+        <ul>
+          <li>資料收集模式（DDP_COLLECTION_ENABLED=true）：啟用 Nginx TLS + Spring Boot + PostgreSQL，對外僅開放 Nginx HTTPS。</li>
+          <li>查詢模式（false）：僅啟應用與 PostgreSQL，預設綁定 127.0.0.1:8787，不依賴 AD／zCenter 即可查詢歷史 Snapshot。</li>
+        </ul>
+      </article>
+
+      <article class="summary-card" data-accent="rose">
+        <h2><span class="dot" aria-hidden="true"></span>外部化設定與Secret 隔離</h2>
+        <ul>
+          <li>採 Spring Boot 3 application.yml + 環境變數 + 唯讀掛載（credentials.json / CA / TLS），絕不提交真實Secret進版控。</li>
+          <li>資料庫帳密、SQL reader 密碼、Operator Token與 API v1 服務帳號皆由部署端 .env 或 secrets 注入。</li>
+        </ul>
+      </article>
+
+      <article class="summary-card" data-accent="amber">
+        <h2><span class="dot" aria-hidden="true"></span>離線交付與 OA / RD 驗收</h2>
+        <ul>
+          <li>沿用離線 Image 包（tar.gz + SHA-256 + deploy.sh），升級保留 postgres_data Volume 與既有 ddp schema。</li>
+          <li>正式環境主機規格、CI/CD Runner、建置工具（Maven/Gradle）與真實 AD/zCenter 連線須於 OA/RD 實測驗證。</li>
+        </ul>
+      </article>
+    </section>
+  </main>
+
+  <article id="node-detail-card" class="detail-popover" popover="auto" aria-labelledby="detail-title">
+    <header class="detail-head">
+      <div>
+        <span class="detail-eyebrow" id="detail-eyebrow"></span>
+        <h2 class="detail-title" id="detail-title"></h2>
+        <p class="detail-sublabel" id="detail-sublabel"></p>
+      </div>
+      <button type="button" class="detail-close" id="detail-close" aria-label="關閉詳情卡片">×</button>
+    </header>
+    <div class="detail-body">
+      <ul class="detail-points" id="detail-points"></ul>
+      <section id="detail-drilldowns-wrap" hidden>
+        <h3 class="detail-section-title">進入下一層圖表</h3>
+        <div class="drilldown-list" id="detail-drilldowns"></div>
+      </section>
+      <section id="detail-rels-wrap" hidden>
+        <h3 class="detail-section-title">關聯連線（點選切換檢視）</h3>
+        <div class="rel-list" id="detail-rels"></div>
+      </section>
+      <details class="detail-sources" id="detail-sources-wrap" hidden>
+        <summary>來源程式與規格參考</summary>
+        <ul class="source-list" id="detail-sources"></ul>
+      </details>
+    </div>
+  </article>
+
+  <script id="diagram-nodes-json" type="application/json">{"clients":{"id":"clients","type":"frontend","typeLabel":"使用端 / 呈現","label":"內網 Client","sublabel":"瀏覽器 / 整合系統","explanation":["資料收集模式：透過 Nginx HTTPS（:8787）安全連線。","純查詢模式：可只綁定本機 127.0.0.1:8787，縮小對外暴露面。"],"drilldowns":[],"sources":[{"path":"docs/collection-login.md","line":18,"end_line":22},{"path":"docs/2026-12-18-explorer-external-api-spec.md","line":136,"end_line":144}],"outgoing":[{"target":"nginx","label":"HTTPS"}],"incoming":[]},"nginx":{"id":"nginx","type":"security","typeLabel":"安全 / 授權控制","label":"Nginx 容器","sublabel":"對外 HTTPS 入口","explanation":["單一入口：資料收集模式下唯一對外開放的 HTTPS 入口，負責 TLS 憑證與公開 Origin。","彈性精簡：純查詢模式不需要外部登入時可省略此容器。"],"drilldowns":[],"sources":[{"path":"compose.collect.yml","line":29,"end_line":56},{"path":"docs/offline-deployment.md","line":31,"end_line":39}],"outgoing":[{"target":"boot","label":"內部轉發"}],"incoming":[{"target":"clients","label":"HTTPS"},{"target":"config","label":"TLS 憑證"}]},"boot":{"id":"boot","type":"backend","typeLabel":"核心服務 / View","label":"Spring Boot 容器","sublabel":"核心應用服務","explanation":["單一容器：打包原生網頁、Spring Boot 3 應用與 Samba RPC 工具。","雙模式切換：可依環境設定在「資料收集模式」與「純查詢模式（不需連 AD）」間切換。"],"drilldowns":[],"sources":[{"path":"docker-compose.yml","line":19,"end_line":45},{"path":"compose.collect.yml","line":2,"end_line":28}],"outgoing":[{"target":"db","label":"資料存取"},{"target":"intranet","label":"資料收集"}],"incoming":[{"target":"nginx","label":"內部轉發"},{"target":"config","label":"設定與 Secret"}]},"db":{"id":"db","type":"database","typeLabel":"資料儲存 / 表","label":"PostgreSQL 16","sublabel":"主要資料庫與保存區","explanation":["私有網路隔離：只放在 Docker Compose 內部網路，不直接對外開放 5432 埠。","升級保資料：使用 postgres_data Volume，升級容器時既有 Snapshot 完整保留。"],"drilldowns":[],"sources":[{"path":"docker-compose.yml","line":3,"end_line":17}],"outgoing":[],"incoming":[{"target":"boot","label":"資料存取"}]},"config":{"id":"config","type":"external","typeLabel":"外部系統 / 整合","label":"外部設定與憑證掛載","sublabel":"環境參數與 Secret 注入","explanation":["外部注入：所有帳密、API Key、CA 憑證與模式開關都由部署端透過 .env 或唯讀掛載提供。","零密鑰進版控：程式碼庫內絕不保存任何真實環境帳密或憑證。"],"drilldowns":[],"sources":[{"path":"docker-compose.yml","line":26,"end_line":41},{"path":"compose.collect.yml","line":16,"end_line":50}],"outgoing":[{"target":"nginx","label":"TLS 憑證"},{"target":"boot","label":"設定與 Secret"}],"incoming":[{"target":"delivery","label":"交付與設定"}]},"delivery":{"id":"delivery","type":"external","typeLabel":"外部系統 / 整合","label":"離線 Image 交付與驗收","sublabel":"打包交付與上線檢查","explanation":["離線打包：建置並測試通過後，將 App / PostgreSQL / Nginx Image與 SHA-256 驗證檔打包交付。","上線驗收：於 OA / RD 主機載入啟動後，檢查 /api/health、AD / RPC 與 API v1。"],"drilldowns":[],"sources":[{"path":"scripts/package-offline.sh","line":19,"end_line":60},{"path":"docs/offline-deployment.md","line":5,"end_line":53}],"outgoing":[{"target":"config","label":"交付與設定"}],"incoming":[]},"intranet":{"id":"intranet","type":"external","typeLabel":"外部系統 / 整合","label":"OA / RD 內網服務","sublabel":"zCenter / AD / VM / 目錄","explanation":["主動連線：僅在啟用資料收集模式時，由 Spring Boot 容器主動連線進行掃描與登入驗證。"],"drilldowns":[],"sources":[{"path":"docs/offline-deployment.md","line":35,"end_line":39},{"path":"src/main.ts","line":27,"end_line":52}],"outgoing":[],"incoming":[{"target":"boot","label":"資料收集"}]}}</script>
+  <script>
+    (() => {
+      const nodes = JSON.parse(document.getElementById('diagram-nodes-json').textContent);
+      const popover = document.getElementById('node-detail-card');
+      const supportsPopover = Object.hasOwn(HTMLElement.prototype, 'popover');
+
+      function showPopover(el) {
+        if (supportsPopover && typeof el.showPopover === 'function') {
+          el.showPopover();
+        } else {
+          el.classList.add(':popover-open');
+        }
+      }
+      function hidePopover(el) {
+        if (supportsPopover && typeof el.hidePopover === 'function') {
+          try { el.hidePopover(); } catch {}
+        } else {
+          el.classList.remove(':popover-open');
+        }
+      }
+
+      // Fallback for nav-popover button when Popover API is absent
+      if (!supportsPopover) {
+        document.querySelectorAll('[popovertarget]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const target = document.getElementById(btn.getAttribute('popovertarget'));
+            if (target) target.classList.toggle(':popover-open');
+          });
+        });
+        document.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Escape') {
+            document.querySelectorAll('[popover].\\:popover-open').forEach((p) => p.classList.remove(':popover-open'));
+          }
+        });
+      }
+
+      function openNodeCard(nodeId) {
+        const item = nodes[nodeId];
+        if (!item) return;
+
+        document.getElementById('detail-eyebrow').textContent = item.typeLabel;
+        document.getElementById('detail-title').textContent = item.label;
+        document.getElementById('detail-sublabel').textContent = item.sublabel || '';
+        const ptsEl = document.getElementById('detail-points');
+        ptsEl.innerHTML = '';
+        const rawPoints = Array.isArray(item.explanation)
+          ? item.explanation
+          : String(item.explanation || '').split(/[；;]+/).map((s) => s.trim()).filter(Boolean);
+        for (const pt of rawPoints) {
+          const li = document.createElement('li');
+          const sepIdx = pt.indexOf('：');
+          if (sepIdx > 0 && sepIdx <= 12) {
+            const strong = document.createElement('strong');
+            strong.textContent = pt.slice(0, sepIdx);
+            li.append(strong, document.createTextNode('：' + pt.slice(sepIdx + 1)));
+          } else {
+            li.textContent = pt;
+          }
+          ptsEl.appendChild(li);
+        }
+
+        const ddWrap = document.getElementById('detail-drilldowns-wrap');
+        const ddList = document.getElementById('detail-drilldowns');
+        ddList.innerHTML = '';
+        if (item.drilldowns && item.drilldowns.length > 0) {
+          ddWrap.hidden = false;
+          for (const d of item.drilldowns) {
+            const a = document.createElement('a');
+            a.className = 'drilldown-btn';
+            a.href = d.href;
+            a.innerHTML = '<span></span><span aria-hidden="true">前往 →</span>';
+            a.firstChild.textContent = d.label;
+            ddList.appendChild(a);
+          }
+        } else {
+          ddWrap.hidden = true;
+        }
+
+        const relWrap = document.getElementById('detail-rels-wrap');
+        const relList = document.getElementById('detail-rels');
+        relList.innerHTML = '';
+        const rels = [
+          ...(item.incoming || []).map((r) => ({ dir: '← 來自', ...r })),
+          ...(item.outgoing || []).map((r) => ({ dir: '→ 連向', ...r })),
+        ];
+        if (rels.length > 0) {
+          relWrap.hidden = false;
+          for (const r of rels) {
+            const target = nodes[r.target];
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'rel-chip';
+            const left = document.createElement('span');
+            left.textContent = r.dir + ' ' + (target ? target.label : r.target);
+            const right = document.createElement('small');
+            right.textContent = r.label || '';
+            btn.append(left, right);
+            btn.addEventListener('click', () => openNodeCard(r.target));
+            relList.appendChild(btn);
+          }
+        } else {
+          relWrap.hidden = true;
+        }
+
+        const srcWrap = document.getElementById('detail-sources-wrap');
+        const srcList = document.getElementById('detail-sources');
+        srcList.innerHTML = '';
+        srcWrap.open = false;
+        if (item.sources && item.sources.length > 0) {
+          srcWrap.hidden = false;
+          for (const s of item.sources) {
+            const li = document.createElement('li');
+            li.textContent = s.path + (s.line ? ':' + s.line + (s.end_line ? '-' + s.end_line : '') : '');
+            srcList.appendChild(li);
+          }
+        } else {
+          srcWrap.hidden = true;
+        }
+
+        showPopover(popover);
+      }
+
+      document.getElementById('detail-close').addEventListener('click', () => hidePopover(popover));
+
+      const stageCanvas = document.getElementById('stage-canvas');
+      const allNodeEls = Array.from(document.querySelectorAll('.diagram-node[data-node-id]'));
+      const allEdgeEls = Array.from(document.querySelectorAll('.diagram-edge[data-from][data-to]'));
+
+      function highlightNode(nodeId) {
+        if (!nodeId) {
+          stageCanvas.classList.remove('is-focusing');
+          allNodeEls.forEach((n) => n.classList.remove('is-related'));
+          allEdgeEls.forEach((e) => e.classList.remove('is-related'));
+          return;
+        }
+        const relatedNodes = new Set([nodeId]);
+        allEdgeEls.forEach((e) => {
+          const hit = e.dataset.from === nodeId || e.dataset.to === nodeId;
+          e.classList.toggle('is-related', hit);
+          if (hit) {
+            relatedNodes.add(e.dataset.from);
+            relatedNodes.add(e.dataset.to);
+          }
+        });
+        allNodeEls.forEach((n) => n.classList.toggle('is-related', relatedNodes.has(n.dataset.nodeId)));
+        stageCanvas.classList.add('is-focusing');
+      }
+
+      allNodeEls.forEach((el) => {
+        const id = el.dataset.nodeId;
+        el.addEventListener('pointerenter', () => highlightNode(id));
+        el.addEventListener('pointerleave', () => highlightNode(null));
+        el.addEventListener('focus', () => highlightNode(id));
+        el.addEventListener('blur', () => highlightNode(null));
+        el.addEventListener('click', (ev) => {
+          const item = nodes[id];
+          if ((ev.ctrlKey || ev.metaKey) && item?.drilldowns?.length === 1) {
+            window.location.href = item.drilldowns[0].href;
+            return;
+          }
+          openNodeCard(id);
+        });
+        el.addEventListener('dblclick', () => {
+          const item = nodes[id];
+          if (item?.drilldowns?.length === 1) {
+            window.location.href = item.drilldowns[0].href;
+          }
+        });
+        el.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            openNodeCard(id);
+          }
+        });
+      });
+
+      // Theme toggle
+      const themeBtn = document.getElementById('btn-theme');
+      const savedTheme = localStorage.getItem('vmgs-arch-theme') || 'dark';
+      document.documentElement.dataset.theme = savedTheme;
+      themeBtn.textContent = savedTheme === 'dark' ? '淺色模式' : '深色模式';
+      themeBtn.addEventListener('click', () => {
+        const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = next;
+        localStorage.setItem('vmgs-arch-theme', next);
+        themeBtn.textContent = next === 'dark' ? '淺色模式' : '深色模式';
+      });
+
+      // Presentation mode (F key or button)
+      const presentBtn = document.getElementById('btn-present');
+      function togglePresent() {
+        const next = document.documentElement.dataset.present === 'true' ? 'false' : 'true';
+        document.documentElement.dataset.present = next;
+        presentBtn.textContent = next === 'true' ? '離開簡報' : '簡報模式';
+      }
+      presentBtn.addEventListener('click', togglePresent);
+      document.addEventListener('keydown', (ev) => {
+        if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+        const k = ev.key.toLowerCase();
+        if (k === 'f') {
+          togglePresent();
+        } else if (k === '+' || k === '=') {
+          scale = Math.min(2, +(scale + 0.15).toFixed(2));
+          applyZoom();
+        } else if (k === '-') {
+          scale = Math.max(0.6, +(scale - 0.15).toFixed(2));
+          applyZoom();
+        } else if (k === '0') {
+          scale = 1;
+          applyZoom();
+        } else if (ev.key === 'Backspace') {
+          const isOpen = supportsPopover ? popover.matches(':popover-open') : popover.classList.contains(':popover-open');
+          if (!isOpen) {
+            const back = document.querySelector('.back-link');
+            if (back) window.location.href = back.href;
+          }
+        }
+      });
+
+      // Zoom controls
+      let scale = 1;
+      const canvas = document.getElementById('stage-canvas');
+      const readout = document.getElementById('zoom-readout');
+      function applyZoom() {
+        canvas.style.transform = 'scale(' + scale + ')';
+        readout.textContent = Math.round(scale * 100) + '%';
+      }
+      document.getElementById('btn-zoom-in').addEventListener('click', () => { scale = Math.min(2, +(scale + 0.15).toFixed(2)); applyZoom(); });
+      document.getElementById('btn-zoom-out').addEventListener('click', () => { scale = Math.max(0.6, +(scale - 0.15).toFixed(2)); applyZoom(); });
+      document.getElementById('btn-zoom-reset').addEventListener('click', () => { scale = 1; applyZoom(); });
+
+      // Flow animation toggle
+      const flowBtn = document.getElementById('btn-flow');
+      flowBtn.addEventListener('click', () => {
+        const next = document.documentElement.dataset.flow === 'true' ? 'false' : 'true';
+        document.documentElement.dataset.flow = next;
+        flowBtn.textContent = next === 'true' ? '停止流動' : '動態流動';
+      });
+
+      // Build PowerPoint-compatible standalone SVG (all CSS vars resolved to solid colors; transparent by default for PNG/SVG)
+      const exportStatus = document.getElementById('export-status');
+      function buildSolidSvgString(options = { transparent: true }) {
+        const svgEl = canvas.querySelector('svg');
+        if (!svgEl) return '';
+        const cs = getComputedStyle(document.documentElement);
+        const v = (name, fb) => (cs.getPropertyValue(name).trim() || fb);
+        const clone = svgEl.cloneNode(true);
+        clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+
+        if (options.transparent) {
+          clone.querySelectorAll('.svg-bg, rect[fill="url(#bp-grid)"]').forEach((el) => el.remove());
+        }
+
+        // Resolve marker fills (PowerPoint ignores var() inside markers)
+        const markerColors = {
+          'arrow-default': v('--edge-default', '#94a3b8'),
+          'arrow-emphasis': v('--edge-emphasis', '#34d399'),
+          'arrow-security': v('--edge-security', '#fb7185'),
+          'arrow-dashed': v('--edge-dashed', '#a78bfa'),
+        };
+        clone.querySelectorAll('marker').forEach((m) => {
+          const p = m.querySelector('path');
+          if (p && markerColors[m.id]) p.setAttribute('fill', markerColors[m.id]);
+        });
+
+        const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+        style.textContent = [
+          'svg { font-family: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif; }',
+          '.svg-bg { fill: ' + v('--surface', '#0e1b30') + '; }',
+          '.svg-grid { stroke: ' + v('--grid-line', 'rgba(148,163,184,0.08)') + '; stroke-width: 1; }',
+          '.region-box { fill: ' + v('--region-bg', 'rgba(15,29,50,0.5)') + '; stroke: ' + v('--region-stroke', '#fbbf24') + '; stroke-width: 2; stroke-dasharray: 10 6; }',
+          '.region-title { fill: ' + v('--region-title', '#fbbf24') + '; font-size: 16px; font-weight: 700; }',
+          '.lane-box { fill: ' + v('--lane-bg', 'rgba(15,29,50,0.45)') + '; stroke: ' + v('--lane-stroke', '#38bdf8') + '; stroke-width: 1.8; stroke-dasharray: 8 6; }',
+          '.lane-box-exception { fill: ' + v('--lane-ex-bg', 'rgba(60,18,34,0.34)') + '; stroke: ' + v('--lane-ex-stroke', '#fb7185') + '; stroke-width: 1.8; stroke-dasharray: 8 6; }',
+          '.lane-title { fill: ' + v('--lane-title', '#7dd3fc') + '; font-size: 16px; font-weight: 700; }',
+          '.lane-title-exception { fill: ' + v('--lane-ex-title', '#fda4af') + '; font-size: 16px; font-weight: 700; }',
+          '.node-rect { stroke-width: 2.2; }',
+          '.node-emphasis { stroke-width: 3.2; }',
+          '.node-frontend { fill: ' + v('--frontend-fill', '#102a42') + '; stroke: ' + v('--frontend-stroke', '#38bdf8') + '; }',
+          '.node-backend { fill: ' + v('--backend-fill', '#0e2e2b') + '; stroke: ' + v('--backend-stroke', '#34d399') + '; }',
+          '.node-database { fill: ' + v('--database-fill', '#231e47') + '; stroke: ' + v('--database-stroke', '#a78bfa') + '; }',
+          '.node-security { fill: ' + v('--security-fill', '#3b172a') + '; stroke: ' + v('--security-stroke', '#fb7185') + '; }',
+          '.node-external { fill: ' + v('--external-fill', '#1b2536') + '; stroke: ' + v('--external-stroke', '#94a3b8') + '; }',
+          '.node-title { fill: ' + v('--text', '#f8fafc') + '; font-size: 20px; font-weight: 700; }',
+          '.node-sub { fill: ' + v('--text-muted', '#cbd5e1') + '; font-size: 14px; font-weight: 500; }',
+          '.node-drillable-halo { fill: none; stroke: ' + v('--accent', '#34d399') + '; stroke-opacity: 0.3; stroke-width: 5.5; }',
+          '.drill-badge { fill: ' + v('--surface', '#0e1b30') + '; stroke: ' + v('--accent', '#34d399') + '; stroke-width: 1.8; }',
+          '.drill-icon { fill: none; stroke: ' + v('--accent', '#34d399') + '; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }',
+          '.edge-default { stroke: ' + v('--edge-default', '#94a3b8') + '; stroke-width: 2.4; fill: none; }',
+          '.edge-emphasis { stroke: ' + v('--edge-emphasis', '#34d399') + '; stroke-width: 3; fill: none; }',
+          '.edge-security { stroke: ' + v('--edge-security', '#fb7185') + '; stroke-width: 2.6; stroke-dasharray: 7 5; fill: none; }',
+          '.edge-dashed { stroke: ' + v('--edge-dashed', '#a78bfa') + '; stroke-width: 2.4; stroke-dasharray: 7 5; fill: none; }',
+          '.edge-pill { fill: ' + v('--pill-bg', '#0c182c') + '; stroke: ' + v('--edge-default', '#94a3b8') + '; stroke-opacity: 0.45; stroke-width: 1.2; }',
+          '.edge-label { fill: ' + v('--text', '#f8fafc') + '; font-size: 13.5px; font-weight: 600; }',
+          '.erd-card { fill: ' + v('--erd-card', '#122038') + '; stroke: ' + v('--external-stroke', '#94a3b8') + '; stroke-width: 2; }',
+          '.erd-head { fill: ' + v('--erd-head', '#1b2f52') + '; }',
+          '.erd-title { fill: ' + v('--text', '#f8fafc') + '; font-size: 18px; font-weight: 700; }',
+          '.erd-sub { fill: ' + v('--frontend-stroke', '#38bdf8') + '; font-size: 13px; font-weight: 600; }',
+          '.erd-attr-name { fill: ' + v('--text', '#f8fafc') + '; font-size: 13.5px; font-family: monospace; }',
+          '.erd-attr-type { fill: ' + v('--text-faint', '#94a3b8') + '; font-size: 12.5px; font-family: monospace; }',
+          '.erd-key-pk { fill: #f59e0b; font-size: 11.5px; font-weight: 800; }',
+          '.erd-key-fk { fill: ' + v('--frontend-stroke', '#38bdf8') + '; font-size: 11.5px; font-weight: 800; }',
+          '.erd-key-uk { fill: ' + v('--accent', '#34d399') + '; font-size: 11.5px; font-weight: 800; }',
+        ].join('\n');
+        clone.insertBefore(style, clone.firstChild);
+        return new XMLSerializer().serializeToString(clone);
+      }
+
+      function triggerDownload(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+
+      function svgToImage(svgText) {
+        return new Promise((resolve, reject) => {
+          const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+          img.onerror = (e) => { URL.revokeObjectURL(url); reject(e); };
+          img.src = url;
+        });
+      }
+
+      // 1. Export Transparent PPT-safe SVG
+      document.getElementById('btn-export-svg').addEventListener('click', () => {
+        const svgText = buildSolidSvgString({ transparent: true });
+        triggerDownload(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }), 'deployment-ppt-transparent.svg');
+        exportStatus.textContent = '已匯出去背 PPT 相容 SVG（透明背景，可直接轉換成圖形）。';
+      });
+
+      // 2. Export 2x High-Res Transparent PNG
+      document.getElementById('btn-export-png').addEventListener('click', async () => {
+        exportStatus.textContent = '正在產生去背高解析 PNG...';
+        try {
+          const svgEl = canvas.querySelector('svg');
+          const vb = svgEl.viewBox.baseVal;
+          const svgText = buildSolidSvgString({ transparent: true });
+          const img = await svgToImage(svgText);
+          const out = document.createElement('canvas');
+          const scaleFactor = Math.max(2, Math.round(2560 / vb.width));
+          out.width = Math.round(vb.width * scaleFactor);
+          out.height = Math.round(vb.height * scaleFactor);
+          const ctx = out.getContext('2d');
+          ctx.clearRect(0, 0, out.width, out.height);
+          ctx.drawImage(img, 0, 0, out.width, out.height);
+          out.toBlob((blob) => {
+            if (blob) {
+              triggerDownload(blob, 'deployment-2x-transparent.png');
+              exportStatus.textContent = '已匯出 ' + out.width + '×' + out.height + ' 去背高解析 PNG（透明背景）。';
+            }
+          }, 'image/png');
+        } catch {
+          exportStatus.textContent = 'PNG 匯出失敗，請改用 SVG 匯出。';
+        }
+      });
+
+      // 3. Record 6s Animated Video (WebM / MP4) with entrance reveal + glowing flow particles
+      document.getElementById('btn-export-video').addEventListener('click', async () => {
+        if (typeof MediaRecorder === 'undefined') {
+          exportStatus.textContent = '此瀏覽器不支援影片錄製，請改用 Chrome / Edge。';
+          return;
+        }
+        const mime = ['video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
+        if (!mime) {
+          exportStatus.textContent = '找不到可用的影片編碼器。';
+          return;
+        }
+        const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+        exportStatus.textContent = '正在錄製 6 秒簡報動畫影片（請稍候）...';
+
+        try {
+          const svgEl = canvas.querySelector('svg');
+          const vb = svgEl.viewBox.baseVal;
+          const baseImg = await svgToImage(buildSolidSvgString({ transparent: false }));
+          const out = document.createElement('canvas');
+          const targetW = 1920;
+          const ratio = targetW / vb.width;
+          out.width = targetW;
+          out.height = Math.round(vb.height * ratio);
+          const ctx = out.getContext('2d');
+
+          // Sample edge paths for animated data-flow particles
+          const edgePaths = Array.from(svgEl.querySelectorAll('.diagram-edge path')).map((p) => {
+            const len = p.getTotalLength();
+            const color = getComputedStyle(p).stroke || '#34d399';
+            return { el: p, len, color };
+          });
+
+          const stream = out.captureStream(30);
+          const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6000000 });
+          const chunks = [];
+          rec.ondataavailable = (ev) => { if (ev.data.size > 0) chunks.push(ev.data); };
+          const done = new Promise((resolve) => { rec.onstop = resolve; });
+          rec.start();
+
+          const totalMs = 6000;
+          const startTs = performance.now();
+          function drawFrame(now) {
+            const elapsed = now - startTs;
+            const t = Math.min(1, elapsed / totalMs);
+            const fade = Math.min(1, elapsed / 900);
+
+            ctx.clearRect(0, 0, out.width, out.height);
+            ctx.save();
+            ctx.globalAlpha = fade;
+            ctx.drawImage(baseImg, 0, 0, out.width, out.height);
+            ctx.restore();
+
+            // Draw smooth glowing flow particles along every connector
+            if (elapsed > 500) {
+              const phase = ((elapsed - 500) % 2000) / 2000;
+              for (const ep of edgePaths) {
+                for (let k = 0; k < 2; k++) {
+                  const p = (phase + k * 0.5) % 1;
+                  const pt = ep.el.getPointAtLength(ep.len * p);
+                  const x = pt.x * ratio;
+                  const y = pt.y * ratio;
+                  ctx.save();
+                  ctx.beginPath();
+                  ctx.arc(x, y, 7, 0, Math.PI * 2);
+                  ctx.fillStyle = ep.color;
+                  ctx.shadowColor = ep.color;
+                  ctx.shadowBlur = 16;
+                  ctx.fill();
+                  ctx.beginPath();
+                  ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+                  ctx.fillStyle = '#ffffff';
+                  ctx.fill();
+                  ctx.restore();
+                }
+              }
+            }
+
+            if (elapsed < totalMs) {
+              requestAnimationFrame(drawFrame);
+            } else {
+              rec.stop();
+            }
+          }
+          requestAnimationFrame(drawFrame);
+          await done;
+          triggerDownload(new Blob(chunks, { type: mime }), 'deployment-animation.' + ext);
+          exportStatus.textContent = '已完成！已下載 6 秒動畫影片（可直接插入 PowerPoint 自動循環播放）。';
+        } catch {
+          exportStatus.textContent = '影片錄製發生錯誤，請改用 PNG 或 SVG 匯出。';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

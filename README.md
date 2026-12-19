@@ -1,12 +1,12 @@
 # VMGS
 
-在 Ubuntu 上以 Docker 執行。VMGS Explorer 採集 zCenter Policy 與 Windows RDP 成員快照，提供帳號分頁授權搜尋、VM 與使用者反查、報表、CSV／XLSX 匯出及選用的唯讀 SQL。Windows 版的 SDP 同步和文件匯入與現行採集流程的差異，見[規格對照與實作狀態](docs/implementation-status.md)。
+在 Ubuntu 上以 Docker 執行，HTTP 服務使用 Hono v5 與 Bun。VMGS Explorer 採集 zCenter Policy 與 Windows RDP 成員快照，提供帳號分頁授權搜尋、VM 與使用者反查、報表、CSV／XLSX 匯出及選用的唯讀 SQL。Windows 版的 SDP 同步和文件匯入與現行採集流程的差異，見[規格對照與實作狀態](docs/implementation-status.md)。
 
 ## 專案結構
 
 | 目錄 | 用途 |
 | --- | --- |
-| `src/` | Node.js REST API、採集、登入及授權查詢 |
+| `src/` | Hono v5／Bun REST API、採集、登入及授權查詢 |
 | `web/` | 原生 HTML、CSS、JavaScript 前端 |
 | `db/` | PostgreSQL schema migration |
 | `test/` | TypeScript 回歸測試 |
@@ -33,10 +33,10 @@ DDP_COLLECTION_ENABLED=false docker compose up --build -d --remove-orphans
 
 本機直接連線可編輯已存在的帳號狀態與 SDP 申請，並切換快照／申請資料來源。新資料庫的 SDP 清單為空，依確認範圍提供既有資料的管理功能。
 
-開發時可在 PostgreSQL 可連線的本機環境，使用既有 `.env` 注入資料庫設定並啟動 Node.js 程序，讓本機管理 API 維持 loopback 限制。
+開發時可在 PostgreSQL 可連線的本機環境，使用既有 `.env` 注入資料庫設定並啟動 Bun 程序，讓本機管理 API 維持 loopback 限制。
 
 ```sh
-DDP_COLLECTION_ENABLED=false HOST=127.0.0.1 node --env-file=.env src/main.ts
+DDP_COLLECTION_ENABLED=false HOST=127.0.0.1 bun --no-env-file --env-file=.env src/main.ts
 ```
 
 透過 Docker bridge 或遠端反向代理連入時，敏感操作仍由服務端的本機檢查控制，詳細權限範圍見 [API 與權限](docs/implementation-status.md#api-與權限)。
@@ -82,9 +82,13 @@ docker compose -f docker-compose.yml -f compose.collect.yml up --build -d
 
 在有外網、Docker Engine 及 Compose v2 的 Linux 建置主機執行 `./scripts/package-offline.sh`。腳本從 `package.json` 取得版本並輸出至 `dist/`。可傳入版本標籤，或用 `DDP_PACKAGE_DIR` 指定輸出目錄。離線套件的 `deploy.sh` 會自動配置 LAN IP 憑證、載入映像並啟動採集。 [部署步驟](docs/offline-deployment.md)
 
+## 對外唯讀 API
+
+Hono v5 提供九個機器查詢端點，採獨立服務帳號、資料集 allowlist 與唯讀 PostgreSQL 角色。設定方式、契約及驗收範圍見 [對外 API v1](docs/external-api-v1.md)。
+
 ## 開發驗證
 
-使用 Node.js 24 及 pnpm 12。
+使用 Bun 1.4.5、Node.js 24（pnpm 工具）及 pnpm 12。
 
 ```sh
 pnpm install --frozen-lockfile

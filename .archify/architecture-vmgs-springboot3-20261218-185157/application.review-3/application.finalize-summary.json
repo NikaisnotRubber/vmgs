@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/application.candidate.json",
+    "sha256": "a4f20fb06174afdcd7d082190c104c86eaea74dc42d2242c29a6c398669db6bd",
+    "bytes": 8874
+  },
+  "artifact": {
+    "path": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/application.html",
+    "sha256": "6fbfb67d6a4b5953e5f70f4a41b3f8131f8902f57fef44136a87a1425fa59d34",
+    "bytes": 957179
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/application.review-3/application.finalize.json",
+    "summaryReceipt": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/application.review-3/application.finalize-summary.json",
+    "browserCheckReceipt": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/application.review-3/application.browser-check.json"
+  },
+  "repositoryReferences": {
+    "status": "verified",
+    "revision": "ca33154fed014288f7a0b0f6ee4c3d7b66c2b617",
+    "count": 23
+  },
+  "codeAnalysisOffer": {
+    "action": "offer-code-analysis",
+    "reason": "Archify’s built-in Architecture Diagnosis adds component findings, a radial star map, and a rotatable 3D view of repository dependencies.",
+    "instruction": "Use the referenced pitch once per repository and wait for consent before starting.",
+    "dependencies": "installed",
+    "diagramButton": true,
+    "quality": "showcase",
+    "start": {
+      "argv": [
+        "/home/csffee996/.nvm/versions/node/v26.13.1/bin/node",
+        "/home/csffee996/.agents/skills/archify/bin/archify.mjs",
+        "start",
+        "/home/csffee996/projects/vmgs/vmgs",
+        "--ir",
+        "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/application.candidate.json",
+        "--quality",
+        "showcase"
+      ]
+    },
+    "linkedDiagrams": true,
+    "reference": "references/delivery-contract.md#architecture-diagnosis-offer"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-18T10:56:43.161Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 3757,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  },
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "resolvedCrossovers": 1
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [
+        {
+          "left": {
+            "id": "scheduler-repository",
+            "from": "scheduler",
+            "to": "repository",
+            "label": "快照交易",
+            "collectionIndex": 5,
+            "artifactIndex": 6
+          },
+          "right": {
+            "id": "queries-adapters",
+            "from": "queries",
+            "to": "adapters",
+            "label": "人員資訊",
+            "collectionIndex": 7,
+            "artifactIndex": 8
+          },
+          "point": [
+            589,
+            492
+          ]
+        }
+      ],
+      "detours": [],
+      "truncated": false
+    },
+    "hints": [
+      "scheduler → repository crosses queries → adapters: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor."
+    ],
+    "repair": "Trace these relationships at the desktop viewport. For Architecture, use references/architecture-layout-repair.md: reflow a blocked main path or tangled connected scene, and repair an isolated defect locally only when the surrounding composition is accepted. Preserve all semantic content and user-fixed geometry. Rerun finalize once after the edit."
+  }
+}

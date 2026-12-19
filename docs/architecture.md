@@ -1,6 +1,6 @@
 # VMGS Explorer 資料模型
 
-使用獨立 PostgreSQL 16，資料集中在 `ddp` schema。啟動時以單筆交易依序套用 `db/001_initial.sql` 和 `db/002_explorer_users_sdp.sql`，並在 `ddp.schema_migrations` 紀錄版本。原 Spring Boot 專案的 PostgreSQL 容器與 Flyway migration 屬於另一個部署。
+使用獨立 PostgreSQL 16，資料集中在 `ddp` schema。啟動時以單筆交易依序套用 `db/001_initial.sql` 和 `db/002_explorer_users_sdp.sql` 及 `db/003_integration_revision.sql`，並在 `ddp.schema_migrations` 紀錄版本。原 Spring Boot 專案的 PostgreSQL 容器與 Flyway migration 屬於另一個部署。
 
 帳號狀態、SDP 申請與主查詢投影的資料邊界、migration 及 API 說明見 [規格對照與實作狀態](implementation-status.md)。
 

@@ -1,6 +1,7 @@
 import { setServers } from 'node:dns';
 import { isIPv4 } from 'node:net';
-import { database, migrate } from './db.ts';
+import { database, integrationDatabase, migrate } from './db.ts';
+import { serviceAccounts } from './integration/accounts.ts';
 import { createApp } from './http.ts';
 import { createRpc, RdpCollector, resolveVM } from './rpc.ts';
 import { dueSlot } from './schedule.ts';
@@ -15,6 +16,7 @@ const pool = database();
 const enabled = (env.DDP_COLLECTION_ENABLED ?? 'true') === 'true';
 const domain = (env.AD_NETBIOS_DOMAIN ?? '').trim();
 const dc = (env.DC_IP ?? '').trim();
+const normalization = { domain, dnsSuffix: (env.DNS_SUFFIX ?? '').trim().toLowerCase().replace(/\.$/, '') };
 const sqlEnabled = Boolean(env.DDP_SQL_PASSWORD && env.DDP_OPERATOR_TOKEN);
 const sqlReader = sqlEnabled ? database(env, true) : undefined;
 pool.on('error', () => console.error('PostgreSQL 閒置連線中斷'));
@@ -26,12 +28,12 @@ function connectWindows(credentials: Credentials) {
 
 function collect(scheduledFor: string | null, credentials: Credentials, progress: CollectionProgress) {
   return runSnapshot(pool, scheduledFor, async (db, id) => {
-    const suffix = (env.DNS_SUFFIX ?? '').trim().toLowerCase().replace(/\.$/, '');
+    const suffix = normalization.dnsSuffix;
     const onlineField = (env.ZENTERA_ONLINE_FIELD ?? '').trim();
     const onlineValue = (env.ZENTERA_ONLINE_VALUE ?? 'online').trim().toLowerCase();
     const offlineValue = (env.ZENTERA_OFFLINE_VALUE ?? 'offline').trim().toLowerCase();
     const call = await zenteraClient(env.DDP_ZCENTER_CA_BUNDLE, env.DDP_ZCENTER_INSECURE_TLS === 'true');
-    return collectSources(db, id, {
+    const result = await collectSources(db, id, {
       discover: async () => {
         if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(suffix) ||
             (onlineField && (!onlineValue || !offlineValue || onlineValue === offlineValue))) {
@@ -50,6 +52,7 @@ function collect(scheduledFor: string | null, credentials: Credentials, progress
       },
       loadPolicies: report => loadPolicies(call, suffix, domain, report),
     }, progress);
+    return { ...result, diagnostics: { ...result.diagnostics, normalization } };
   });
 }
 
@@ -106,9 +109,16 @@ async function main() {
       void start(slot, session.credentials)?.catch(() => console.error('無法儲存快照，將在下次排程檢查時重試'));
     }
   }
-  const server = createApp(pool, {
+  const accounts = serviceAccounts(env.DDP_INTEGRATION_ACCOUNTS);
+  if (accounts.length && !env.DDP_INTEGRATION_DB_PASSWORD) throw new Error('請設定 DDP_INTEGRATION_DB_PASSWORD');
+  const integrationPool = accounts.length ? integrationDatabase() : undefined;
+  integrationPool?.on('error', () => console.error('整合 API 唯讀連線中斷'));
+  const app = createApp(pool, {
+    integration: { accounts, pool: integrationPool, ...normalization,
+      allowRemote: env.DDP_INTEGRATION_ALLOW_REMOTE === 'true',
+      profile: profileUrl && domain ? { url: profileUrl, domain } : undefined },
     operatorToken: env.DDP_OPERATOR_TOKEN, sqlReader, publicOrigin: env.DDP_PUBLIC_ORIGIN,
-    domain, dnsSuffix: (env.DNS_SUFFIX ?? '').trim().toLowerCase().replace(/\.$/, ''),
+    ...normalization,
     profile: profileUrl && env.AD_NETBIOS_DOMAIN ? { url: profileUrl, domain: env.AD_NETBIOS_DOMAIN } : undefined,
     isCollecting: () => active,
     collectionProgress: () => collectionProgress,
@@ -118,14 +128,25 @@ async function main() {
       start: credentials => start(null, credentials),
     } : undefined,
   });
-  await migrate(pool, sqlEnabled ? env.DDP_SQL_PASSWORD : undefined);
-  server.listen(Number(env.PORT ?? 8787), env.HOST ?? '0.0.0.0', () => {
-    console.log('DDP Explorer 已啟動');
-    if (enabled) {
-      schedule();
-      setInterval(schedule, 15_000).unref();
-    }
+  await migrate(pool, sqlEnabled ? env.DDP_SQL_PASSWORD : undefined, accounts.length ? env.DDP_INTEGRATION_DB_PASSWORD : undefined, normalization);
+  Bun.serve({
+    port: Number(env.PORT ?? 8787),
+    hostname: env.HOST ?? '0.0.0.0',
+    idleTimeout: 60,
+    fetch: (request, server) => {
+      const path = new URL(request.url).pathname;
+      // 舊 GUI 批次可查 100 人，匯出亦可能長時間等待；維持原服務的回應期限。
+      if (['/api/snapshot/users','/api/sdp/users','/api/export.csv','/api/export.xlsx','/api/member-profile'].includes(path)) {
+        server.timeout(request, 0);
+      }
+      return app.fetch(request, { peer: server.requestIP(request)?.address });
+    },
   });
+  console.log('DDP Explorer 已啟動');
+  if (enabled) {
+    schedule();
+    setInterval(schedule, 15_000).unref();
+  }
 }
 
 main().catch(async error => {

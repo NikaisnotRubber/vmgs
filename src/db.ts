@@ -15,7 +15,17 @@ export function database(env: NodeJS.ProcessEnv = process.env, readOnly = false)
   });
 }
 
-export async function migrate(pool: Pool, sqlPassword?: string) {
+export function integrationDatabase(env: NodeJS.ProcessEnv = process.env) {
+  return new Pool({
+    host: env.DB_HOST ?? '127.0.0.1', port: Number(env.DB_PORT ?? 5432),
+    database: env.POSTGRES_DB ?? 'ddp_explorer', user: 'ddp_integration_reader',
+    password: env.DDP_INTEGRATION_DB_PASSWORD,
+    options: '-c search_path=ddp,pg_catalog -c statement_timeout=30000 -c default_transaction_read_only=on',
+    max: 4, connectionTimeoutMillis: 5000,
+  });
+}
+
+export async function migrate(pool: Pool, sqlPassword?: string, integrationPassword?: string, normalization?: { domain: string; dnsSuffix: string }) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -29,6 +39,26 @@ export async function migrate(pool: Pool, sqlPassword?: string) {
     if (!(await client.query('SELECT 1 FROM ddp.schema_migrations WHERE version = 2')).rowCount) {
       await client.query(await readFile(new URL('../db/002_explorer_users_sdp.sql', import.meta.url), 'utf8'));
       await client.query('INSERT INTO ddp.schema_migrations (version) VALUES (2)');
+    }
+    if (!(await client.query('SELECT 1 FROM ddp.schema_migrations WHERE version = 3')).rowCount) {
+      await client.query(await readFile(new URL('../db/003_integration_revision.sql', import.meta.url), 'utf8'));
+      if (normalization) {
+        await client.query(`UPDATE snapshots SET diagnostics=diagnostics || jsonb_build_object('normalization',$1::jsonb)`, [JSON.stringify(normalization)]);
+      }
+      await client.query('INSERT INTO ddp.schema_migrations (version) VALUES (3)');
+    }
+    if (integrationPassword) {
+      await client.query(`DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ddp_integration_reader') THEN
+          CREATE ROLE ddp_integration_reader NOLOGIN;
+        END IF;
+      END $$`);
+      const ddl = await client.query<{ sql: string }>(`SELECT format('ALTER ROLE ddp_integration_reader LOGIN PASSWORD %L', $1::text) AS sql`, [integrationPassword]);
+      await client.query(ddl.rows[0].sql);
+      await client.query('GRANT USAGE ON SCHEMA ddp TO ddp_integration_reader');
+      await client.query(`GRANT SELECT ON schema_migrations, snapshots, vms, users, rdp_principals,
+        policies, policy_targets, user_policies, v_vm_user, v_policy_status, snapshot_user_sdp, explorer_user, v_sdp_request
+        TO ddp_integration_reader`);
     }
     if (sqlPassword) {
       await client.query(`DO $$ BEGIN

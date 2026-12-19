@@ -1,6 +1,6 @@
 # DDP Explorer 離線部署
 
-離線套件適用於已有 Docker Engine 與 Docker CLI 的 Linux x86-64 主機。套件內含 DDP Explorer、PostgreSQL 16、Nginx 及可直接執行的 Docker Compose。
+離線套件適用於已有 Docker Engine 與 Docker CLI 的 Linux x86-64 主機。套件內含 Hono v5／Bun 版 DDP Explorer、PostgreSQL 16、Nginx 及可直接執行的 Docker Compose。
 
 ## 傳輸與解壓
 
@@ -64,6 +64,10 @@ sudo docker compose --env-file .env --env-file .env.deploy \
 Nginx 透過 Docker 網路轉送至 Explorer，只有 Nginx 對宿主機發布埠。可從用戶端開啟腳本印出的登入網址，確認 HTTPS 與 AD 登入。
 
 設定 `DDP_OPERATOR_TOKEN` 後，可從「採集狀態」執行手動採集，或授權目前登入供排程使用。登出、工作階段到期或服務重啟後，需重新登入並授權排程。
+
+## 對外唯讀 API v1
+
+預設未啟用。經核准的 HTTPS 代理入口可使用服務帳號 JSON 與獨立唯讀資料庫密碼啟用九個機器查詢端點。設定及查詢方式見 [對外 API v1](external-api-v1.md)，契約見 [OpenAPI](external-api-v1.openapi.json)。保留舊映像及 PostgreSQL 備份供切換回復使用。
 
 <!-- end-offline-guide -->
 

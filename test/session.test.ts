@@ -33,11 +33,12 @@ async function fixture(t: TestContext, publicOrigin?: string, enabled = true) {
       },
     } : undefined,
   });
-  await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise<void>((resolve, reject) => app.close(error => error ? reject(error) : resolve())));
-  const address = app.address();
-  assert(address && typeof address !== 'string');
-  const origin = 'http://127.0.0.1:' + address.port;
+  const server = Bun.serve({
+    port: 0, hostname: '127.0.0.1',
+    fetch: (request, server) => app.fetch(request, { peer: server.requestIP(request)?.address }),
+  });
+  t.after(() => server.stop(true));
+  const origin = 'http://127.0.0.1:' + server.port;
   const request = (path: string, headers?: HeadersInit) => fetch(origin + path, { headers });
   const post = (path: string, body: unknown, overrides?: Record<string, string>) => fetch(origin + path, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: publicOrigin ?? origin, ...overrides },

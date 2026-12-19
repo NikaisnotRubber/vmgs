@@ -1,0 +1,564 @@
+{
+  "schema_version": 1,
+  "diagram_type": "erd",
+  "meta": {
+    "title": "VMGS Explorer｜人員與 SDP 申請 ERD",
+    "subtitle": "L3 資料明細 · 人員狀態、Snapshot擷取與待開通 SDP 配對（10 張表）",
+    "locale": "zh-TW",
+    "output": ".archify/architecture-vmgs-springboot3-20261218-185157/erd-sdp.html",
+    "quality_profile": "standard",
+    "visual_preset": "blueprint",
+    "repository": {
+      "url": "ssh://git@gitlab.deltaww.com:8080/corp/it/itrdssi/workplace/vmgs.git",
+      "revision": "ca33154fed014288f7a0b0f6ee4c3d7b66c2b617",
+      "link_mode": "local-only"
+    },
+    "level": 3,
+    "levelLabel": "L3 人員與 SDP ERD",
+    "parentHref": "data.html",
+    "parentLabel": "L2 資料與授權交集"
+  },
+  "layout": {
+    "mode": "grid",
+    "gapX": 94,
+    "gapY": 65
+  },
+  "entities": [
+    {
+      "id": "snapshots",
+      "label": "snapshots",
+      "sublabel": "收集 Snapshot（含 v1 revision）",
+      "tag": "Snapshot索引",
+      "row": 0,
+      "col": 0,
+      "attributes": [
+        {
+          "name": "id",
+          "type": "BIGSERIAL",
+          "key": "pk"
+        },
+        {
+          "name": "scheduled_for",
+          "type": "TIMESTAMPTZ",
+          "key": "uk"
+        },
+        {
+          "name": "started_at",
+          "type": "TIMESTAMPTZ"
+        },
+        {
+          "name": "finished_at",
+          "type": "TIMESTAMPTZ"
+        },
+        {
+          "name": "status",
+          "type": "VARCHAR(16)"
+        },
+        {
+          "name": "diagnostics",
+          "type": "JSONB"
+        },
+        {
+          "name": "revision",
+          "type": "UUID"
+        }
+      ],
+      "sources": [
+        {
+          "path": "db/001_initial.sql",
+          "line": 1,
+          "end_line": 8
+        },
+        {
+          "path": "docs/2026-12-18-explorer-external-api-spec.md",
+          "line": 118,
+          "end_line": 125
+        }
+      ]
+    },
+    {
+      "id": "users",
+      "label": "users",
+      "sublabel": "Snapshot 內正規化帳號",
+      "tag": "Snapshot索引",
+      "row": 1,
+      "col": 0,
+      "attributes": [
+        {
+          "name": "snapshot_id",
+          "type": "BIGINT",
+          "key": [
+            "pk",
+            "fk"
+          ],
+          "references": "snapshots.id"
+        },
+        {
+          "name": "account_key",
+          "type": "TEXT",
+          "key": "pk"
+        },
+        {
+          "name": "username",
+          "type": "TEXT"
+        }
+      ],
+      "sources": [
+        {
+          "path": "db/001_initial.sql",
+          "line": 21,
+          "end_line": 26
+        }
+      ]
+    },
+    {
+      "id": "schema_migrations",
+      "label": "schema_migrations",
+      "sublabel": "遷移版本紀錄",
+      "tag": "Schema 管理",
+      "row": 2,
+      "col": 0,
+      "attributes": [
+        {
+          "name": "version",
+          "type": "INTEGER",
+          "key": "pk"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/db.ts",
+          "line": 18,
+          "end_line": 32
+        }
+      ]
+    },
+    {
+      "id": "explorer_user",
+      "label": "explorer_user",
+      "sublabel": "跨 Snapshot人工狀態",
+      "tag": "人員管理",
+      "row": 0,
+      "col": 1,
+      "attributes": [
+        {
+          "name": "user_key",
+          "type": "TEXT",
+          "key": "pk"
+        },
+        {
+          "name": "status",
+          "type": "TEXT"
+        },
+        {
+          "name": "reinstated_time",
+          "type": "TIMESTAMPTZ"
+        }
+      ],
+      "sources": [
+        {
+          "path": "db/002_explorer_users_sdp.sql",
+          "line": 1,
+          "end_line": 9
+        }
+      ]
+    },
+    {
+      "id": "snapshot_user_sdp",
+      "label": "snapshot_user_sdp",
+      "sublabel": "Snapshot 內擷取欄位",
+      "tag": "人員管理",
+      "row": 1,
+      "col": 1,
+      "attributes": [
+        {
+          "name": "snapshot_id",
+          "type": "BIGINT",
+          "key": [
+            "pk",
+            "fk"
+          ],
+          "references": "users.snapshot_id"
+        },
+        {
+          "name": "user_key",
+          "type": "TEXT",
+          "key": [
+            "pk",
+            "fk"
+          ],
+          "references": "users.account_key"
+        },
+        {
+          "name": "sdp_request_ids",
+          "type": "TEXT[]"
+        },
+        {
+          "name": "sdp_updated_at",
+          "type": "TIMESTAMPTZ"
+        },
+        {
+          "name": "nb_hostnames",
+          "type": "TEXT[]"
+        },
+        {
+          "name": "source_bg",
+          "type": "TEXT"
+        },
+        {
+          "name": "source_bu",
+          "type": "TEXT"
+        }
+      ],
+      "sources": [
+        {
+          "path": "db/002_explorer_users_sdp.sql",
+          "line": 17,
+          "end_line": 27
+        }
+      ]
+    },
+    {
+      "id": "sdp_user",
+      "label": "sdp_user",
+      "sublabel": "帳號與 BG 共享 NB",
+      "tag": "待開通 SDP",
+      "row": 0,
+      "col": 2,
+      "attributes": [
+        {
+          "name": "snapshot_id",
+          "type": "BIGINT",
+          "key": [
+            "pk",
+            "fk"
+          ],
+          "references": "snapshots.id"
+        },
+        {
+          "name": "user_key",
+          "type": "TEXT",
+          "key": "pk"
+        },
+        {
+          "name": "account",
+          "type": "TEXT"
+        },
+        {
+          "name": "bg",
+          "type": "TEXT",
+          "key": "pk"
+        },
+        {
+          "name": "nb_hostnames",
+          "type": "TEXT[]"
+        },
+        {
+          "name": "updated_at",
+          "type": "TIMESTAMPTZ"
+        },
+        {
+          "name": "version",
+          "type": "INTEGER"
+        }
+      ],
+      "sources": [
+        {
+          "path": "db/002_explorer_users_sdp.sql",
+          "line": 29,
+          "end_line": 39
+        }
+      ]
+    },
+    {
+      "id": "sdp_vm",
+      "label": "sdp_vm",
+      "sublabel": "申請目的 VM",
+      "tag": "待開通 SDP",
+      "row": 1,
+      "col": 2,
+      "attributes": [
+        {
+          "name": "snapshot_id",
+          "type": "BIGINT",
+          "key": [
+            "pk",
+            "fk"
+          ],
+          "references": "snapshots.id"
+        },
+        {
+          "name": "host_key",
+          "type": "TEXT",
+          "key": "pk"
+        },
+        {
+          "name": "hostname",
+          "type": "TEXT"
+        }
+      ],
+      "sources": [
+        {
+          "path": "db/002_explorer_users_sdp.sql",
+          "line": 41,
+          "end_line": 46
+        }
+      ]
+    },
+    {
+      "id": "sdp_request",
+      "label": "sdp_request",
+      "sublabel": "工單受益人 × VM",
+      "tag": "待開通 SDP",
+      "row": 0,
+      "col": 3,
+      "attributes": [
+        {
+          "name": "id",
+          "type": "BIGSERIAL",
+          "key": "pk"
+        },
+        {
+          "name": "snapshot_id",
+          "type": "BIGINT",
+          "key": [
+            "fk",
+            "uk"
+          ],
+          "references": "sdp_user.snapshot_id"
+        },
+        {
+          "name": "request_id",
+          "type": "TEXT",
+          "key": "uk"
+        },
+        {
+          "name": "user_key",
+          "type": "TEXT",
+          "key": [
+            "fk",
+            "uk"
+          ],
+          "references": "sdp_user.user_key"
+        },
+        {
+          "name": "bg",
+          "type": "TEXT",
+          "key": [
+            "fk",
+            "uk"
+          ],
+          "references": "sdp_user.bg"
+        },
+        {
+          "name": "bu",
+          "type": "TEXT"
+        },
+        {
+          "name": "host_key",
+          "type": "TEXT",
+          "key": [
+            "fk",
+            "uk"
+          ],
+          "references": "sdp_vm.host_key"
+        }
+      ],
+      "sources": [
+        {
+          "path": "db/002_explorer_users_sdp.sql",
+          "line": 48,
+          "end_line": 59
+        }
+      ]
+    },
+    {
+      "id": "sdp_request_match",
+      "label": "sdp_request_match",
+      "sublabel": "Policy / Group 配對",
+      "tag": "待開通 SDP",
+      "row": 1,
+      "col": 3,
+      "attributes": [
+        {
+          "name": "id",
+          "type": "BIGSERIAL",
+          "key": "pk"
+        },
+        {
+          "name": "request_fk",
+          "type": "BIGINT",
+          "key": [
+            "fk",
+            "uk"
+          ],
+          "references": "sdp_request.id"
+        },
+        {
+          "name": "policy_name",
+          "type": "TEXT",
+          "key": "uk"
+        },
+        {
+          "name": "group_name",
+          "type": "TEXT",
+          "key": "uk"
+        },
+        {
+          "name": "vm_raw",
+          "type": "TEXT"
+        },
+        {
+          "name": "imported_at",
+          "type": "TIMESTAMPTZ"
+        },
+        {
+          "name": "version",
+          "type": "INTEGER"
+        }
+      ],
+      "sources": [
+        {
+          "path": "db/002_explorer_users_sdp.sql",
+          "line": 61,
+          "end_line": 72
+        }
+      ]
+    },
+    {
+      "id": "sdp_import_state",
+      "label": "sdp_import_state",
+      "sublabel": "最近確認來源",
+      "tag": "待開通 SDP",
+      "row": 2,
+      "col": 1,
+      "attributes": [
+        {
+          "name": "snapshot_id",
+          "type": "BIGINT",
+          "key": [
+            "pk",
+            "fk"
+          ],
+          "references": "snapshots.id"
+        },
+        {
+          "name": "confirmed_at",
+          "type": "TIMESTAMPTZ"
+        }
+      ],
+      "sources": [
+        {
+          "path": "db/002_explorer_users_sdp.sql",
+          "line": 74,
+          "end_line": 78
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "id": "users-snapshots",
+      "from": "users",
+      "to": "snapshots",
+      "fromCardinality": "many",
+      "toCardinality": "one",
+      "fromOptional": true,
+      "toOptional": false,
+      "identifying": true
+    },
+    {
+      "id": "snapshot_user_sdp-users",
+      "from": "snapshot_user_sdp",
+      "to": "users",
+      "fromCardinality": "one",
+      "toCardinality": "one",
+      "fromOptional": true,
+      "toOptional": false,
+      "identifying": true
+    },
+    {
+      "id": "sdp_user-snapshots",
+      "from": "sdp_user",
+      "to": "snapshots",
+      "fromCardinality": "many",
+      "toCardinality": "one",
+      "fromOptional": true,
+      "toOptional": false,
+      "identifying": true
+    },
+    {
+      "id": "sdp_vm-snapshots",
+      "from": "sdp_vm",
+      "to": "snapshots",
+      "fromCardinality": "many",
+      "toCardinality": "one",
+      "fromOptional": true,
+      "toOptional": false,
+      "identifying": true
+    },
+    {
+      "id": "sdp_request-sdp_user",
+      "from": "sdp_request",
+      "to": "sdp_user",
+      "fromCardinality": "many",
+      "toCardinality": "one",
+      "fromOptional": true,
+      "toOptional": false,
+      "identifying": false
+    },
+    {
+      "id": "sdp_request-sdp_vm",
+      "from": "sdp_request",
+      "to": "sdp_vm",
+      "fromCardinality": "many",
+      "toCardinality": "one",
+      "fromOptional": true,
+      "toOptional": false,
+      "identifying": false
+    },
+    {
+      "id": "sdp_request_match-sdp_request",
+      "from": "sdp_request_match",
+      "to": "sdp_request",
+      "fromCardinality": "many",
+      "toCardinality": "one",
+      "fromOptional": true,
+      "toOptional": false,
+      "identifying": false
+    },
+    {
+      "id": "sdp_import_state-snapshots",
+      "from": "sdp_import_state",
+      "to": "snapshots",
+      "fromCardinality": "one",
+      "toCardinality": "one",
+      "fromOptional": true,
+      "toOptional": false,
+      "identifying": true
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "人員跨 Snapshot與擷取欄位",
+      "items": [
+        "explorer_user 保存跨 Snapshot之人工標記狀態；snapshot_user_sdp 於新 Snapshot提交時擷取最新確認之 NB、工單與 BG/BU。"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "SDP 專用表與配對結構",
+      "items": [
+        "sdp_user、sdp_vm、sdp_request 與 sdp_request_match 獨立保存已確認申請配對，由 sdp_import_state 追蹤最近來源。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "外鍵參照與版本管理",
+      "items": [
+        "snapshots 與 users 作為跨圖外鍵參照；schema_migrations 追蹤資料庫遷移版本（含 migration 001–003）。"
+      ]
+    }
+  ]
+}

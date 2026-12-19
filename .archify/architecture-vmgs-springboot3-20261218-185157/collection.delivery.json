@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "f4b1050f-7ed3-4448-9754-420238099731",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/collection.candidate.json",
+  "output": "/home/csffee996/projects/vmgs/vmgs/.archify/architecture-vmgs-springboot3-20261218-185157/collection.html",
+  "specification": {
+    "sha256": "fe009cf4f56ab05a099e5afc153fe1cfd6cb514e3e03c6e2323bd369770eb8b8",
+    "bytes": 7177
+  },
+  "artifact": {
+    "sha256": "bc8242be2e98cfc177bb1fdf7b70723d44f0b585d93c30d76402c01562132737",
+    "bytes": 942990
+  }
+}

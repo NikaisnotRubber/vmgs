@@ -17,7 +17,7 @@ docker info --format '{{.ServerVersion}}' >/dev/null
 work=$(mktemp -d "$output/.ddp-package.XXXXXXXX")
 trap 'find "$work" -depth -delete' EXIT
 release="$work/$bundle"
-mkdir -p -- "$release/images" "$release/tools"
+mkdir -p -- "$release/images" "$release/tools" "$release/docs"
 
 export DDP_IMAGE_TAG="$version" DOCKER_DEFAULT_PLATFORM=linux/amd64
 docker compose --env-file .env.example build --pull explorer
@@ -46,8 +46,9 @@ sed -e '/^    build: \.$/d' \
   -e '/^    image: /a\    pull_policy: never' docker-compose.yml > "$release/docker-compose.yml"
 sed -e '/^    image: /a\    pull_policy: never' compose.collect.yml > "$release/compose.collect.yml"
 cp -- .env.example credentials.example.json proxy.conf "$release/"
+cp -- docs/external-api-v1.md docs/external-api-v1.openapi.json docs/hono-v5-bun-api-assessment.md docs/2026-12-18-explorer-external-api-spec.md "$release/docs/"
 install -m 755 scripts/deploy.sh "$release/deploy.sh"
-sed -e "s/^VERSION=.*/VERSION=$version/" -e '/^<!-- end-offline-guide -->$/,$d' docs/offline-deployment.md > "$release/README.md"
+sed -e "s/^VERSION=.*/VERSION=$version/" -e '/^<!-- end-offline-guide -->$/,$d' -e 's|(external-api-v1|(docs/external-api-v1|g' docs/offline-deployment.md > "$release/README.md"
 "$release/tools/docker-compose" --project-directory "$release" --env-file "$release/.env.example" config -q
 AD_NETBIOS_DOMAIN=EXAMPLE DC_IP=192.0.2.1 DNS_SUFFIX=example.test DDP_PUBLIC_ORIGIN=https://192.0.2.10:8787 \
   "$release/tools/docker-compose" --project-directory "$release" --env-file "$release/.env.example" \
