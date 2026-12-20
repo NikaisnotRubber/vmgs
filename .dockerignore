@@ -1,9 +1,12 @@
 **
 !package.json
 !pnpm-lock.yaml
+!tsconfig.web.json
 !db/
 !db/**
 !src/
 !src/**
 !web/
 !web/**
+!web-src/
+!web-src/**

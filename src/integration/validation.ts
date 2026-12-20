@@ -1,4 +1,14 @@
+import * as v from 'valibot';
 import { accountKey as sourceAccountKey, hostKey } from '../zentera.ts';
+import {
+  directoryLookupsBodySchema,
+  formatValibotPath,
+  grantLookupsBodySchema,
+  lookupKinds,
+  policyMatchStatuses,
+  uuidSchema,
+} from './schemas.ts';
+import type { AccountKey, HostKey, SnapshotRevision } from './schemas.ts';
 
 export class ArgumentError extends Error {
   readonly field: string;
@@ -6,6 +16,17 @@ export class ArgumentError extends Error {
     super(message);
     this.field = field;
   }
+}
+
+export function parseSchema<TSchema extends v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>>(
+  schema: TSchema,
+  input: unknown,
+): v.InferOutput<TSchema> {
+  const result = v.safeParse(schema, input);
+  if (result.success) return result.output;
+  const issue = result.issues[0];
+  const field = formatValibotPath(issue.path);
+  throw new ArgumentError(field, issue.message || '無效的參數');
 }
 
 export function object(value: unknown, allowed: readonly string[], field: string) {
@@ -55,53 +76,74 @@ export function pagination(body: Record<string, unknown>, prefix = '') {
   return { page, page_size, offset: (page - 1) * page_size };
 }
 
-export function accountKey(value: string, domain: string, field: string) {
+export function accountKey(value: string, domain: string, field: string): AccountKey {
   const parts = value.split('\\');
   const namespace = parts.length === 1 ? domain : parts[0];
   const name = parts.length === 1 ? parts[0] : parts[1];
   try {
     if (parts.length > 2 || !/^(?:[a-z0-9_.-]+|local:[a-z0-9-]+)$/i.test(namespace)) throw new Error();
-    return sourceAccountKey(namespace, name);
+    return sourceAccountKey(namespace, name) as AccountKey;
   } catch {
     throw new ArgumentError(field, '請指定有效的完整帳號或已設定網域的短帳號');
   }
 }
 
-export function normalizedHost(value: string, suffix: string, field: string) {
+export function normalizedHost(value: string, suffix: string, field: string): HostKey {
   const host = hostKey(value, suffix);
   if (!host) throw new ArgumentError(field, '無效的主機名稱');
-  return host;
+  return host as HostKey;
 }
 
-export function revision(value: unknown) {
-  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
-    throw new ArgumentError('snapshot_revision');
-  }
-  return value.toLowerCase();
+export function revision(value: unknown): SnapshotRevision {
+  const parsed = v.safeParse(uuidSchema, value);
+  if (!parsed.success) throw new ArgumentError('snapshot_revision');
+  return parsed.output;
 }
 
-export const kinds = ['host', 'group', 'member', 'supervisor'] as const;
-export const policyStatuses = ['matched', 'mixed', 'orphan', 'empty', 'all'] as const;
+export const kinds = lookupKinds;
+export const policyStatuses = policyMatchStatuses;
 export type Normalization = { domain: string; dnsSuffix: string };
 
+export function directoryLookupsInput(value: unknown) {
+  return parseSchema(directoryLookupsBodySchema, value).lookups;
+}
+
 export function grantInput(value: unknown, normalization: Normalization) {
-  const body = object(value, ['snapshot_revision', 'policy_match_status', 'lookups'], 'body');
-  const status = choice(body.policy_match_status === undefined ? 'mixed' : body.policy_match_status, policyStatuses, 'policy_match_status');
-  const ids = new Set<string>();
-  const lookups = array(body.lookups, 'lookups', (entry, field) => {
-    const lookup = object(entry, ['id', 'kind', 'value', 'conditions', 'page', 'page_size'], field);
-    const id = lookupId(lookup.id, field + '.id');
-    if (ids.has(id)) throw new ArgumentError(field + '.id', '同一批次的 ID 必須唯一');
-    ids.add(id);
-    const kind = choice(lookup.kind, kinds, field + '.kind');
-    const value = identifier(lookup.value, field + '.value');
-    const conditions = lookup.conditions === undefined ? {} : object(lookup.conditions, ['groups', 'members'], field + '.conditions');
-    const groups = conditions.groups === undefined ? [] : array(conditions.groups, field + '.conditions.groups', identifier).map(key => key.toLowerCase());
-    const members = conditions.members === undefined ? [] : array(conditions.members, field + '.conditions.members', (entry, field) => accountKey(identifier(entry, field), normalization.domain, field));
-    const key = kind === 'host' ? normalizedHost(value, normalization.dnsSuffix, field + '.value') :
-      kind === 'group' ? value.toLowerCase() : accountKey(value, normalization.domain, field + '.value');
-    return { id, kind, value: lookup.value as string, key, groups, members, ...pagination(lookup, field + '.') };
-  }, 20);
-  if (lookups.reduce((sum, item) => sum + item.page_size, 0) > 10_000) throw new ArgumentError('lookups', '批次分頁上限超過 10000');
-  return { snapshot_revision: revision(body.snapshot_revision), policy_match_status: status, lookups };
+  const parsed = parseSchema(grantLookupsBodySchema, value);
+  const lookups = parsed.lookups.map((lookup, index) => {
+    const field = `lookups[${index}]`;
+    const trimmed = lookup.value.trim();
+    const groups = (lookup.conditions?.groups ?? []).map(group => group.toLowerCase());
+    const members = (lookup.conditions?.members ?? []).map((member, mIndex) =>
+      accountKey(member, normalization.domain, `${field}.conditions.members[${mIndex}]`));
+    let key: string;
+    switch (lookup.kind) {
+      case 'host':
+        key = normalizedHost(trimmed, normalization.dnsSuffix, `${field}.value`);
+        break;
+      case 'group':
+        key = trimmed.toLowerCase();
+        break;
+      case 'member':
+      case 'supervisor':
+        key = accountKey(trimmed, normalization.domain, `${field}.value`);
+        break;
+      default: {
+        const _exhaustive: never = lookup.kind;
+        throw new ArgumentError(`${field}.kind`, String(_exhaustive));
+      }
+    }
+    return {
+      id: lookup.id,
+      kind: lookup.kind,
+      value: lookup.value,
+      key,
+      groups,
+      members,
+      page: lookup.page,
+      page_size: lookup.page_size,
+      offset: (lookup.page - 1) * lookup.page_size,
+    };
+  });
+  return { snapshot_revision: parsed.snapshot_revision, policy_match_status: parsed.policy_match_status, lookups };
 }

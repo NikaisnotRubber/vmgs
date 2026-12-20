@@ -6,7 +6,8 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "types": ["bun", "node"]
   },
   "include": ["src/**/*.ts", "test/**/*.ts"]
 }

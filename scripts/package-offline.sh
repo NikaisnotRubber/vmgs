@@ -15,7 +15,7 @@ output=$(cd -- "$output" && pwd)
 docker info --format '{{.ServerVersion}}' >/dev/null
 
 work=$(mktemp -d "$output/.ddp-package.XXXXXXXX")
-trap 'find "$work" -depth -delete' EXIT
+trap 'rm -rf -- "$work"' EXIT
 release="$work/$bundle"
 mkdir -p -- "$release/images" "$release/tools" "$release/docs"
 
@@ -34,28 +34,39 @@ compose_source="https://raw.githubusercontent.com/docker/compose/$compose_versio
 curl --fail --silent --show-error --location "$compose_url" --output "$release/tools/docker-compose"
 curl --fail --silent --show-error --location "$compose_url.sha256" --output "$work/compose.sha256"
 read -r expected _ < "$work/compose.sha256"
-printf '%s  %s\n' "$expected" "$release/tools/docker-compose" | sha256sum --check
+printf '%s  %s\n' "$expected" "$release/tools/docker-compose" | sha256sum -c -
 chmod 755 "$release/tools/docker-compose"
 for file in LICENSE NOTICE; do
   curl --fail --silent --show-error --location "$compose_source/$file" --output "$release/tools/docker-compose.$file"
 done
 
 # 跟隨開發用 Compose 的設定，離線套件只允許使用本機映像。
-sed -e '/^    build: \.$/d' \
-  -e "s|^    image: ddp-explorer:.*|    image: ddp-explorer:$version|" \
-  -e '/^    image: /a\    pull_policy: never' docker-compose.yml > "$release/docker-compose.yml"
-sed -e '/^    image: /a\    pull_policy: never' compose.collect.yml > "$release/compose.collect.yml"
+awk '
+  /^    build: \.$/ { next }
+  /^    image: ddp-explorer:/ { print "    image: ddp-explorer:" version; print "    pull_policy: never"; next }
+  /^    image: / { print; print "    pull_policy: never"; next }
+  { print }
+' version="$version" docker-compose.yml > "$release/docker-compose.yml"
+awk '
+  /^    image: / { print; print "    pull_policy: never"; next }
+  { print }
+' compose.collect.yml > "$release/compose.collect.yml"
 cp -- .env.example credentials.example.json proxy.conf "$release/"
 cp -- docs/external-api-v1.md docs/external-api-v1.openapi.json docs/hono-v5-bun-api-assessment.md docs/2026-12-18-explorer-external-api-spec.md "$release/docs/"
 install -m 755 scripts/deploy.sh "$release/deploy.sh"
 sed -e "s/^VERSION=.*/VERSION=$version/" -e '/^<!-- end-offline-guide -->$/,$d' -e 's|(external-api-v1|(docs/external-api-v1|g' docs/offline-deployment.md > "$release/README.md"
-"$release/tools/docker-compose" --project-directory "$release" --env-file "$release/.env.example" config -q
+compose_validate=("$release/tools/docker-compose")
+if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
+  compose_validate=(docker compose)
+fi
+"${compose_validate[@]}" --project-directory "$release" --env-file "$release/.env.example" config -q
 AD_NETBIOS_DOMAIN=EXAMPLE DC_IP=192.0.2.1 DNS_SUFFIX=example.test DDP_PUBLIC_ORIGIN=https://192.0.2.10:8787 \
-  "$release/tools/docker-compose" --project-directory "$release" --env-file "$release/.env.example" \
+  "${compose_validate[@]}" --project-directory "$release" --env-file "$release/.env.example" \
   -f "$release/docker-compose.yml" -f "$release/compose.collect.yml" config -q
 
-tar -C "$work" -czf "$work/$bundle.tar.gz" "$bundle"
-(cd -- "$work" && sha256sum --binary "$bundle.tar.gz" > "$bundle.tar.gz.sha256")
+find "$release" -name '._*' -delete
+COPYFILE_DISABLE=1 tar --exclude='._*' -C "$work" -czf "$work/$bundle.tar.gz" "$bundle"
+(cd -- "$work" && sha256sum -b "$bundle.tar.gz" > "$bundle.tar.gz.sha256")
 chmod 644 "$work/$bundle.tar.gz" "$work/$bundle.tar.gz.sha256"
 mv -- "$work/$bundle.tar.gz" "$work/$bundle.tar.gz.sha256" "$output/"
 printf '%s\n' "$output/$bundle.tar.gz" "$output/$bundle.tar.gz.sha256"

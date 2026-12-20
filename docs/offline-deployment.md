@@ -34,7 +34,7 @@ DDP_COLLECTION_ENABLED=false ./tools/docker-compose up -d --pull never --no-buil
 
 在套件根目錄放入實際的 zCenter `credentials.json`，並讓容器使用者 UID 1000 可讀取。連線至 zCenter 需要內部 CA 時，將憑證放入 `secrets`，並設定對應容器路徑。
 
-用 `.env.example` 建立 `.env`，填入 PostgreSQL 密碼、`AD_NETBIOS_DOMAIN`、`DC_IP`（IPv4）與 `DNS_SUFFIX`。若需改用其他 HTTPS 埠，在 `.env` 設定 `DDP_PORT`。讓容器可用內網 DNS 解析 zCenter 及 VM，並可連線內網 zCenter 與 Windows RPC。
+用 `.env.example` 建立 `.env`，或直接以互動終端執行 `deploy.sh`：若缺少 `.env` 或尚未設定 `POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD`、`AD_NETBIOS_DOMAIN`、`DC_IP`（IPv4）、`DNS_SUFFIX`，腳本會於執行期間引導輸入（密碼隱藏輸入並二次確認）並安全寫回 `.env`；也可加上 `--init` 主動重新輸入初始化設定。若需改用其他 HTTPS 埠，在 `.env` 設定 `DDP_PORT`。讓容器可用內網 DNS 解析 zCenter 及 VM，並可連線內網 zCenter 與 Windows RPC。
 
 在套件目錄執行下列其中一種方式，將範例 IP 換成宿主機的 LAN IPv4。腳本會在 `.env.deploy` 設定代理監聽 IP 和登入來源。請讓用戶端可連線至該 IP 及 TCP 埠（預設 `8787`）。
 

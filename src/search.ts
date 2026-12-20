@@ -124,29 +124,38 @@ type AccountMetadata = { user_key: string; status: string; reinstated_time: Date
 export async function queryUsers(pool: Pool, id: string, filters: Filters, includePrivate = false) {
   const { where, scope, values, memberSearch, dir, page, pageSize } = filters;
   const args = [id, ...values];
-  const [count, result] = await Promise.all([
-    pool.query<{ total: number }>(`SELECT count(DISTINCT user_key)::int AS total FROM v_explorer_grant WHERE ${where}`, args),
+  const paged = await pool.query<{ total: number; keys: string[] }>(`
+    WITH matched AS (
+      SELECT DISTINCT user_key FROM v_explorer_grant WHERE ${where} AND user_key IS NOT NULL
+    ),
+    page_keys AS (
+      SELECT user_key FROM matched ORDER BY user_key ${dir} LIMIT $${args.length + 1} OFFSET $${args.length + 2}
+    )
+    SELECT (SELECT count(*)::int FROM matched) AS total,
+           COALESCE((SELECT array_agg(user_key ORDER BY user_key ${dir}) FROM page_keys), '{}'::text[]) AS keys`,
+  [...args, pageSize, (page - 1) * pageSize]);
+  const { total, keys } = paged.rows[0];
+  if (!keys.length) {
+    return { rows: [], total, page, page_size: pageSize, page_count: Math.max(1, Math.ceil(total / pageSize)),
+      columns, filter_columns: filterColumns, sortable_columns: ['member_name'] };
+  }
+  const [result, meta] = await Promise.all([
     pool.query<Grant & { user_key: string; member_name: string | null; matched: boolean }>(`
-      WITH accounts AS (
-        SELECT DISTINCT user_key FROM v_explorer_grant WHERE ${where} AND user_key IS NOT NULL
-        ORDER BY user_key ${dir} LIMIT $${args.length + 1} OFFSET $${args.length + 2}
-      )
       SELECT ${columns.join(', ')}, COALESCE((${where}), false) AS matched
-      FROM v_explorer_grant WHERE ${memberSearch ? scope : where} AND user_key IN (SELECT user_key FROM accounts)
+      FROM v_explorer_grant WHERE ${memberSearch ? scope : where} AND user_key = ANY($${args.length + 1}::text[])
       ORDER BY user_key ${dir}, ps_computer_name, policy_name, group_name, policy_id, rdp_id`,
-    [...args, pageSize, (page - 1) * pageSize]),
+    [...args, keys]),
+    pool.query<AccountMetadata>(`SELECT e.user_key,e.status,e.reinstated_time${includePrivate ? ',u.sdp_request_ids,u.sdp_updated_at,u.nb_hostnames,u.source_bg,u.source_bu' : ''}
+      FROM explorer_user e JOIN users s ON s.account_key=e.user_key AND s.snapshot_id=$1
+      ${includePrivate ? 'LEFT JOIN snapshot_user_sdp u ON u.user_key=e.user_key AND u.snapshot_id=$1' : ''}
+      WHERE e.user_key=ANY($2::text[])`, [id, keys]),
   ]);
   const accounts = new Map<string, { user_key: string; member_name: string | null; relations: typeof result.rows }>();
   for (const row of result.rows) {
     if (!accounts.has(row.user_key)) accounts.set(row.user_key, { user_key: row.user_key, member_name: row.member_name, relations: [] });
     accounts.get(row.user_key)!.relations.push(row);
   }
-  const metadata = accounts.size ? (await pool.query<AccountMetadata>(`SELECT e.user_key,e.status,e.reinstated_time${includePrivate ? ',u.sdp_request_ids,u.sdp_updated_at,u.nb_hostnames,u.source_bg,u.source_bu' : ''}
-    FROM explorer_user e JOIN users s ON s.account_key=e.user_key AND s.snapshot_id=$1
-    ${includePrivate ? 'LEFT JOIN snapshot_user_sdp u ON u.user_key=e.user_key AND u.snapshot_id=$1' : ''}
-    WHERE e.user_key=ANY($2::text[])`, [id, [...accounts.keys()]])).rows : [];
-  const byAccount = new Map(metadata.map(({ user_key, ...fields }) => [user_key, fields]));
-  const total = count.rows[0].total;
+  const byAccount = new Map(meta.rows.map(({ user_key, ...fields }) => [user_key, fields]));
   return { rows: [...accounts.values()].map(account => ({ ...account, ...byAccount.get(account.user_key) })), total, page, page_size: pageSize, page_count: Math.max(1, Math.ceil(total / pageSize)),
     columns, filter_columns: filterColumns, sortable_columns: ['member_name'] };
 }
@@ -218,22 +227,66 @@ export async function memberDetail(pool: Pool, id: string, name: string) {
   return { key: name, rows: grants.rows, server_count: servers.length, servers, windows_memberships: members.rows };
 }
 
+/** 依唯讀交易與 PostgreSQL cursor 分批串流匯出列，避免一次緩衝 200,000 列於記憶體。 */
+export async function openGrantExport(pool: Pool, id: string, filters: Filters) {
+  const { where, values, order } = filters;
+  const args = [id, ...values];
+  const db = await pool.connect();
+  let closed = false;
+  let destroy = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    try { await db.query('ROLLBACK'); } catch { destroy = true; }
+    db.release(destroy);
+  };
+  try {
+    await db.query('BEGIN READ ONLY');
+    const overflow = await db.query(`SELECT 1 FROM v_explorer_grant WHERE ${where} OFFSET 200000 LIMIT 1`, args);
+    if (overflow.rowCount) {
+      await close();
+      throw new InvalidRequest('最多匯出 200,000 筆，請縮小篩選範圍');
+    }
+    await db.query(`DECLARE grant_export NO SCROLL CURSOR FOR SELECT ${columns.join(', ')} FROM v_explorer_grant WHERE ${where} ORDER BY ${order} LIMIT 200000`, args);
+    return {
+      async nextBatch(size = 2000): Promise<Grant[]> {
+        if (closed) return [];
+        const batch = await db.query<Grant>(`FETCH ${size} FROM grant_export`);
+        return batch.rows;
+      },
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
 export async function summary(pool: Pool, id: string, includeSDP = false) {
-  const snapshot = (await pool.query(`SELECT
-    (SELECT count(*)::int FROM policies WHERE snapshot_id=$1) AS policies,
-    (SELECT count(*)::int FROM vms WHERE snapshot_id=$1) AS servers,
-    (SELECT count(*)::int FROM rdp_principals WHERE snapshot_id=$1) AS rdp_principals,
-    (SELECT count(DISTINCT user_key)::int FROM v_vm_user WHERE snapshot_id=$1) AS members,
-    (SELECT count(*)::int FROM user_policies WHERE snapshot_id=$1) AS user_policies,
-    (SELECT count(*)::int FROM v_access_grant WHERE snapshot_id=$1 AND user_key IS NOT NULL) AS access_grants,
-    (SELECT count(*)::int FROM policy_targets WHERE snapshot_id=$1 AND vm_id IS NULL) AS orphan_targets,
-    (SELECT count(*)::int FROM policy_targets WHERE snapshot_id=$1) AS policy_targets,
-    (SELECT count(*)::int FROM rdp_group_users WHERE snapshot_id=$1) AS group_links,
-    (SELECT count(*)::int FROM v_access_grant WHERE snapshot_id=$1) AS grant_rows,
-    (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT policy_match_status k,count(*)::int n FROM v_policy_status WHERE snapshot_id=$1 GROUP BY k) x) AS policy_distribution,
-    (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT target_match_status k,count(*)::int n FROM policy_targets WHERE snapshot_id=$1 GROUP BY k) x) AS target_distribution,
-    (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT principal_kind k,count(*)::int n FROM rdp_principals WHERE snapshot_id=$1 GROUP BY k) x) AS object_distribution,
-    (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT coalesce(principal_source,'未知') k,count(*)::int n FROM rdp_principals WHERE snapshot_id=$1 GROUP BY k) x) AS principal_distribution`, [id])).rows[0];
+  const snapshot = (await pool.query(`WITH pt AS (
+      SELECT vm_id, target_match_status FROM policy_targets WHERE snapshot_id=$1
+    ),
+    rp AS (
+      SELECT principal_kind, coalesce(principal_source,'未知') AS src FROM rdp_principals WHERE snapshot_id=$1
+    ),
+    ag AS (
+      SELECT count(*)::int AS grant_rows, count(user_key)::int AS access_grants FROM v_access_grant WHERE snapshot_id=$1
+    )
+    SELECT
+      (SELECT count(*)::int FROM policies WHERE snapshot_id=$1) AS policies,
+      (SELECT count(*)::int FROM vms WHERE snapshot_id=$1) AS servers,
+      (SELECT count(*)::int FROM rp) AS rdp_principals,
+      (SELECT count(DISTINCT user_key)::int FROM v_vm_user WHERE snapshot_id=$1) AS members,
+      (SELECT count(*)::int FROM user_policies WHERE snapshot_id=$1) AS user_policies,
+      (SELECT access_grants FROM ag) AS access_grants,
+      (SELECT count(*) FILTER (WHERE vm_id IS NULL)::int FROM pt) AS orphan_targets,
+      (SELECT count(*)::int FROM pt) AS policy_targets,
+      (SELECT count(*)::int FROM rdp_group_users WHERE snapshot_id=$1) AS group_links,
+      (SELECT grant_rows FROM ag) AS grant_rows,
+      (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT policy_match_status k,count(*)::int n FROM v_policy_status WHERE snapshot_id=$1 GROUP BY k) x) AS policy_distribution,
+      (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT target_match_status k,count(*)::int n FROM pt GROUP BY k) x) AS target_distribution,
+      (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT principal_kind k,count(*)::int n FROM rp GROUP BY k) x) AS object_distribution,
+      (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT src k,count(*)::int n FROM rp GROUP BY k) x) AS principal_distribution`, [id])).rows[0];
   if (!includeSDP) return snapshot;
   const sdp = (await pool.query(`SELECT count(*)::int AS sdp_pairs,count(DISTINCT request_id)::int AS sdp_requests,
     count(DISTINCT user_key)::int AS sdp_accounts,count(DISTINCT host_key)::int AS sdp_vms,

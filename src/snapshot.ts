@@ -29,45 +29,66 @@ export type CollectionState = {
   updatedAt: number;
 };
 
+async function withShortTx<T>(db: PoolClient, work: () => Promise<T>): Promise<T> {
+  await db.query('BEGIN');
+  try {
+    const result = await work();
+    await db.query('COMMIT');
+    return result;
+  } catch (error) {
+    try { await db.query('ROLLBACK'); } catch { /* 外層負責釋放或標記連線失效。 */ }
+    throw error;
+  }
+}
+
 export async function runSnapshot(pool: Pool, scheduledFor: string | null,
   collect: (db: PoolClient, id: string) => Promise<Published>): Promise<SnapshotResult> {
   const db = await pool.connect();
+  let locked = false;
+  let destroy = false;
   try {
-    await db.query('BEGIN');
-    const lock = await db.query<{ locked: boolean }>('SELECT pg_try_advisory_xact_lock(154213, 2) AS locked');
-    if (!lock.rows[0].locked) {
-      await db.query('ROLLBACK');
-      return { status: 'BUSY' };
-    }
+    const lock = await db.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(154213, 2) AS locked');
+    if (!lock.rows[0].locked) return { status: 'BUSY' };
+    locked = true;
     const created = await db.query<{ id: string }>(`INSERT INTO snapshots (scheduled_for, status)
       VALUES ($1, 'RUNNING') ON CONFLICT (scheduled_for) DO NOTHING RETURNING id`, [scheduledFor]);
-    if (!created.rows.length) {
-      await db.query('ROLLBACK');
-      return { status: 'EXISTS' };
-    }
+    if (!created.rows.length) return { status: 'EXISTS' };
     const { id } = created.rows[0];
-    await db.query('SAVEPOINT import_data');
     let result: { status: 'SUCCESS' | 'PARTIAL' | 'FAILED'; diagnostics: Record<string, unknown> };
     try {
       result = await collect(db, id);
-      await captureSnapshotUsers(db, id);
+      await withShortTx(db, async () => {
+        await captureSnapshotUsers(db, id);
+        await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, finished_at=clock_timestamp() WHERE id=$1',
+          [id, result.status, result.diagnostics]);
+      });
     } catch (error) {
-      await db.query('ROLLBACK TO SAVEPOINT import_data');
       result = { status: 'FAILED', diagnostics: {
         error: error instanceof CollectionError ? error.message : '採集失敗，請檢查 zCenter、RPC 與 PostgreSQL 設定',
       } };
       console.error('快照採集失敗', error instanceof Error ? error.name : 'UnknownError',
         typeof error === 'object' && error && 'code' in error ? error.code : '');
+      // 清除本次 RUNNING 階段可能已分批寫入的暫存子列，保留失敗快照紀錄且不影響先前已發布快照。
+      await withShortTx(db, async () => {
+        await db.query('DELETE FROM policy_targets WHERE snapshot_id=$1', [id]);
+        await db.query('DELETE FROM user_policies WHERE snapshot_id=$1', [id]);
+        await db.query('DELETE FROM policies WHERE snapshot_id=$1', [id]);
+        await db.query('DELETE FROM vms WHERE snapshot_id=$1', [id]);
+        await db.query('DELETE FROM snapshot_user_sdp WHERE snapshot_id=$1', [id]);
+        await db.query('DELETE FROM users WHERE snapshot_id=$1', [id]);
+        await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, finished_at=clock_timestamp() WHERE id=$1',
+          [id, result.status, result.diagnostics]);
+      });
     }
-    await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, finished_at=clock_timestamp() WHERE id=$1',
-      [id, result.status, result.diagnostics]);
-    await db.query('COMMIT');
     return { id, status: result.status };
   } catch (error) {
-    await db.query('ROLLBACK');
+    destroy = true;
     throw error;
   } finally {
-    db.release();
+    if (locked && !destroy) {
+      try { await db.query('SELECT pg_advisory_unlock(154213, 2)'); } catch { destroy = true; }
+    }
+    db.release(destroy);
   }
 }
 
@@ -154,9 +175,13 @@ export async function collectInto(db: PoolClient, id: string, sources: Sources,
   const inventory = await sources.discover();
   const { vms, offline, rejected, onlineVerified } = inventory;
   if (!vms.length && rejected.length) throw new CollectionError('沒有可安全辨識的 VM，請檢查主機名與 DNS 尾綴');
-  await db.query(`INSERT INTO vms (snapshot_id, vm_id, hostname, host_key, scan_status)
-    SELECT $1, "vmId", hostname, "hostKey", 'PENDING'
-    FROM jsonb_to_recordset($2) AS r("vmId" text, hostname text, "hostKey" text)`, [id, JSON.stringify(vms)]);
+
+  // 以短交易分批寫入 RUNNING 快照：避免網路採集期間長開交易，同時控制單機常駐記憶體。
+  await withShortTx(db, async () => {
+    await db.query(`INSERT INTO vms (snapshot_id, vm_id, hostname, host_key, scan_status)
+      SELECT $1, "vmId", hostname, "hostKey", 'PENDING'
+      FROM jsonb_to_recordset($2) AS r("vmId" text, hostname text, "hostKey" text)`, [id, JSON.stringify(vms)]);
+  });
 
   let failed = 0;
   let incomplete = 0;
@@ -182,13 +207,14 @@ export async function collectInto(db: PoolClient, id: string, sources: Sources,
       if (!results.size) throw new CollectionError('所有 VM 的 DNS 或 Windows RPC 查詢均失敗');
 
       progress('SAVE_RDP');
-      for (const vm of vms) {
-        const scan = results.get(vm);
-        if (scan) await savePrincipals(db, id, vm, scan);
-        else await updateVM(db, id, vm, ['DNS_OR_RPC_FAILED'], 'FAILED');
-      }
+      await withShortTx(db, async () => {
+        for (const vm of vms) {
+          const scan = results.get(vm);
+          if (scan) await savePrincipals(db, id, vm, scan);
+          else await updateVM(db, id, vm, ['DNS_OR_RPC_FAILED'], 'FAILED');
+        }
+      });
 
-      // 直接成員寫入後才展開群組，兩個階段共享同一快照交易。
       let groups = 0;
       let groupProblems = 0;
       const total = [...results.values()].reduce((sum, scan) =>
@@ -206,14 +232,18 @@ export async function collectInto(db: PoolClient, id: string, sources: Sources,
           progress('GROUPS', { processed: ++groups, total, problems: groupProblems });
           for (const user of users) members.push({ ...user, groupSid: group.sid });
           if (members.length >= 5000) {
-            await saveGroupMembers(db, id, vm, members);
+            const batch = members;
             members = [];
+            await withShortTx(db, () => saveGroupMembers(db, id, vm, batch));
           }
           scan.issues.push(...issues);
         }
-        await saveGroupMembers(db, id, vm, members);
+        await withShortTx(db, async () => {
+          await saveGroupMembers(db, id, vm, members);
+          await updateVM(db, id, vm, scan.issues);
+        });
         if (scan.issues.length) incomplete++;
-        await updateVM(db, id, vm, scan.issues);
+        results.delete(vm);
       }
     }));
   }
@@ -221,7 +251,7 @@ export async function collectInto(db: PoolClient, id: string, sources: Sources,
   const { policies, users } = await stage('zCenter Policy、ACL 或使用者角色採集失敗', () =>
     sources.loadPolicies((processed, total) => progress('POLICIES', { processed, total, problems: 0 })));
   progress('PUBLISH');
-  await savePolicies(db, id, vms, policies, users);
+  await withShortTx(db, () => savePolicies(db, id, vms, policies, users));
   return { status: failed || incomplete || rejected.length ? 'PARTIAL' : 'SUCCESS', diagnostics: {
     scannedScope: onlineVerified ? 'ONLINE' : 'INVENTORY', principalSourceRecorded: true, candidateVms: vms.length,
     offlineVms: offline, failedVms: failed, incompleteVms: incomplete,

@@ -77,7 +77,7 @@ test('directory verifies a new account without snapshot membership, checks compl
 });
 
 test('grant input preserves original lookup identifiers and existing namespace account values', async () => {
-  const { grantInput } = await import('../src/integration/validation.ts');
+  const { ArgumentError, grantInput } = await import('../src/integration/validation.ts');
   const input = grantInput({snapshot_revision:'00000000-0000-0000-0000-000000000000',lookups:[
     {id:' lookup one ',kind:'member',value:'AD\\工程師'},
     {id:'lookup two',kind:'member',value:'svc$'},
@@ -86,4 +86,27 @@ test('grant input preserves original lookup identifiers and existing namespace a
   assert.deepEqual(input.lookups.map(item=>item.key),['ad\\工程師','ad\\svc$','vm01']);
   assert.equal(input.lookups[0].id,' lookup one ');
   assert.equal(input.lookups[2].value,' VM01.example.test ');
+  assert.throws(() => grantInput({
+    snapshot_revision: '00000000-0000-0000-0000-000000000000',
+    unknown_key: true,
+    lookups: [{ id: 'a', kind: 'host', value: 'VM01' }],
+  }, { domain: 'AD', dnsSuffix: 'example.test' }), ArgumentError);
+  assert.throws(() => grantInput({
+    snapshot_revision: '00000000-0000-0000-0000-000000000000',
+    lookups: Array.from({ length: 11 }, (_, i) => ({ id: 'l' + i, kind: 'host', value: 'VM01', page_size: 1000 })),
+  }, { domain: 'AD', dnsSuffix: 'example.test' }), ArgumentError);
+});
+
+test('static assets emit ETag and return 304 while API routes keep no-store', async () => {
+  const app = createApp(pool, { isCollecting: () => false });
+  const first = await app.request('/app.js', {}, env);
+  assert.equal(first.status, 200);
+  const etag = first.headers.get('etag');
+  assert(etag);
+  assert.equal(first.headers.get('cache-control'), 'no-cache');
+  const cached = await app.request('/app.js', { headers: { 'if-none-match': etag } }, env);
+  assert.equal(cached.status, 304);
+  const health = await app.request('/api/health', {}, env);
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get('cache-control'), 'no-store');
 });

@@ -12,19 +12,108 @@ is_ipv4() {
   done
 }
 
-if [[ $# -lt 1 || $# -gt 2 || ( $# -eq 2 && $2 != --sudo-docker ) ]]; then
-  fail '用法：bash deploy.sh <宿主機 LAN IPv4> [--sudo-docker]'
+is_pg_ident() {
+  [[ $1 =~ ^[a-zA-Z_][a-zA-Z0-9_-]{0,62}$ ]]
+}
+
+# 以安全單引號或雙引號格式將設定寫入 .env，避免密碼中的 $、/、&、\ 被誤展開。
+format_env_value() {
+  local value=$1
+  if [[ $value != *"'"* ]]; then
+    printf "'%s'" "$value"
+  else
+    local escaped=${value//\\/\\\\}
+    escaped=${escaped//\"/\\\"}
+    escaped=${escaped//\$/\$\$}
+    printf '"%s"' "$escaped"
+  fi
+}
+
+set_env_var() {
+  local key=$1 value=$2 formatted
+  formatted=$(format_env_value "$value")
+  ENV_KEY="$key" ENV_LINE="${key}=${formatted}" awk '
+    BEGIN { key = ENVIRON["ENV_KEY"]; line = ENVIRON["ENV_LINE"]; updated = 0 }
+    index($0, key "=") == 1 {
+      if (!updated) { print line; updated = 1 }
+      next
+    }
+    { print }
+    END { if (!updated) print line }
+  ' .env > "$work/.env.next" || fail "無法更新 .env 的 $key。"
+  mv -f -- "$work/.env.next" .env
+}
+
+prompt_value() {
+  local label=$1 default_val=$2 validator=$3 error_msg=$4 input
+  while true; do
+    if [[ -n $default_val ]]; then
+      printf '%s [%s]: ' "$label" "$default_val" >&2
+    else
+      printf '%s: ' "$label" >&2
+    fi
+    IFS= read -r input || fail '輸入已中斷。'
+    input=${input:-$default_val}
+    if "$validator" "$input"; then
+      printf '%s' "$input"
+      return 0
+    fi
+    printf '  %s\n' "$error_msg" >&2
+  done
+}
+
+prompt_password() {
+  local first second
+  while true; do
+    printf '請輸入 POSTGRES_PASSWORD（不顯示輸入內容）: ' >&2
+    IFS= read -r -s first || fail '輸入已中斷。'
+    printf '\n' >&2
+    if [[ -z $first || $first == replace-with-a-unique-password ]]; then
+      printf '  密碼不可為空或維持預設範例值。\n' >&2
+      continue
+    fi
+    if [[ $first == *$'\r'* || $first == *$'\n'* ]]; then
+      printf '  密碼不可包含換行字元。\n' >&2
+      continue
+    fi
+    printf '請再次輸入 POSTGRES_PASSWORD 確認: ' >&2
+    IFS= read -r -s second || fail '輸入已中斷。'
+    printf '\n' >&2
+    if [[ $first != "$second" ]]; then
+      printf '  兩次輸入的密碼不一致，請重新輸入。\n' >&2
+      continue
+    fi
+    printf '%s' "$first"
+    return 0
+  done
+}
+
+is_domain() { [[ $1 =~ ^[a-zA-Z0-9_.-]+$ ]]; }
+is_dns_suffix() { [[ ${1,,} =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+\.?$ ]]; }
+
+if [[ $# -lt 1 || $# -gt 3 ]]; then
+  fail '用法：bash deploy.sh <宿主機 LAN IPv4> [--sudo-docker] [--init]'
 fi
 lan_ip=$1
+shift
+use_sudo=false
+force_init=false
+for arg in "$@"; do
+  case "$arg" in
+    --sudo-docker) use_sudo=true ;;
+    --init) force_init=true ;;
+    *) fail '用法：bash deploy.sh <宿主機 LAN IPv4> [--sudo-docker] [--init]' ;;
+  esac
+done
+
 is_ipv4 "$lan_ip" && [[ $lan_ip != 0.* && $lan_ip != 127.* && ${lan_ip%%.*} -lt 224 ]] || fail '請指定宿主機的 LAN IPv4。'
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-[[ -f .env && -r .env ]] || fail '請在套件目錄由 .env.example 建立 .env，並填寫部署設定。'
 [[ -s credentials.json && -r credentials.json ]] || fail '請放入可讀的 zCenter credentials.json。'
 command -v openssl >/dev/null && command -v curl >/dev/null || fail '宿主機需要 openssl 與 curl。'
 
 docker_cli=(docker)
 compose_cli=(./tools/docker-compose)
-if [[ ${2:-} == --sudo-docker ]]; then
+if [[ $use_sudo == true ]]; then
   docker_cli=(sudo docker)
   compose_cli=(sudo docker compose)
 fi
@@ -38,28 +127,91 @@ for image in "${images[@]}"; do
   [[ -s $image && -r $image ]] || fail "無法讀取映像 $image。請用一般帳號重新解壓完整套件。"
 done
 
+work=$(mktemp -d .ddp-deploy.XXXXXXXX)
+trap 'find "$work" -depth -delete' EXIT
+
+if [[ ! -f .env ]]; then
+  if [[ -f .env.example && -r .env.example && -t 0 ]]; then
+    cp -- .env.example .env
+    printf '找不到 .env，已從 .env.example 建立 .env 並進入初始化設定。\n'
+  else
+    fail '請在套件目錄由 .env.example 建立 .env，並填寫部署設定。'
+  fi
+fi
+[[ -r .env ]] || fail '無法讀取 .env。'
+
 compose=("${compose_cli[@]}" --env-file .env -f docker-compose.yml)
-settings=$("${compose[@]}" config --environment | awk -F= '$1 ~ /^(POSTGRES_PASSWORD|AD_NETBIOS_DOMAIN|DC_IP|DNS_SUFFIX|DDP_PORT)$/') || fail '無法讀取 Compose 的 .env 設定。'
-db_password= domain= dc= dns_suffix= port=8787
-while IFS='=' read -r name value; do
-  case "$name" in
-    POSTGRES_PASSWORD) db_password=$value ;;
-    AD_NETBIOS_DOMAIN) domain=$value ;;
-    DC_IP) dc=$value ;;
-    DNS_SUFFIX) dns_suffix=$value ;;
-    DDP_PORT) port=${value:-8787} ;;
-  esac
-done <<< "$settings"
-[[ -n $db_password && $db_password != replace-with-a-unique-password ]] || fail '請在 .env 設定 PostgreSQL 部署密碼。'
-unset settings db_password
-[[ $domain =~ ^[a-zA-Z0-9_.-]+$ ]] && is_ipv4 "$dc" || fail '請確認 .env 的 AD_NETBIOS_DOMAIN 與 DC_IP（IPv4）。'
-[[ ${dns_suffix,,} =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+\.?$ ]] || fail '請確認 .env 的 DNS_SUFFIX。'
+read_env_settings() {
+  local settings name value
+  settings=$("${compose[@]}" config --environment | awk -F= '$1 ~ /^(POSTGRES_DB|POSTGRES_USER|POSTGRES_PASSWORD|AD_NETBIOS_DOMAIN|DC_IP|DNS_SUFFIX|DDP_PORT)$/') || fail '無法讀取 Compose 的 .env 設定。'
+  db_name= db_user= db_password= domain= dc= dns_suffix= port=8787
+  while IFS='=' read -r name value; do
+    case "$name" in
+      POSTGRES_DB) db_name=$value ;;
+      POSTGRES_USER) db_user=$value ;;
+      POSTGRES_PASSWORD) db_password=$value ;;
+      AD_NETBIOS_DOMAIN) domain=$value ;;
+      DC_IP) dc=$value ;;
+      DNS_SUFFIX) dns_suffix=$value ;;
+      DDP_PORT) port=${value:-8787} ;;
+    esac
+  done <<< "$settings"
+}
+
+read_env_settings
+
+need_pg_init=false
+if [[ $force_init == true || -z $db_name || -z $db_user || -z $db_password || $db_password == replace-with-a-unique-password ]] ||
+  ! is_pg_ident "$db_name" || ! is_pg_ident "$db_user"; then
+  need_pg_init=true
+fi
+
+need_ad_init=false
+if [[ $force_init == true ]] || ! is_domain "$domain" || ! is_ipv4 "$dc" || ! is_dns_suffix "$dns_suffix"; then
+  need_ad_init=true
+fi
+
+if [[ -t 0 && ( $need_pg_init == true || $need_ad_init == true ) ]]; then
+  [[ -w .env ]] || fail '.env 無法寫入，請調整權限後再執行初始化設定。'
+  if [[ $need_pg_init == true ]]; then
+    printf '\n=== PostgreSQL 初始化設定 ===\n'
+    printf '提示：空白資料庫 volume 會依下列三個值建立；升級既有 volume 時請填入原本的設定。\n'
+    db_name=$(prompt_value '請輸入 POSTGRES_DB（資料庫名稱）' "${db_name:-ddp_explorer}" is_pg_ident '僅支援英數、底線與連字號，且須以英文字母或底線開頭（最多 63 字元）。')
+    db_user=$(prompt_value '請輸入 POSTGRES_USER（資料庫帳號）' "${db_user:-ddp_app}" is_pg_ident '僅支援英數、底線與連字號，且須以英文字母或底線開頭（最多 63 字元）。')
+    db_password=$(prompt_password)
+    set_env_var POSTGRES_DB "$db_name"
+    set_env_var POSTGRES_USER "$db_user"
+    set_env_var POSTGRES_PASSWORD "$db_password"
+    printf '已寫入 PostgreSQL 設定至 .env。\n'
+  fi
+  if [[ $need_ad_init == true ]]; then
+    printf '\n=== AD 與 DNS 採集設定 ===\n'
+    if [[ $force_init == true ]] || ! is_domain "$domain"; then
+      domain=$(prompt_value '請輸入 AD_NETBIOS_DOMAIN（例如 EXAMPLE）' "$domain" is_domain '請輸入有效的 AD NetBIOS 網域名稱。')
+      set_env_var AD_NETBIOS_DOMAIN "$domain"
+    fi
+    if [[ $force_init == true ]] || ! is_ipv4 "$dc"; then
+      dc=$(prompt_value '請輸入 DC_IP（網域控制站 IPv4）' "$dc" is_ipv4 '請輸入有效的 IPv4 位址。')
+      set_env_var DC_IP "$dc"
+    fi
+    if [[ $force_init == true ]] || ! is_dns_suffix "$dns_suffix"; then
+      dns_suffix=$(prompt_value '請輸入 DNS_SUFFIX（例如 corp.example.com）' "$dns_suffix" is_dns_suffix '請輸入有效的完整網域尾綴。')
+      set_env_var DNS_SUFFIX "$dns_suffix"
+    fi
+  fi
+  read_env_settings
+fi
+
+is_pg_ident "$db_name" || fail '請在 .env 設定有效的 POSTGRES_DB。'
+is_pg_ident "$db_user" || fail '請在 .env 設定有效的 POSTGRES_USER。'
+[[ -n $db_password && $db_password != replace-with-a-unique-password ]] || fail '請在 .env 設定 PostgreSQL 部署密碼（或以互動終端執行 deploy.sh 輸入）。'
+unset db_password
+is_domain "$domain" && is_ipv4 "$dc" || fail '請確認 .env 的 AD_NETBIOS_DOMAIN 與 DC_IP（IPv4）。'
+is_dns_suffix "$dns_suffix" || fail '請確認 .env 的 DNS_SUFFIX。'
 [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || fail 'DDP_PORT 必須是 1 至 65535 的整數。'
 
 origin="https://$lan_ip:$port"
 unset DDP_PUBLIC_ORIGIN DDP_PROXY_BIND_ADDRESS DDP_TLS_SHA256
-work=$(mktemp -d .ddp-deploy.XXXXXXXX)
-trap 'find "$work" -depth -delete' EXIT
 printf 'DDP_PROXY_BIND_ADDRESS=%s\nDDP_PUBLIC_ORIGIN=%s\n' "$lan_ip" "$origin" > "$work/compose.env"
 compose+=(--env-file "$work/compose.env" -f compose.collect.yml)
 "${compose[@]}" config -q || fail '採集 Compose 設定無效。'
