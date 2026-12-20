@@ -1,10 +1,10 @@
 import { setServers } from 'node:dns';
 import { isIPv4 } from 'node:net';
+import { loadAppConfig } from './config.ts';
 import { database, integrationDatabase, migrate } from './db.ts';
 import { serviceAccounts } from './integration/accounts.ts';
 import { createApp } from './http.ts';
 import { createRpc, RdpCollector, resolveVM } from './rpc.ts';
-import { dueSlot } from './schedule.ts';
 import { Sessions } from './session.ts';
 import type { Credentials } from './session.ts';
 import { collectSources, runSnapshot } from './snapshot.ts';
@@ -12,11 +12,12 @@ import type { CollectionProgress, CollectionState } from './snapshot.ts';
 import { loadPolicies, readInventory, zenteraClient } from './zentera.ts';
 
 const env = process.env;
+const config = loadAppConfig(env);
 const pool = database();
-const enabled = (env.DDP_COLLECTION_ENABLED ?? 'true') === 'true';
-const domain = (env.AD_NETBIOS_DOMAIN ?? '').trim();
-const dc = (env.DC_IP ?? '').trim();
-const normalization = { domain, dnsSuffix: (env.DNS_SUFFIX ?? '').trim().toLowerCase().replace(/\.$/, '') };
+const enabled = config.collection.enabled;
+const domain = config.ad.netbiosDomain;
+const dc = config.ad.dcIp;
+const normalization = { domain, dnsSuffix: config.ad.dnsSuffix };
 const sqlEnabled = Boolean(env.DDP_SQL_PASSWORD && env.DDP_OPERATOR_TOKEN);
 const sqlReader = sqlEnabled ? database(env, true) : undefined;
 pool.on('error', () => console.error('PostgreSQL 閒置連線中斷'));
@@ -29,10 +30,8 @@ function connectWindows(credentials: Credentials) {
 function collect(scheduledFor: string | null, credentials: Credentials, progress: CollectionProgress) {
   return runSnapshot(pool, scheduledFor, async (db, id) => {
     const suffix = normalization.dnsSuffix;
-    const onlineField = (env.ZENTERA_ONLINE_FIELD ?? '').trim();
-    const onlineValue = (env.ZENTERA_ONLINE_VALUE ?? 'online').trim().toLowerCase();
-    const offlineValue = (env.ZENTERA_OFFLINE_VALUE ?? 'offline').trim().toLowerCase();
-    const call = await zenteraClient(env.DDP_ZCENTER_CA_BUNDLE, env.DDP_ZCENTER_INSECURE_TLS === 'true');
+    const { onlineField, onlineValue, offlineValue, caBundle, insecureTls } = config.zentera;
+    const call = await zenteraClient(caBundle, insecureTls);
     const result = await collectSources(db, id, {
       discover: async () => {
         if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(suffix) ||
@@ -42,7 +41,7 @@ function collect(scheduledFor: string | null, credentials: Credentials, progress
         return readInventory(await call('$Customer.listEndServers'), suffix, onlineField, onlineValue, offlineValue);
       },
       withWindows: async work => {
-        if (env.DDP_DNS_SERVERS) setServers(env.DDP_DNS_SERVERS.split(',').map(server => server.trim()));
+        if (config.ad.dnsServers.length) setServers([...config.ad.dnsServers]);
         const rdp = connectWindows(credentials);
         const domainSid = await rdp.getDomainSid();
         return work({
@@ -61,8 +60,7 @@ async function main() {
     throw new Error('請設定 AD 網域和網域控制站 IPv4 位址');
   }
   const sessions = enabled ? new Sessions() : undefined;
-  const profileUrl = env.DDP_USER_INFO_URL ? new URL(env.DDP_USER_INFO_URL) : null;
-  if (profileUrl && !['https:', 'http:'].includes(profileUrl.protocol)) throw new Error('人員目錄網址須使用 HTTPS 或 HTTP');
+  const profileUrl = config.profile.userInfoUrl;
   let active = false;
   let processedSlot: string | null = null;
   let collectionProgress: CollectionState | null = null;
@@ -103,7 +101,7 @@ async function main() {
     });
   }
   function schedule() {
-    const slot = dueSlot(new Date());
+    const slot = config.collection.schedule.dueSlot(new Date());
     const session = sessions?.schedule();
     if (session && slot && slot !== processedSlot) {
       void start(slot, session.credentials)?.catch(() => console.error('無法儲存快照，將在下次排程檢查時重試'));
@@ -115,11 +113,15 @@ async function main() {
   integrationPool?.on('error', () => console.error('整合 API 唯讀連線中斷'));
   const app = createApp(pool, {
     integration: { accounts, pool: integrationPool, ...normalization,
-      allowRemote: env.DDP_INTEGRATION_ALLOW_REMOTE === 'true',
+      allowRemote: config.integration.allowRemote,
       profile: profileUrl && domain ? { url: profileUrl, domain } : undefined },
     operatorToken: env.DDP_OPERATOR_TOKEN, sqlReader, publicOrigin: env.DDP_PUBLIC_ORIGIN,
     ...normalization,
-    profile: profileUrl && env.AD_NETBIOS_DOMAIN ? { url: profileUrl, domain: env.AD_NETBIOS_DOMAIN } : undefined,
+    profile: profileUrl && domain ? { url: profileUrl, domain } : undefined,
+    schedule: {
+      crons: config.collection.schedule.crons,
+      timezone: config.collection.schedule.timezone,
+    },
     isCollecting: () => active,
     collectionProgress: () => collectionProgress,
     collection: sessions ? {

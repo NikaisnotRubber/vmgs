@@ -35,6 +35,8 @@ export interface StatusResponse {
   collecting: boolean;
   scheduleEnabled: boolean;
   scheduleReady: boolean;
+  scheduleCrons?: string[];
+  scheduleTimezone?: string;
   manualEnabled: boolean;
   sqlEnabled: boolean;
   profileEnabled: boolean;

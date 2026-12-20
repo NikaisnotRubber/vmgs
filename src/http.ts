@@ -15,6 +15,7 @@ import { columns, InvalidRequest, memberDetail, memberNames, openGrantExport, qu
 import { directoryProfile } from './profile.ts';
 import { Conflict, editRequest, listRequests, updateUserStatus } from './sdp.ts';
 import { rpcPasswordMaxBytes } from './rpc.ts';
+import { DEFAULT_SCHEDULE_CRONS, DEFAULT_SCHEDULE_TIMEZONE } from './schedule.ts';
 import { sessionTtlSeconds } from './session.ts';
 import type { Credentials, Session, Sessions } from './session.ts';
 import type { CollectionState, SnapshotResult } from './snapshot.ts';
@@ -35,6 +36,7 @@ type Options = {
   publicOrigin?: string;
   domain?: string;
   dnsSuffix?: string;
+  schedule?: { crons: readonly string[]; timezone: string };
   isCollecting: () => boolean;
   collectionProgress?: () => CollectionState | null;
   collection?: {
@@ -475,6 +477,8 @@ export function createApp(pool: Pool, options: Options) {
     return json(c, 200, {
       runs: rows, collecting: options.isCollecting(), scheduleEnabled: Boolean(collection),
       scheduleReady: Boolean(sessions?.schedule()), manualEnabled: Boolean(collection && options.operatorToken),
+      scheduleCrons: [...(options.schedule?.crons ?? DEFAULT_SCHEDULE_CRONS)],
+      scheduleTimezone: options.schedule?.timezone ?? DEFAULT_SCHEDULE_TIMEZONE,
       sqlEnabled: Boolean(options.sqlReader && options.operatorToken), profileEnabled: Boolean(options.profile),
       localOperations: localRequest(c.req.raw, c.env?.peer, false),
     });

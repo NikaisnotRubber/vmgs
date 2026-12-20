@@ -73,11 +73,18 @@ function parseDomainSid(raw: string) {
   return match[1].toUpperCase();
 }
 
+function parseSamDomainSid(raw: string) {
+  const match = raw.match(new RegExp('(?:Domain\\s+)?Sid:\\s*(' + sidShape + ')', 'i'));
+  if (!match) throw new Error('INVALID_LOCAL_SID');
+  return match[1].toUpperCase();
+}
+
 function scopedUser(server: ServerScan, item: Resolved): Account {
   const parts = item.name.split('\\');
   if (parts.length !== 2) throw new Error('INVALID_RPC_ACCOUNT');
   const local = !item.sid.startsWith(server.adSid + '-') &&
-    (item.sid.startsWith(server.localSid + '-') || parts[0].toLowerCase() === server.hostKey);
+    ((Boolean(server.localSid) && item.sid.startsWith(server.localSid + '-')) ||
+      parts[0].toLowerCase() === server.hostKey);
   const namespace = local ? 'local:' + server.hostKey : parts[0];
   return { accountKey: accountKey(namespace, parts[1]), username: parts[1] };
 }
@@ -128,8 +135,23 @@ export class RdpCollector {
     return sids.map(sid => server.names.get(sid));
   }
 
+  async #getLocalSid(hostKey: string, address: string, adSid: string): Promise<string> {
+    if (/^[a-z0-9_.-]+$/i.test(hostKey)) {
+      try {
+        const sid = parseSamDomainSid(await this.#rpc(address, 'lookupdomain ' + hostKey));
+        if (sid !== adSid) return sid;
+      } catch { /* 若目標不支援 SAMR lookupdomain，再嘗試 lsaquery。 */ }
+    }
+    try {
+      const sid = parseDomainSid(await this.#rpc(address, 'lsaquery'));
+      return sid === adSid ? '' : sid;
+    } catch {
+      return '';
+    }
+  }
+
   async scan(hostKey: string, address: string, adSid: string): Promise<ServerScan> {
-    const localSid = parseDomainSid(await this.#rpc(address, 'lsaquery'));
+    const localSid = await this.#getLocalSid(hostKey, address, adSid);
     const server: ServerScan = {
       hostKey, address, localSid, adSid, principals: [], issues: [], names: new Map(),
       timeout: Date.now() + 90_000,
@@ -156,7 +178,7 @@ export class RdpCollector {
   async #children(server: ServerScan, sid: string, type: number): Promise<string[]> {
     const domain = sid.slice(0, sid.lastIndexOf('-'));
     const rid = sid.slice(domain.length + 1);
-    const address = domain === server.adSid ? this.#dc : domain === server.localSid ? server.address : null;
+    const address = domain === server.adSid ? this.#dc : (server.localSid && domain === server.localSid) ? server.address : null;
     if (!address) throw new Error('UNSUPPORTED_GROUP_DOMAIN');
     if (type === 4) return aliasMembers(await this.#run(server, address, 'queryaliasmem domain ' + rid));
     const output = await this.#run(server, address, 'querygroupmem ' + rid);

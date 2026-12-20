@@ -1,6 +1,24 @@
-/* Shared, read-only spreadsheet cell selection controller attached imperatively via DOM ref. */
+/* Shared, read-only spreadsheet cell selection controller bound via Hono signals. */
+import { computed, effect, signal } from 'hono/jsx/signal';
 
 type Point = [number, number];
+
+export function bindTableSelection(getRows: () => string[][]): (el: HTMLTableElement | null) => void {
+  const tableEl = signal<HTMLTableElement | null>(null);
+  const rowsSig = computed(getRows);
+  const ref = signal((el: HTMLTableElement | null) => {
+    tableEl.value = el;
+  }).peek();
+
+  effect(() => {
+    const table = tableEl.value;
+    const rows = rowsSig.value;
+    if (!table || !rows.length || !rows[0]?.length) return;
+    return enableTableSelection(table, rows);
+  });
+
+  return ref;
+}
 
 export function enableTableSelection(table: HTMLTableElement, values: string[][]): () => void {
   const body = table.tBodies[0];

@@ -2,18 +2,27 @@ services:
   explorer:
     ports: !reset []
     environment:
-      DDP_COLLECTION_ENABLED: "true"
+      DDP_COLLECTION_ENABLED: ${DDP_COLLECTION_ENABLED:-true}
       DDP_PUBLIC_ORIGIN: ${DDP_PUBLIC_ORIGIN:?Set DDP_PUBLIC_ORIGIN to the browser HTTPS URL in .env}
-      AD_NETBIOS_DOMAIN: ${AD_NETBIOS_DOMAIN:?Set AD_NETBIOS_DOMAIN in .env}
-      DC_IP: ${DC_IP:?Set DC_IP in .env}
-      DNS_SUFFIX: ${DNS_SUFFIX:?Set DNS_SUFFIX in .env}
+      DDP_CONFIG_FILE: ${DDP_CONFIG_FILE:-/app/config.yml}
+      DDP_SCHEDULE_TIMEZONE: ${DDP_SCHEDULE_TIMEZONE:-}
+      DDP_SCHEDULE_CRONS: ${DDP_SCHEDULE_CRONS:-}
+      AD_NETBIOS_DOMAIN: ${AD_NETBIOS_DOMAIN:-}
+      DC_IP: ${DC_IP:-}
+      DNS_SUFFIX: ${DNS_SUFFIX:-}
       DDP_DNS_SERVERS: ${DDP_DNS_SERVERS:-}
       ZENTERA_ONLINE_FIELD: ${ZENTERA_ONLINE_FIELD:-}
-      ZENTERA_ONLINE_VALUE: ${ZENTERA_ONLINE_VALUE:-online}
-      ZENTERA_OFFLINE_VALUE: ${ZENTERA_OFFLINE_VALUE:-offline}
+      ZENTERA_ONLINE_VALUE: ${ZENTERA_ONLINE_VALUE:-}
+      ZENTERA_OFFLINE_VALUE: ${ZENTERA_OFFLINE_VALUE:-}
       DDP_ZCENTER_CA_BUNDLE: ${DDP_ZCENTER_CA_BUNDLE:-}
-      DDP_ZCENTER_INSECURE_TLS: ${DDP_ZCENTER_INSECURE_TLS:-false}
+      DDP_ZCENTER_INSECURE_TLS: ${DDP_ZCENTER_INSECURE_TLS:-}
     volumes:
+      - type: bind
+        source: ./config.yml
+        target: /app/config.yml
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ./credentials.json
         target: /app/credentials.json

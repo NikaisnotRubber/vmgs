@@ -483,8 +483,11 @@ export async function refreshStatus() {
       manualEnabled.value = data.manualEnabled;
       sqlEnabled.value = data.sqlEnabled;
       statusRuns.value = data.runs;
-      const schedule = data.scheduleReady ? '每日 07:30、12:30 採集（台北時間）'
-        : data.scheduleEnabled ? '排程等待操作員授權登入' : '自動採集已停用';
+      const cronSummary = data.scheduleCrons?.length
+        ? `排程 ${data.scheduleCrons.join('、')}（${data.scheduleTimezone ?? 'Asia/Taipei'}）`
+        : '未設定排程 Cron';
+      const schedule = data.scheduleReady ? cronSummary
+        : data.scheduleEnabled ? `排程等待操作員授權登入（${cronSummary}）` : '自動採集已停用';
       const owner = session.ownsSchedule ? '本次登入已授權排程'
         : session.scheduleOwner ? `排程帳號 ${session.scheduleOwner}` : '';
       scheduleStatusText.value = [schedule, owner].filter(Boolean).join(' · ');

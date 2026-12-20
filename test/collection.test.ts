@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { signRequest, readInventory, loadPolicies } from '../src/zentera.ts';
 import { RdpCollector } from '../src/rpc.ts';
+import { classifyPrincipalSource } from '../src/snapshot.ts';
 import { dueSlot } from '../src/schedule.ts';
 
 const dc = '192.0.2.1';
@@ -54,9 +55,11 @@ test('reads ACL target IDs and maps users to policies by role ID', async () => {
   assert.deepEqual(result.users.map(u => [u.accountKey, u.roleIds]), [['acme\\john.doe', ['r1']]]);
 });
 
-test('reads direct RDP users, expands nested groups, and keeps local scope', async () => {
-  const rpc = new RdpCollector(dc, async (address, command) => {
-    if (command === 'lsaquery') return 'Domain Sid: ' + (address === dc ? ad : local);
+test('reads direct RDP users, expands nested groups, and distinguishes AD from local principals', async () => {
+  const rpc = new RdpCollector(dc, async (_address, command) => {
+    // 加網域主機上 lsaquery 回傳的是 AD 網域 SID；本機 SAM SID 來自 lookupdomain <hostKey>。
+    if (command === 'lsaquery') return 'Domain Sid: ' + ad;
+    if (command === 'lookupdomain vm1') return 'Name: VM1 Domain: VM1 Sid: ' + local;
     if (command === 'queryaliasmem builtin 0x22b') return ['1', '2', '3'].map((n, i) =>
       'sid:[' + (i === 2 ? local : ad) + '-' + n + ']').join('\n');
     if (command === 'querygroupmem 2') return 'rid:[0x4] attr:[0x7]';
@@ -70,12 +73,36 @@ test('reads direct RDP users, expands nested groups, and keeps local scope', asy
     return command.split(' ').slice(1).map(sid => sid + ' ' + names.get(sid)).join('\n');
   });
   const server = await rpc.scan('vm1', host, await rpc.getDomainSid());
-  assert.deepEqual(server.principals.map(item => [item.name, item.kind]), [
-    ['ACME\\direct', 'USER'], ['ACME\\Group', 'GROUP'], ['VM1\\LocalGroup', 'GROUP'],
+  assert.equal(server.localSid, local);
+  assert.deepEqual(server.principals.map(item => [item.name, item.kind, classifyPrincipalSource(item, server)]), [
+    ['ACME\\direct', 'USER', 'ActiveDirectory'],
+    ['ACME\\Group', 'GROUP', 'ActiveDirectory'],
+    ['VM1\\LocalGroup', 'GROUP', 'Local'],
   ]);
   const expanded = await Promise.all(server.principals.filter(p => p.kind === 'GROUP').map(p => rpc.expand(server, p)));
   assert.deepEqual(expanded.map(result => result.users.map(u => u.accountKey)), [
     ['acme\\john.doe'], ['local:vm1\\john.doe'],
+  ]);
+});
+
+test('never treats AD domain SID from lsaquery as localSid when lookupdomain fails', async () => {
+  const rpc = new RdpCollector(dc, async (_address, command) => {
+    if (command === 'lsaquery') return 'Domain Sid: ' + ad;
+    if (command.startsWith('lookupdomain ')) throw new Error('RPC_STATUS_ERROR');
+    if (command === 'queryaliasmem builtin 0x22b') return `sid:[${ad}-10]\nsid:[${local}-11]\nsid:[S-1-5-32-544]`;
+    const names = new Map([
+      [ad + '-10', 'ACME\\Alice (1)'],
+      [local + '-11', 'VM1\\LocalAdmin (1)'],
+      ['S-1-5-32-544', 'BUILTIN\\Administrators (4)'],
+    ]);
+    return command.split(' ').slice(1).map(sid => sid + ' ' + names.get(sid)).join('\n');
+  });
+  const server = await rpc.scan('vm1', host, await rpc.getDomainSid());
+  assert.equal(server.localSid, '');
+  assert.deepEqual(server.principals.map(item => [item.name, classifyPrincipalSource(item, server)]), [
+    ['ACME\\Alice', 'ActiveDirectory'],
+    ['VM1\\LocalAdmin', 'Local'],
+    ['BUILTIN\\Administrators', 'Local'],
   ]);
 });
 

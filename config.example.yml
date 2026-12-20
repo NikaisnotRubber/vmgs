@@ -1,0 +1,39 @@
+# VMGS Explorer 應用程式設定檔（非機密業務設定）
+# 複製為 config.yml 使用；密碼、權杖與部署監聽埠請留在 .env。
+# 若同時設定對應環境變數，環境變數優先於本檔。
+
+collection:
+  # 是否啟用 AD 登入與快照採集（false 表示純查詢模式）
+  enabled: true
+  schedule:
+    # IANA 時區名稱
+    timezone: Asia/Taipei
+    # 標準 5 欄 Cron 表達式（分 時 日 月 週），可設定多筆
+    crons:
+      - "30 7 * * *"
+      - "30 12 * * *"
+
+ad:
+  # 啟用採集時必填（AD 帳密由網頁登入輸入，不寫入設定檔）
+  netbiosDomain: ""
+  dcIp: ""
+  dnsSuffix: ""
+  # 選填：指定內網 DNS 伺服器 IPv4 清單
+  dnsServers: []
+
+zentera:
+  # 選填：確認實際欄位後才啟用在線篩選
+  onlineField: ""
+  onlineValue: online
+  offlineValue: offline
+  # 選填：自訂 CA 憑證路徑；非必要請勿停用 TLS 驗證
+  caBundle: ""
+  insecureTls: false
+
+profile:
+  # 選填：人員目錄查詢基底網址
+  userInfoUrl: ""
+
+integration:
+  # 只在核准的 HTTPS 代理入口開放遠端機器查詢時設為 true
+  allowRemote: false

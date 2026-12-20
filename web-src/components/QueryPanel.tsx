@@ -1,6 +1,6 @@
 import { batch, signal } from 'hono/jsx/signal';
 import type { Signal } from 'hono/jsx/signal';
-import { enableTableSelection } from '../table-selection.ts';
+import { bindTableSelection } from '../table-selection.ts';
 import {
   accessPolicyType,
   accountKeys,
@@ -350,10 +350,7 @@ export function QueryPanel() {
     void runQuery();
   };
 
-  const attachSelection = (table: HTMLTableElement | null) => {
-    if (!table || !copyRows.length) return;
-    return enableTableSelection(table, copyRows);
-  };
+  const tableRef = bindTableSelection(() => copyRows);
 
   let memberNamesKey = 0;
 
@@ -562,7 +559,7 @@ export function QueryPanel() {
 
       <div class="card table-card">
         <div class="table-region" role="region" aria-labelledby="query-caption" tabIndex={0}>
-          <table id="query-table" ref={attachSelection}>
+          <table id="query-table" ref={tableRef}>
             <caption id="query-caption">Policy 與 Windows RDP 授權</caption>
             <thead>
               <tr>

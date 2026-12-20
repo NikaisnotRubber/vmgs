@@ -1,4 +1,4 @@
-import { enableTableSelection } from '../table-selection.ts';
+import { bindTableSelection } from '../table-selection.ts';
 import { badgeTone, cellValue, displayValues, labels } from '../store.ts';
 
 interface DataTableProps {
@@ -10,14 +10,11 @@ interface DataTableProps {
 }
 
 export function DataTable({ caption, headers, rows, rawKeys, actionRender }: DataTableProps) {
-  const attachSelection = (table: HTMLTableElement | null) => {
-    if (!table || !rows.length || !rows[0]?.length) return;
-    return enableTableSelection(table, rows);
-  };
+  const tableRef = bindTableSelection(() => rows);
 
   return (
     <div class="table-region" role="region" aria-label={caption} tabIndex={0}>
-      <table ref={attachSelection}>
+      <table ref={tableRef}>
         <caption>{caption}</caption>
         <thead>
           <tr>

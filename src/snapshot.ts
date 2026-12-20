@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { insertUsers } from './db.ts';
 import { captureSnapshotUsers } from './sdp.ts';
-import type { Group, ServerScan } from './rpc.ts';
+import type { Group, Principal, ServerScan } from './rpc.ts';
 import type { Account, Policy, VM, ZenteraUser, readInventory } from './zentera.ts';
 
 type Windows = {
@@ -108,15 +108,28 @@ async function updateVM(db: PoolClient, id: string, vm: VM, issues: string[], st
     [id, vm.vmId, status, JSON.stringify(issues.slice(0, 100))]);
 }
 
+export function classifyPrincipalSource(
+  principal: Principal,
+  scan: Pick<ServerScan, 'adSid' | 'localSid'>,
+): 'ActiveDirectory' | 'Local' | null {
+  if (scan.adSid && principal.sid.startsWith(scan.adSid + '-')) return 'ActiveDirectory';
+  if (
+    principal.sid.startsWith('S-1-5-32-') ||
+    (scan.localSid && principal.sid.startsWith(scan.localSid + '-')) ||
+    (principal.kind === 'USER' && principal.user.accountKey.startsWith('local:'))
+  ) {
+    return 'Local';
+  }
+  return null;
+}
+
 async function savePrincipals(db: PoolClient, snapshot: string, vm: VM, scan: ServerScan) {
   await insertUsers(db, snapshot, scan.principals.flatMap(p => p.kind === 'USER' ? [p.user] : []));
   await db.query(`INSERT INTO rdp_principals (snapshot_id, vm_id, sid, principal_name, principal_kind, user_key, principal_source)
     SELECT $1, $2, sid, name, kind, user_key, source FROM jsonb_to_recordset($3) AS r(sid text, name text, kind text, user_key text, source text)`,
   [snapshot, vm.vmId, JSON.stringify(scan.principals.map(p => ({
     sid: p.sid, name: p.name, kind: p.kind, user_key: p.kind === 'USER' ? p.user.accountKey : null,
-    source: p.sid.startsWith('S-1-5-32-') || (scan.localSid && p.sid.startsWith(scan.localSid + '-')) ||
-      (p.kind === 'USER' && p.user.accountKey.startsWith('local:')) ? 'Local' :
-      scan.adSid && p.sid.startsWith(scan.adSid + '-') ? 'ActiveDirectory' : null,
+    source: classifyPrincipalSource(p, scan),
   })))]);
 }
 

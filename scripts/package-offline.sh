@@ -51,7 +51,7 @@ awk '
   /^    image: / { print; print "    pull_policy: never"; next }
   { print }
 ' compose.collect.yml > "$release/compose.collect.yml"
-cp -- .env.example credentials.example.json proxy.conf "$release/"
+cp -- .env.example config.example.yml credentials.example.json proxy.conf "$release/"
 cp -- docs/external-api-v1.md docs/external-api-v1.openapi.json docs/hono-v5-bun-api-assessment.md docs/2026-12-18-explorer-external-api-spec.md "$release/docs/"
 install -m 755 scripts/deploy.sh "$release/deploy.sh"
 sed -e "s/^VERSION=.*/VERSION=$version/" -e '/^<!-- end-offline-guide -->$/,$d' -e 's|(external-api-v1|(docs/external-api-v1|g' docs/offline-deployment.md > "$release/README.md"
