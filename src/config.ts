@@ -7,6 +7,21 @@ import {
 } from './schedule.ts';
 import type { CollectionSchedule } from './schedule.ts';
 
+export const DEFAULT_AD_MANAGED_GROUPS = [
+  'DDP_HSM',
+  'DDP_Altium',
+  'DDP_SIMPLIS',
+  'DDP_Ansys',
+  'DDP_Autodesk',
+  'DDP_CADENCE',
+  'DDP_SOLIDWORKS',
+  'DDP_MTAHWORKS',
+  'DDP_MENTOR',
+  'DDP_PTC',
+  'DDP_ITGITLAB',
+  'DDP_SVN',
+] as const;
+
 const YamlConfigSchema = v.object({
   collection: v.optional(v.object({
     enabled: v.optional(v.boolean()),
@@ -20,6 +35,7 @@ const YamlConfigSchema = v.object({
     dcIp: v.optional(v.string()),
     dnsSuffix: v.optional(v.string()),
     dnsServers: v.optional(v.array(v.string())),
+    managedGroups: v.optional(v.array(v.string())),
   })),
   zentera: v.optional(v.object({
     onlineField: v.optional(v.string()),
@@ -49,6 +65,7 @@ export interface AppConfig {
     readonly dcIp: string;
     readonly dnsSuffix: string;
     readonly dnsServers: readonly string[];
+    readonly managedGroups: readonly string[];
   };
   readonly zentera: {
     readonly onlineField: string;
@@ -120,6 +137,11 @@ export function loadAppConfig(
   const dcIp = (env.DC_IP?.trim() || yaml.ad?.dcIp?.trim() || '');
   const dnsSuffix = (env.DNS_SUFFIX?.trim() || yaml.ad?.dnsSuffix?.trim() || '').toLowerCase().replace(/\.$/, '');
   const dnsServers = parseListEnv(env.DDP_DNS_SERVERS) ?? (yaml.ad?.dnsServers?.map(s => s.trim()).filter(Boolean) ?? []);
+  const rawManagedGroups = parseListEnv(env.AD_MANAGED_GROUPS)
+    ?? (yaml.ad?.managedGroups !== undefined
+      ? yaml.ad.managedGroups.map(s => s.trim()).filter(Boolean)
+      : [...DEFAULT_AD_MANAGED_GROUPS]);
+  const managedGroups = [...new Set(rawManagedGroups)];
 
   const onlineField = env.ZENTERA_ONLINE_FIELD?.trim() || yaml.zentera?.onlineField?.trim() || '';
   const onlineValue = (env.ZENTERA_ONLINE_VALUE?.trim() || yaml.zentera?.onlineValue?.trim() || 'online').toLowerCase();
@@ -138,7 +160,7 @@ export function loadAppConfig(
   return {
     configPath: resolvedPath,
     collection: { enabled, schedule },
-    ad: { netbiosDomain, dcIp, dnsSuffix, dnsServers },
+    ad: { netbiosDomain, dcIp, dnsSuffix, dnsServers, managedGroups },
     zentera: { onlineField, onlineValue, offlineValue, caBundle, insecureTls },
     profile: { userInfoUrl },
     integration: { allowRemote },

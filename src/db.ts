@@ -54,6 +54,14 @@ export async function migrate(pool: Pool, sqlPassword?: string, integrationPassw
       await client.query(await readFile(new URL('../db/004_performance_indexes.sql', import.meta.url), 'utf8'));
       await client.query('INSERT INTO ddp.schema_migrations (version) VALUES (4)');
     }
+    if (!(await client.query('SELECT 1 FROM ddp.schema_migrations WHERE version = 5')).rowCount) {
+      await client.query(await readFile(new URL('../db/005_ad_group_sync.sql', import.meta.url), 'utf8'));
+      await client.query('INSERT INTO ddp.schema_migrations (version) VALUES (5)');
+    }
+    if (!(await client.query('SELECT 1 FROM ddp.schema_migrations WHERE version = 6')).rowCount) {
+      await client.query(await readFile(new URL('../db/006_loa_dates.sql', import.meta.url), 'utf8'));
+      await client.query('INSERT INTO ddp.schema_migrations (version) VALUES (6)');
+    }
     if (integrationPassword) {
       await client.query(`DO $$ BEGIN
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ddp_integration_reader') THEN

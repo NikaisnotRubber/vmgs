@@ -117,7 +117,7 @@ export function searchFilters(params: URLSearchParams, omitColumn?: string) {
 }
 
 type Filters = ReturnType<typeof searchFilters>;
-type AccountMetadata = { user_key: string; status: string; reinstated_time: Date | null;
+type AccountMetadata = { user_key: string; status: string; loa_start_date: string | null; loa_end_date: string | null;
   sdp_request_ids?: string[]; sdp_updated_at?: Date | null; nb_hostnames?: string[]; source_bg?: string | null; source_bu?: string | null };
 
 /** 先依符合全部條件的帳號分頁，再取得同一帳號的 VM 關聯及命中狀態。 */
@@ -145,17 +145,20 @@ export async function queryUsers(pool: Pool, id: string, filters: Filters, inclu
       FROM v_explorer_grant WHERE ${memberSearch ? scope : where} AND user_key = ANY($${args.length + 1}::text[])
       ORDER BY user_key ${dir}, ps_computer_name, policy_name, group_name, policy_id, rdp_id`,
     [...args, keys]),
-    pool.query<AccountMetadata>(`SELECT e.user_key,e.status,e.reinstated_time${includePrivate ? ',u.sdp_request_ids,u.sdp_updated_at,u.nb_hostnames,u.source_bg,u.source_bu' : ''}
-      FROM explorer_user e JOIN users s ON s.account_key=e.user_key AND s.snapshot_id=$1
-      ${includePrivate ? 'LEFT JOIN snapshot_user_sdp u ON u.user_key=e.user_key AND u.snapshot_id=$1' : ''}
-      WHERE e.user_key=ANY($2::text[])`, [id, keys]),
+    pool.query<AccountMetadata>(`SELECT s.account_key AS user_key, COALESCE(e.status, 'Active') AS status, e.loa_start_date::text AS loa_start_date, e.loa_end_date::text AS loa_end_date${includePrivate ? ',u.sdp_request_ids,u.sdp_updated_at,u.nb_hostnames,u.source_bg,u.source_bu' : ''}
+      FROM users s LEFT JOIN explorer_user e ON e.user_key=s.account_key
+      ${includePrivate ? 'LEFT JOIN snapshot_user_sdp u ON u.user_key=s.account_key AND u.snapshot_id=$1' : ''}
+      WHERE s.snapshot_id=$1 AND s.account_key=ANY($2::text[])`, [id, keys]),
   ]);
   const accounts = new Map<string, { user_key: string; member_name: string | null; relations: typeof result.rows }>();
   for (const row of result.rows) {
     if (!accounts.has(row.user_key)) accounts.set(row.user_key, { user_key: row.user_key, member_name: row.member_name, relations: [] });
     accounts.get(row.user_key)!.relations.push(row);
   }
-  const byAccount = new Map(meta.rows.map(({ user_key, ...fields }) => [user_key, fields]));
+  const byAccount = new Map(meta.rows.map(({ user_key, ...fields }) => [
+    user_key,
+    fields,
+  ]));
   return { rows: [...accounts.values()].map(account => ({ ...account, ...byAccount.get(account.user_key) })), total, page, page_size: pageSize, page_count: Math.max(1, Math.ceil(total / pageSize)),
     columns, filter_columns: filterColumns, sortable_columns: ['member_name'] };
 }

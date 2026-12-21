@@ -15,4 +15,4 @@ web/dist/
 *.sqlite
 *.sqlite-*
 *.bak
-.archify/
+scripts_collection/

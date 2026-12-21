@@ -1,4 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
+import { taipeiDateString } from './ad-group.ts';
+import type { AdGroupSyncResult } from './ad-group.ts';
 import { accountKey, hostKey } from './zentera.ts';
 import { InvalidRequest } from './search.ts';
 
@@ -120,25 +122,518 @@ export async function captureSnapshotUsers(db: PoolClient, snapshot: string) {
     JOIN users dst ON dst.snapshot_id=$1 AND dst.account_key=r.user_key`, [snapshot]);
 }
 
-const statuses = new Set(['Active', 'Inactive', 'Pending']);
+export type AccountStatus = 'Active' | 'Inactive' | 'Pending';
+const statuses = new Set<AccountStatus>(['Active', 'Inactive', 'Pending']);
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-/** 只修改 Explorer 人員管理紀錄，日期到期不會自動恢復任何 AD 權限。 */
-export async function updateUserStatus(pool: Pool, snapshot: string, account: unknown, status: unknown, expected: unknown, time: unknown) {
+export function formatDateOnly(value: Date | string | null | undefined): string | null {
+  if (value == null) return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+    return match ? match[1] : null;
+  }
+  if (!Number.isFinite(value.getTime())) return null;
+  const y = String(value.getFullYear()).padStart(4, '0');
+  const m = String(value.getMonth() + 1).padStart(2, '0');
+  const d = String(value.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+type ParsedDateInput =
+  | { readonly kind: 'preserve' }
+  | { readonly kind: 'clear' }
+  | { readonly kind: 'set'; readonly value: string };
+
+/** 解析 YYYY-MM-DD 日曆日期；省略／null 保留原值，空字串清除。 */
+export function parseLoaDate(raw: unknown, label = 'LOA 日期'): ParsedDateInput {
+  if (raw === undefined || raw === null) return { kind: 'preserve' };
+  if (typeof raw !== 'string') throw new InvalidRequest(`請輸入有效的 ${label}（YYYY-MM-DD）`);
+  const trimmed = raw.trim();
+  if (!trimmed) return { kind: 'clear' };
+
+  const match = trimmed.match(ISO_DATE_RE);
+  if (!match) throw new InvalidRequest(`請輸入有效的 ${label}（YYYY-MM-DD）`);
+
+  const [, y, m, d] = match;
+  const year = Number(y);
+  const month = Number(m);
+  const day = Number(d);
+
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    throw new InvalidRequest(`請輸入有效的 ${label}（YYYY-MM-DD）`);
+  }
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  if (calendarCheck.getUTCFullYear() !== year ||
+      calendarCheck.getUTCMonth() + 1 !== month ||
+      calendarCheck.getUTCDate() !== day) {
+    throw new InvalidRequest(`請輸入有效的 ${label}（YYYY-MM-DD）`);
+  }
+
+  return { kind: 'set', value: `${y}-${m}-${d}` };
+}
+
+export interface UpdateUserStatusOptions {
+  readonly loaStartDate?: unknown;
+  readonly onDeactivate?: (userKey: string) => Promise<AdGroupSyncResult>;
+  readonly onActivate?: (userKey: string, groups: readonly string[]) => Promise<AdGroupSyncResult>;
+  readonly defaultGroups?: readonly string[];
+  readonly now?: Date;
+}
+
+export interface UpdateUserStatusResult {
+  readonly ok: true;
+  readonly status: AccountStatus;
+  readonly loa_start_date: string | null;
+  readonly loa_end_date: string | null;
+  readonly version: number;
+  readonly ad_sync: AdGroupSyncResult | null;
+}
+
+/**
+ * 修改帳號狀態與 LOA 起迄日期（DATE）：
+ * - 手動切回 Active：清空 removed_ad_groups、loa_start_date、loa_end_date，並非阻塞觸發 addAdUser。
+ * - 轉入或更新 Inactive／Pending：未設置 loa_start_date 或 loa_start_date <= 今天（台北）時立即觸發 removeAdUser；
+ *   若 loa_start_date > 今天，交由每日 00:00 與服務重啟排程檢查觸發。
+ */
+export async function updateUserStatus(
+  pool: Pool,
+  snapshot: string,
+  account: unknown,
+  status: unknown,
+  expected: unknown,
+  loaEndDateRaw: unknown,
+  options?: UpdateUserStatusOptions,
+): Promise<UpdateUserStatusResult> {
   const key = field(account, '帳號鍵');
-  if (typeof status !== 'string' || !statuses.has(status) || (expected !== undefined && (typeof expected !== 'string' || !statuses.has(expected)))) {
+  if (typeof status !== 'string' || !statuses.has(status as AccountStatus)) {
     throw new InvalidRequest('無效的帳號狀態');
   }
-  if (time != null && (typeof time !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+08:00$/.test(time) || !Number.isFinite(Date.parse(time)) ||
-      new Date(Date.parse(time) + 8 * 3600_000).toISOString().slice(0, 19) !== time.slice(0, 19))) throw new InvalidRequest('請輸入有效的台北時間');
-  return transaction(pool, async db => {
-    const { rows } = await db.query<{ status: string }>(`SELECT e.status FROM explorer_user e WHERE e.user_key=$2
-      AND EXISTS (SELECT 1 FROM users WHERE snapshot_id=$1 AND account_key=$2) FOR UPDATE`, [snapshot, key]);
-    const current = rows[0]?.status;
+  if (expected !== undefined && expected !== null &&
+      (typeof expected !== 'string' || !statuses.has(expected as AccountStatus))) {
+    throw new InvalidRequest('無效的帳號狀態');
+  }
+  const nextStatus = status as AccountStatus;
+  const parsedStart = parseLoaDate(options?.loaStartDate, 'LOA Start Date');
+  const parsedEnd = parseLoaDate(loaEndDateRaw, 'LOA End Date');
+  const today = taipeiDateString(options?.now ?? new Date());
+
+  const committed = await transaction(pool, async db => {
+    const exists = await db.query('SELECT 1 FROM users WHERE snapshot_id=$1 AND account_key=$2', [snapshot, key]);
+    if (!exists.rowCount) throw new InvalidRequest('所選快照沒有此帳號');
+
+    await db.query('INSERT INTO explorer_user (user_key) VALUES ($1) ON CONFLICT DO NOTHING', [key]);
+    const { rows } = await db.query<{
+      status: AccountStatus;
+      loa_start_date: string | Date | null;
+      loa_end_date: string | Date | null;
+      loa_start_applied_date: string | Date | null;
+      removed_ad_groups: readonly string[];
+      version: number;
+    }>(
+      `SELECT status,
+              loa_start_date::text AS loa_start_date,
+              loa_end_date::text AS loa_end_date,
+              loa_start_applied_date::text AS loa_start_applied_date,
+              removed_ad_groups,
+              version
+       FROM explorer_user
+       WHERE user_key=$1 FOR UPDATE`,
+      [key],
+    );
+    const current = rows[0];
     if (!current) throw new InvalidRequest('所選快照沒有此帳號');
-    if (expected && expected !== current) throw new Conflict('使用者狀態已變更，請重新載入後再修改');
-    if (current === status) throw new InvalidRequest('請選擇不同的帳號狀態');
-    if (current === 'Active' && status === 'Pending' && !time) throw new InvalidRequest('Pending 必須填寫 Reinstated time');
-    await db.query('UPDATE explorer_user SET status=$2,reinstated_time=$3 WHERE user_key=$1', [key, status, status === 'Active' ? null : time ?? null]);
-    return { ok: true };
+    if (expected && expected !== current.status) {
+      throw new Conflict('使用者狀態已變更，請重新載入後再修改');
+    }
+
+    const currentStartDate = formatDateOnly(current.loa_start_date);
+    const currentEndDate = formatDateOnly(current.loa_end_date);
+    const currentAppliedDate = formatDateOnly(current.loa_start_applied_date);
+
+    let nextStartDate: string | null;
+    let nextEndDate: string | null;
+    let nextAppliedDate: string | null;
+
+    if (nextStatus === 'Active') {
+      nextStartDate = null;
+      nextEndDate = null;
+      nextAppliedDate = null;
+    } else {
+      nextStartDate = parsedStart.kind === 'set'
+        ? parsedStart.value
+        : parsedStart.kind === 'clear'
+          ? null
+          : currentStartDate;
+      nextEndDate = parsedEnd.kind === 'set'
+        ? parsedEnd.value
+        : parsedEnd.kind === 'clear'
+          ? null
+          : currentEndDate;
+
+      if (current.status === 'Active' && nextStatus === 'Pending' && !nextEndDate) {
+        throw new InvalidRequest('Pending 必須填寫 LOA End Date');
+      }
+      if (nextStartDate && nextEndDate && nextStartDate > nextEndDate) {
+        throw new InvalidRequest('LOA Start Date 不可晚於 LOA End Date');
+      }
+
+      nextAppliedDate = nextStartDate !== currentStartDate ? null : currentAppliedDate;
+    }
+
+    const updated = await db.query<{ version: number }>(
+      `UPDATE explorer_user
+       SET status=$2,
+           loa_start_date=$3,
+           loa_end_date=$4,
+           loa_start_applied_date=$5,
+           removed_ad_groups=CASE WHEN $2 = 'Active' THEN '{}'::text[] ELSE removed_ad_groups END,
+           version=version+1,
+           updated_at=clock_timestamp()
+       WHERE user_key=$1
+       RETURNING version`,
+      [key, nextStatus, nextStartDate, nextEndDate, nextAppliedDate],
+    );
+    const shouldDeactivateNow = nextStatus !== 'Active' &&
+      (!nextStartDate || nextStartDate <= today) &&
+      (current.status === 'Active' ||
+        nextStartDate !== currentStartDate ||
+        (nextStartDate !== null && currentAppliedDate !== nextStartDate));
+    const shouldActivateNow = nextStatus === 'Active' && current.status !== 'Active';
+
+    return {
+      status: nextStatus,
+      loa_start_date: nextStartDate,
+      loa_end_date: nextEndDate,
+      previousRemovedGroups: [...current.removed_ad_groups],
+      shouldDeactivateNow,
+      shouldActivateNow,
+      version: updated.rows[0].version,
+    };
   });
+
+  // 在資料庫交易外執行 Samba RPC，避免長時間持有列鎖；AD 異常僅回傳提示不影響狀態儲存。
+  let adSync: AdGroupSyncResult | null = null;
+  let finalVersion = committed.version;
+
+  if (committed.shouldActivateNow && options?.onActivate) {
+    const targetGroups = committed.previousRemovedGroups.length > 0
+      ? committed.previousRemovedGroups
+      : (options.defaultGroups ?? []);
+    try {
+      adSync = await options.onActivate(key, targetGroups);
+    } catch {
+      adSync = {
+        action: 'add',
+        status: 'failed',
+        account: key,
+        changedGroups: [],
+        unchangedGroups: [],
+        missingGroups: [],
+        failedGroups: [...targetGroups],
+        userNotFound: false,
+        message: 'AD 群組恢復時發生未預期錯誤，帳號狀態已切回 Active 並清空紀錄',
+      };
+    }
+  } else if (committed.shouldDeactivateNow && options?.onDeactivate) {
+    try {
+      adSync = await options.onDeactivate(key);
+      const shouldMarkApplied = committed.loa_start_date !== null &&
+        (adSync.status === 'completed' || adSync.status === 'noop');
+      if (adSync.changedGroups.length > 0 || shouldMarkApplied) {
+        const appliedDate = shouldMarkApplied ? committed.loa_start_date : null;
+        const merged = await pool.query<{ version: number }>(
+          `UPDATE explorer_user
+           SET removed_ad_groups=(
+             SELECT COALESCE(array_agg(DISTINCT g ORDER BY g), '{}'::text[])
+             FROM unnest(removed_ad_groups || $2::text[]) AS g
+           ),
+               loa_start_applied_date=COALESCE($4::date, loa_start_applied_date),
+               version=version+1,
+               updated_at=clock_timestamp()
+           WHERE user_key=$1 AND version=$3 AND status IN ('Inactive', 'Pending')
+           RETURNING version`,
+          [key, [...adSync.changedGroups], committed.version, appliedDate],
+        );
+        if (merged.rows[0]) finalVersion = merged.rows[0].version;
+      }
+    } catch {
+      adSync = {
+        action: 'remove',
+        status: 'failed',
+        account: key,
+        changedGroups: [],
+        unchangedGroups: [],
+        missingGroups: [],
+        failedGroups: [],
+        userNotFound: false,
+        message: 'AD 群組移除時發生未預期錯誤，帳號狀態已儲存',
+      };
+    }
+  } else if (committed.status !== 'Active' && committed.loa_start_date && committed.loa_start_date > today) {
+    adSync = {
+      action: 'remove',
+      status: 'skipped',
+      account: key,
+      changedGroups: [],
+      unchangedGroups: [],
+      missingGroups: [],
+      failedGroups: [],
+      userNotFound: false,
+      message: `已排定於 ${committed.loa_start_date} 觸發 AD 群組移除`,
+    };
+  }
+
+  return {
+    ok: true,
+    status: committed.status,
+    loa_start_date: committed.loa_start_date,
+    loa_end_date: committed.loa_end_date,
+    version: finalVersion,
+    ad_sync: adSync,
+  };
+}
+
+export interface DueReinstatementRow {
+  readonly user_key: string;
+  readonly status: AccountStatus;
+  readonly loa_end_date: string | Date;
+  readonly removed_ad_groups: readonly string[];
+  readonly version: number;
+}
+
+export interface ReinstatementRunSummary {
+  readonly locked: boolean;
+  readonly candidates: number;
+  readonly reinstated: number;
+  readonly skippedConflict: number;
+  readonly failed: number;
+  readonly results: readonly { readonly userKey: string; readonly sync: AdGroupSyncResult; readonly updated: boolean }[];
+}
+
+/** 掃描台北日期 loa_end_date <= 今天 的停用／待處理帳號，執行 AD 群組恢復並以樂觀鎖切回 Active。 */
+export async function reinstateDueUsers(
+  pool: Pool,
+  restoreAdUser: (userKey: string, groups: readonly string[]) => Promise<AdGroupSyncResult>,
+  defaultGroups: readonly string[],
+  now = new Date(),
+): Promise<ReinstatementRunSummary> {
+  const today = taipeiDateString(now);
+  const lockClient = await pool.connect();
+  let acquired = false;
+  try {
+    const lock = await lockClient.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(154213, 4) AS locked');
+    acquired = Boolean(lock.rows[0]?.locked);
+    if (!acquired) {
+      return { locked: false, candidates: 0, reinstated: 0, skippedConflict: 0, failed: 0, results: [] };
+    }
+
+    const { rows } = await pool.query<DueReinstatementRow>(
+      `SELECT user_key, status, loa_end_date::text AS loa_end_date, removed_ad_groups, version
+       FROM explorer_user
+       WHERE status IN ('Inactive', 'Pending')
+         AND loa_end_date IS NOT NULL
+         AND loa_end_date <= $1::date
+       ORDER BY loa_end_date ASC, user_key ASC`,
+      [today],
+    );
+
+    let reinstated = 0;
+    let skippedConflict = 0;
+    let failed = 0;
+    const results: { readonly userKey: string; readonly sync: AdGroupSyncResult; readonly updated: boolean }[] = [];
+
+    for (const row of rows) {
+      const targetGroups = row.removed_ad_groups.length > 0 ? row.removed_ad_groups : defaultGroups;
+      let sync: AdGroupSyncResult;
+      try {
+        sync = await restoreAdUser(row.user_key, targetGroups);
+      } catch {
+        sync = {
+          action: 'add',
+          status: 'failed',
+          account: row.user_key,
+          changedGroups: [],
+          unchangedGroups: [],
+          missingGroups: [],
+          failedGroups: [...targetGroups],
+          userNotFound: false,
+          message: 'AD 群組恢復時發生未預期錯誤，將於下次排程重試',
+        };
+      }
+
+      if (sync.status === 'failed' || sync.status === 'partial') {
+        failed++;
+        results.push({ userKey: row.user_key, sync, updated: false });
+        continue;
+      }
+
+      const updated = await pool.query(
+        `UPDATE explorer_user
+         SET status='Active',
+             loa_start_date=NULL,
+             loa_end_date=NULL,
+             loa_start_applied_date=NULL,
+             removed_ad_groups='{}'::text[],
+             version=version+1,
+             updated_at=clock_timestamp()
+         WHERE user_key=$1
+           AND version=$2
+           AND status IN ('Inactive', 'Pending')
+         RETURNING user_key`,
+        [row.user_key, row.version],
+      );
+      if (updated.rowCount) {
+        reinstated++;
+        results.push({ userKey: row.user_key, sync, updated: true });
+      } else {
+        skippedConflict++;
+        results.push({ userKey: row.user_key, sync, updated: false });
+      }
+    }
+
+    return {
+      locked: true,
+      candidates: rows.length,
+      reinstated,
+      skippedConflict,
+      failed,
+      results,
+    };
+  } finally {
+    if (acquired) {
+      await lockClient.query('SELECT pg_advisory_unlock(154213, 4)').catch(() => {});
+    }
+    lockClient.release();
+  }
+}
+
+export interface DueDeactivationRow {
+  readonly user_key: string;
+  readonly status: AccountStatus;
+  readonly loa_start_date: string | Date;
+  readonly removed_ad_groups: readonly string[];
+  readonly version: number;
+}
+
+export interface DeactivationRunSummary {
+  readonly locked: boolean;
+  readonly candidates: number;
+  readonly deactivated: number;
+  readonly skippedConflict: number;
+  readonly failed: number;
+  readonly results: readonly { readonly userKey: string; readonly sync: AdGroupSyncResult; readonly updated: boolean }[];
+}
+
+/** 掃描台北日期 loa_start_date <= 今天（且尚未套用、LOA 尚未到期）的停用／待處理帳號，執行 AD 群組移除。 */
+export async function deactivateDueUsers(
+  pool: Pool,
+  removeAdUser: (userKey: string) => Promise<AdGroupSyncResult>,
+  now = new Date(),
+): Promise<DeactivationRunSummary> {
+  const today = taipeiDateString(now);
+  const lockClient = await pool.connect();
+  let acquired = false;
+  try {
+    const lock = await lockClient.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(154213, 5) AS locked');
+    acquired = Boolean(lock.rows[0]?.locked);
+    if (!acquired) {
+      return { locked: false, candidates: 0, deactivated: 0, skippedConflict: 0, failed: 0, results: [] };
+    }
+
+    const { rows } = await pool.query<DueDeactivationRow>(
+      `SELECT user_key, status, loa_start_date::text AS loa_start_date, removed_ad_groups, version
+       FROM explorer_user
+       WHERE status IN ('Inactive', 'Pending')
+         AND loa_start_date IS NOT NULL
+         AND loa_start_date <= $1::date
+         AND (loa_start_applied_date IS NULL OR loa_start_applied_date < loa_start_date)
+         AND (loa_end_date IS NULL OR loa_end_date > $1::date)
+       ORDER BY loa_start_date ASC, user_key ASC`,
+      [today],
+    );
+
+    let deactivated = 0;
+    let skippedConflict = 0;
+    let failed = 0;
+    const results: { readonly userKey: string; readonly sync: AdGroupSyncResult; readonly updated: boolean }[] = [];
+
+    for (const row of rows) {
+      let sync: AdGroupSyncResult;
+      try {
+        sync = await removeAdUser(row.user_key);
+      } catch {
+        sync = {
+          action: 'remove',
+          status: 'failed',
+          account: row.user_key,
+          changedGroups: [],
+          unchangedGroups: [],
+          missingGroups: [],
+          failedGroups: [],
+          userNotFound: false,
+          message: 'AD 群組移除時發生未預期錯誤，將於下次排程重試',
+        };
+      }
+
+      const appliedDate = formatDateOnly(row.loa_start_date);
+      if (sync.status === 'failed' || sync.status === 'partial') {
+        if (sync.changedGroups.length > 0) {
+          await pool.query(
+            `UPDATE explorer_user
+             SET removed_ad_groups=(
+               SELECT COALESCE(array_agg(DISTINCT g ORDER BY g), '{}'::text[])
+               FROM unnest(removed_ad_groups || $2::text[]) AS g
+             ),
+                 version=version+1,
+                 updated_at=clock_timestamp()
+             WHERE user_key=$1
+               AND version=$3
+               AND status IN ('Inactive', 'Pending')`,
+            [row.user_key, [...sync.changedGroups], row.version],
+          );
+        }
+        failed++;
+        results.push({ userKey: row.user_key, sync, updated: false });
+        continue;
+      }
+
+      const updated = await pool.query(
+        `UPDATE explorer_user
+         SET removed_ad_groups=(
+           SELECT COALESCE(array_agg(DISTINCT g ORDER BY g), '{}'::text[])
+           FROM unnest(removed_ad_groups || $2::text[]) AS g
+         ),
+             loa_start_applied_date=$4::date,
+             version=version+1,
+             updated_at=clock_timestamp()
+         WHERE user_key=$1
+           AND version=$3
+           AND status IN ('Inactive', 'Pending')
+         RETURNING user_key`,
+        [row.user_key, [...sync.changedGroups], row.version, appliedDate],
+      );
+      if (updated.rowCount) {
+        deactivated++;
+        results.push({ userKey: row.user_key, sync, updated: true });
+      } else {
+        skippedConflict++;
+        results.push({ userKey: row.user_key, sync, updated: false });
+      }
+    }
+
+    return {
+      locked: true,
+      candidates: rows.length,
+      deactivated,
+      skippedConflict,
+      failed,
+      results,
+    };
+  } finally {
+    if (acquired) {
+      await lockClient.query('SELECT pg_advisory_unlock(154213, 5)').catch(() => {});
+    }
+    lockClient.release();
+  }
 }

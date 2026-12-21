@@ -2519,12 +2519,19 @@
               "null"
             ]
           },
-          "reinstated_time": {
+          "loa_start_date": {
             "type": [
               "string",
               "null"
             ],
-            "format": "date-time"
+            "format": "date"
+          },
+          "loa_end_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
           }
         },
         "required": [
@@ -2537,7 +2544,8 @@
           "sdp_bg",
           "sdp_bu",
           "management_status",
-          "reinstated_time"
+          "loa_start_date",
+          "loa_end_date"
         ]
       },
       "SnapshotUsersResponse": {

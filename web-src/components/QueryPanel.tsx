@@ -8,6 +8,7 @@ import {
   activeFilterCount,
   api,
   badgeTone,
+  canEditStatus,
   cellValue,
   columnFilters,
   displayValues,
@@ -283,7 +284,7 @@ function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: 
         if ((accountKeys as readonly string[]).includes(k)) {
           const val = account[k];
           if (Array.isArray(val)) return val.join(', ');
-          if (k === 'sdp_updated_at' || k === 'reinstated_time') return fmt(val);
+          if (k === 'sdp_updated_at') return fmt(val);
           return cellValue(val);
         }
         if (k === 'ps_computer_name') return vmDisplay;
@@ -325,6 +326,7 @@ export function QueryPanel() {
   const activeCount = activeFilterCount.value;
   const exporting = exportingFormat.value;
   const isLocal = localOperations.value;
+  const statusEditable = canEditStatus.value;
 
   const onSubmit = (event: Event) => {
     event.preventDefault();
@@ -635,7 +637,7 @@ export function QueryPanel() {
                           const tone = badgeTone(item.account.status);
                           return (
                             <td key={key} rowSpan={item.accountVmCount} class="account-meta">
-                              {isLocal ? (
+                              {statusEditable ? (
                                 <button
                                   type="button"
                                   class={`badge badge-${tone || 'muted'} badge-btn mono`}

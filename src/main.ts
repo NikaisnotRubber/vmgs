@@ -1,10 +1,13 @@
 import { setServers } from 'node:dns';
 import { isIPv4 } from 'node:net';
+import { addAdUser, createNetRpc, extractAdUsername, removeAdUser, taipeiDateString } from './ad-group.ts';
+import type { AdGroupSyncResult } from './ad-group.ts';
 import { loadAppConfig } from './config.ts';
 import { database, integrationDatabase, migrate } from './db.ts';
 import { serviceAccounts } from './integration/accounts.ts';
 import { createApp } from './http.ts';
 import { createRpc, RdpCollector, resolveVM } from './rpc.ts';
+import { deactivateDueUsers, reinstateDueUsers } from './sdp.ts';
 import { Sessions } from './session.ts';
 import type { Credentials } from './session.ts';
 import { collectSources, runSnapshot } from './snapshot.ts';
@@ -25,6 +28,48 @@ sqlReader?.on('error', () => console.error('PostgreSQL 唯讀連線中斷'));
 
 function connectWindows(credentials: Credentials) {
   return new RdpCollector(dc, createRpc({ ...credentials, domain }));
+}
+
+function removeDomainUserGroups(credentials: Credentials, userKey: string): Promise<AdGroupSyncResult> {
+  const username = extractAdUsername(userKey, domain);
+  if (!username) {
+    return Promise.resolve({
+      action: 'remove',
+      status: 'skipped',
+      account: userKey,
+      changedGroups: [],
+      unchangedGroups: [],
+      missingGroups: [],
+      failedGroups: [],
+      userNotFound: false,
+      message: '非本網域 AD 帳號，已略過 AD 群組移除',
+    });
+  }
+  const runner = createNetRpc({ domain, dcIp: dc, credentials });
+  return removeAdUser(runner, username, config.ad.managedGroups);
+}
+
+function restoreDomainUserGroups(
+  credentials: Credentials,
+  userKey: string,
+  groups: readonly string[],
+): Promise<AdGroupSyncResult> {
+  const username = extractAdUsername(userKey, domain);
+  if (!username) {
+    return Promise.resolve({
+      action: 'add',
+      status: 'skipped',
+      account: userKey,
+      changedGroups: [],
+      unchangedGroups: [],
+      missingGroups: [],
+      failedGroups: [],
+      userNotFound: false,
+      message: '非本網域 AD 帳號，已略過 AD 群組恢復',
+    });
+  }
+  const runner = createNetRpc({ domain, dcIp: dc, credentials });
+  return addAdUser(runner, username, groups);
 }
 
 function collect(scheduledFor: string | null, credentials: Credentials, progress: CollectionProgress) {
@@ -64,6 +109,59 @@ async function main() {
   let active = false;
   let processedSlot: string | null = null;
   let collectionProgress: CollectionState | null = null;
+  let loaSyncing = false;
+  let lastLoaSyncDate: string | null = null;
+
+  function runLoaSync(trigger: 'startup' | 'daily' | 'schedule-assigned') {
+    if (!enabled || loaSyncing) return;
+    const session = sessions?.schedule();
+    if (!session) return;
+    const now = new Date();
+    const today = taipeiDateString(now);
+    if (trigger === 'daily' && lastLoaSyncDate === today) return;
+    loaSyncing = true;
+    void (async () => {
+      const reinstateSummary = await reinstateDueUsers(
+        pool,
+        (userKey, groups) => restoreDomainUserGroups(session.credentials, userKey, groups),
+        config.ad.managedGroups,
+        now,
+      );
+      const deactivateSummary = await deactivateDueUsers(
+        pool,
+        userKey => removeDomainUserGroups(session.credentials, userKey),
+        now,
+      );
+      if (reinstateSummary.locked && reinstateSummary.failed === 0 &&
+          deactivateSummary.locked && deactivateSummary.failed === 0) {
+        lastLoaSyncDate = today;
+      }
+      if (reinstateSummary.candidates > 0) {
+        console.log('到期帳號 AD 群組恢復', JSON.stringify({
+          trigger,
+          date: today,
+          candidates: reinstateSummary.candidates,
+          reinstated: reinstateSummary.reinstated,
+          skippedConflict: reinstateSummary.skippedConflict,
+          failed: reinstateSummary.failed,
+        }));
+      }
+      if (deactivateSummary.candidates > 0) {
+        console.log('到期帳號 AD 群組移除', JSON.stringify({
+          trigger,
+          date: today,
+          candidates: deactivateSummary.candidates,
+          deactivated: deactivateSummary.deactivated,
+          skippedConflict: deactivateSummary.skippedConflict,
+          failed: deactivateSummary.failed,
+        }));
+      }
+    })().catch(() => {
+      console.error('LOA 到期帳號 AD 群組同步失敗，將於下次排程檢查時重試');
+    }).finally(() => {
+      loaSyncing = false;
+    });
+  }
   function start(slot: string | null, credentials: Credentials) {
     if (active) return null;
     active = true;
@@ -106,6 +204,7 @@ async function main() {
     if (session && slot && slot !== processedSlot) {
       void start(slot, session.credentials)?.catch(() => console.error('無法儲存快照，將在下次排程檢查時重試'));
     }
+    runLoaSync('daily');
   }
   const accounts = serviceAccounts(env.DDP_INTEGRATION_ACCOUNTS);
   if (accounts.length && !env.DDP_INTEGRATION_DB_PASSWORD) throw new Error('請設定 DDP_INTEGRATION_DB_PASSWORD');
@@ -129,6 +228,12 @@ async function main() {
       verify: async credentials => { await connectWindows(credentials).getDomainSid(); },
       start: credentials => start(null, credentials),
     } : undefined,
+    adGroups: sessions ? {
+      removeUser: removeDomainUserGroups,
+      addUser: restoreDomainUserGroups,
+      defaultGroups: config.ad.managedGroups,
+      onScheduleAssigned: () => runLoaSync('schedule-assigned'),
+    } : undefined,
   });
   await migrate(pool, sqlEnabled ? env.DDP_SQL_PASSWORD : undefined, accounts.length ? env.DDP_INTEGRATION_DB_PASSWORD : undefined, normalization);
   Bun.serve({
@@ -146,6 +251,7 @@ async function main() {
   });
   console.log('DDP Explorer 已啟動');
   if (enabled) {
+    runLoaSync('startup');
     schedule();
     setInterval(schedule, 15_000).unref();
   }

@@ -14,6 +14,7 @@ import type { IntegrationOptions } from './integration/app.ts';
 import { columns, InvalidRequest, memberDetail, memberNames, openGrantExport, queryGrants, queryUsers, queryValues, report, searchFilters, serverDetail, summary } from './search.ts';
 import { directoryProfile } from './profile.ts';
 import { Conflict, editRequest, listRequests, updateUserStatus } from './sdp.ts';
+import type { AdGroupSyncResult } from './ad-group.ts';
 import { rpcPasswordMaxBytes } from './rpc.ts';
 import { DEFAULT_SCHEDULE_CRONS, DEFAULT_SCHEDULE_TIMEZONE } from './schedule.ts';
 import { sessionTtlSeconds } from './session.ts';
@@ -43,6 +44,12 @@ type Options = {
     sessions: Sessions;
     verify: (credentials: Credentials) => Promise<void>;
     start: (credentials: Credentials) => Promise<SnapshotResult> | null;
+  };
+  adGroups?: {
+    removeUser: (credentials: Credentials, userKey: string) => Promise<AdGroupSyncResult>;
+    addUser?: (credentials: Credentials, userKey: string, groups: readonly string[]) => Promise<AdGroupSyncResult>;
+    defaultGroups?: readonly string[];
+    onScheduleAssigned?: () => void;
   };
 };
 
@@ -327,6 +334,19 @@ export function createApp(pool: Pool, options: Options) {
     await next();
   });
 
+  // 採集模式下已通過同源與 AD 工作階段驗證即可修改帳號狀態；純查詢模式維持僅限本機 loopback。
+  const requireStatusEdit = defineMiddleware<HttpEnv>(async (c, next) => {
+    if (collection) {
+      if (!c.get('session')) return json(c, 401, { error: '請先登入 AD' });
+      await next();
+      return;
+    }
+    if (!localRequest(c.req.raw, c.env?.peer) || !c.req.header('origin')) {
+      return json(c, 403, { error: '請透過本機服務網址操作' });
+    }
+    await next();
+  });
+
   // 登入與登出端點（僅於啟用採集時存在）。
   app.post('/api/session/login', requireSameOrigin, async c => {
     if (!collection) return json(c, 404, { error: '找不到此功能' });
@@ -381,6 +401,7 @@ export function createApp(pool: Pool, options: Options) {
     const session = c.get('session');
     if (!collection || !session) return json(c, 404, { error: '找不到此功能' });
     if (!collection.sessions.assignSchedule(session.id)) return json(c, 409, { error: '排程已由其他工作階段授權' });
+    options.adGroups?.onScheduleAssigned?.();
     return json(c, 200, sessionStatus(session));
   });
 
@@ -423,10 +444,46 @@ export function createApp(pool: Pool, options: Options) {
     return { body, snapshot };
   }
 
-  app.post('/api/snapshot/user-status', requireLocalPost, async c => {
+  app.post('/api/snapshot/user-status', requireStatusEdit, async c => {
     const { body, snapshot } = await resolvePostDataset(c);
     if (!snapshot) return json(c, 404, { error: '目前無法查詢所選快照' });
-    return json(c, 200, await updateUserStatus(pool, snapshot, body.account, body.status, body.expected_status, body.reinstated_time));
+    const session = c.get('session');
+    const adGroups = options.adGroups;
+    const onDeactivate = adGroups && session
+      ? (userKey: string) => adGroups.removeUser(session.credentials, userKey)
+      : async (userKey: string): Promise<AdGroupSyncResult> => ({
+        action: 'remove',
+        status: 'skipped',
+        account: userKey,
+        changedGroups: [],
+        unchangedGroups: [],
+        missingGroups: [],
+        failedGroups: [],
+        userNotFound: false,
+        message: '目前未啟用 AD 連線，已儲存狀態並略過 AD 群組移除',
+      });
+    const onActivate = adGroups?.addUser && session
+      ? (userKey: string, groups: readonly string[]) => adGroups.addUser!(session.credentials, userKey, groups)
+      : async (userKey: string): Promise<AdGroupSyncResult> => ({
+        action: 'add',
+        status: 'skipped',
+        account: userKey,
+        changedGroups: [],
+        unchangedGroups: [],
+        missingGroups: [],
+        failedGroups: [],
+        userNotFound: false,
+        message: '目前未啟用 AD 連線，已儲存狀態並略過 AD 群組恢復',
+      });
+    return json(c, 200, await updateUserStatus(
+      pool, snapshot, body.account, body.status, body.expected_status, body.loa_end_date,
+      {
+        loaStartDate: body.loa_start_date,
+        onDeactivate,
+        onActivate,
+        defaultGroups: adGroups?.defaultGroups,
+      },
+    ));
   });
 
   app.post('/api/sdp/requests/edit', requireLocalPost, async c => {
@@ -481,6 +538,7 @@ export function createApp(pool: Pool, options: Options) {
       scheduleTimezone: options.schedule?.timezone ?? DEFAULT_SCHEDULE_TIMEZONE,
       sqlEnabled: Boolean(options.sqlReader && options.operatorToken), profileEnabled: Boolean(options.profile),
       localOperations: localRequest(c.req.raw, c.env?.peer, false),
+      canEditStatus: Boolean(collection ? c.get('session') : localRequest(c.req.raw, c.env?.peer, false)),
     });
   });
 
