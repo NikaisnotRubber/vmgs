@@ -1,15 +1,36 @@
 import { bindTableSelection } from '../table-selection.ts';
 import { badgeTone, cellValue, displayValues, labels } from '../store.ts';
 
+const BADGE_KEYS = new Set(['target_match_status', 'policy_match_status', 'status']);
+const TRANSLATED_DETAIL_KEYS = new Set(['object_class', 'principal_kind', 'target_match_status', 'policy_match_status']);
+
+export function StatusBadge({
+  raw,
+  label,
+  fallbackTone = '',
+  className = '',
+}: {
+  raw: string | null | undefined;
+  label?: string;
+  fallbackTone?: 'ok' | 'warn' | 'danger' | 'muted' | '';
+  className?: string;
+}) {
+  const text = label ?? raw ?? '';
+  const tone = badgeTone(raw) || fallbackTone;
+  if (!tone || !text) return <span>{text || '-'}</span>;
+  return <span class={`badge badge-${tone}${className ? ' ' + className : ''}`}>{text}</span>;
+}
+
 interface DataTableProps {
   caption: string;
   headers: string[];
   rows: string[][];
   rawKeys?: string[];
+  rawRows?: (string | undefined)[][];
   actionRender?: (rowIndex: number) => unknown;
 }
 
-export function DataTable({ caption, headers, rows, rawKeys, actionRender }: DataTableProps) {
+export function DataTable({ caption, headers, rows, rawKeys, rawRows, actionRender }: DataTableProps) {
   const tableRef = bindTableSelection(() => rows);
 
   return (
@@ -36,12 +57,12 @@ export function DataTable({ caption, headers, rows, rawKeys, actionRender }: Dat
                     return <td key={cIdx}>{actionRender(rIdx)}</td>;
                   }
                   const key = rawKeys?.[cIdx];
-                  const tone = key === 'target_match_status' || key === 'policy_match_status' || key === 'status'
-                    ? badgeTone(val)
-                    : '';
+                  const raw = rawRows?.[rIdx]?.[cIdx] ?? val;
                   return (
                     <td key={cIdx} title={val || undefined}>
-                      {tone && val ? <span class={`badge badge-${tone}`}>{val}</span> : (val || '-')}
+                      {key && BADGE_KEYS.has(key)
+                        ? <StatusBadge raw={raw} label={val} />
+                        : (val || '-')}
                     </td>
                   );
                 })}
@@ -55,14 +76,18 @@ export function DataTable({ caption, headers, rows, rawKeys, actionRender }: Dat
 }
 
 export function DetailTable({ caption, keys, records }: { caption: string; keys: string[]; records: Record<string, unknown>[] }) {
-  const translatedKeys = new Set(['object_class', 'principal_kind', 'target_match_status', 'policy_match_status']);
   const headers = keys.map(key => labels[key] ?? key);
-  const rows = records.map(row =>
-    keys.map(key => {
+  const rawRows: (string | undefined)[][] = [];
+  const rows = records.map(row => {
+    const rawRow: (string | undefined)[] = [];
+    const displayRow = keys.map(key => {
       const raw = row[key];
-      if (translatedKeys.has(key) && typeof raw === 'string') return displayValues[raw] ?? raw;
+      rawRow.push(typeof raw === 'string' ? raw : undefined);
+      if (TRANSLATED_DETAIL_KEYS.has(key) && typeof raw === 'string') return displayValues[raw] ?? raw;
       return cellValue(raw);
-    }),
-  );
-  return <DataTable caption={caption} headers={headers} rows={rows} rawKeys={keys} />;
+    });
+    rawRows.push(rawRow);
+    return displayRow;
+  });
+  return <DataTable caption={caption} headers={headers} rows={rows} rawKeys={keys} rawRows={rawRows} />;
 }

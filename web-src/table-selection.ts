@@ -6,6 +6,7 @@ type Point = [number, number];
 export function bindTableSelection(getRows: () => string[][]): (el: HTMLTableElement | null) => void {
   const tableEl = signal<HTMLTableElement | null>(null);
   const rowsSig = computed(getRows);
+  // 以 per-component signal 固定 ref 函式參考，避免重繪時觸發 ref cleanup 與重綁選取事件。
   const ref = signal((el: HTMLTableElement | null) => {
     tableEl.value = el;
   }).peek();

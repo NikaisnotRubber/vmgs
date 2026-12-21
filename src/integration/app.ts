@@ -1,16 +1,30 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
-import { composeHandlers, defineHandler, defineMiddleware } from 'hono/handler';
+import { createFactory } from 'hono/factory';
 import { bodyLimit } from 'hono/body-limit';
+import { HTTPException } from 'hono/http-exception';
 import { matchedRoutes } from 'hono/route';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import type { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
+import type { Pool, PoolClient, QueryResultRow } from 'pg';
+import type { QueryClient } from '../db.ts';
+import { LOOPBACK_PEERS } from '../schemas.ts';
 import { authenticate } from './accounts.ts';
 import type { Scope, ServiceAccount } from './accounts.ts';
-import { directoryInput, directoryLookups } from './directory.ts';
+import { directoryLookups } from './directory.ts';
 import { grantLookups, memberships, policyTargets, relations, sdpRequests, snapshotUsers } from './queries.ts';
-import { ArgumentError, grantInput, revision } from './validation.ts';
+import {
+  directoryLookupsBodySchema,
+  formatValibotPath,
+  grantLookupsBodySchema,
+  membershipsBodySchema,
+  policyTargetsBodySchema,
+  relationsBodySchema,
+  sdpRequestsBodySchema,
+  snapshotUsersBodySchema,
+} from './schemas.ts';
+import type { SnapshotRevision } from './schemas.ts';
+import { ArgumentError, normalizeGrantLookups } from './validation.ts';
 import type { Normalization } from './validation.ts';
 
 export type IntegrationOptions = Normalization & {
@@ -26,12 +40,13 @@ type Env = {
     trace: string;
     account: ServiceAccount;
     resultCount?: number;
-    jsonBody?: Record<string, unknown>;
   };
 };
 type Ctx = Context<Env>;
-type QueryClient = { query<T extends QueryResultRow = QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<T>> };
 type DatasetRow = { id: string; revision: string; finished_at: Date; status: string; diagnostics: Record<string, unknown> };
+
+const factory = createFactory<Env>();
+const { defineHandler, defineMiddleware } = factory;
 
 const REQUIRED_RELATIONS = [
   'snapshots', 'vms', 'users', 'rdp_principals', 'rdp_group_users', 'v_vm_user',
@@ -63,8 +78,34 @@ function send(c: Ctx, payload: object) {
   return c.body(body, 200, { 'Content-Type': 'application/json; charset=utf-8' });
 }
 
+type StandardSchemaIssueLike = {
+  readonly message?: unknown;
+  readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>;
+};
+
+function firstStandardIssue(cause: unknown): StandardSchemaIssueLike | undefined {
+  if (!cause || typeof cause !== 'object' || !('issues' in cause)) return undefined;
+  const slots = cause.issues;
+  if (!Array.isArray(slots)) return undefined;
+  for (const slot of slots) {
+    if (slot && typeof slot === 'object' && 'issues' in slot && Array.isArray(slot.issues) && slot.issues.length > 0) {
+      const first: unknown = slot.issues[0];
+      if (first && typeof first === 'object') return first as StandardSchemaIssueLike;
+    }
+  }
+  return undefined;
+}
+
 function errorResponse(c: Ctx, error: Error) {
   if (error instanceof ArgumentError) return fail(c, 400, 'INVALID_ARGUMENT', error.message, false, error.field);
+  if (error instanceof HTTPException && error.status === 400) {
+    const issue = firstStandardIssue(error.cause);
+    if (issue) {
+      const message = typeof issue.message === 'string' && issue.message ? issue.message : '無效的參數';
+      return fail(c, 400, 'INVALID_ARGUMENT', message, false, formatValibotPath(issue.path));
+    }
+    return fail(c, 400, 'INVALID_ARGUMENT', '無效的參數', false, 'body');
+  }
   if (error instanceof ApiError) return fail(c, error.status, error.code, error.message, error.retryable);
   const code = 'code' in error ? error.code : undefined;
   if (code === '57014') return fail(c, 504, 'QUERY_TIMEOUT', '查詢逾時', true);
@@ -121,7 +162,7 @@ async function transaction<T>(pool: Pool, work: (db: QueryClient) => Promise<T>)
 }
 
 const requireScopes = (scopes: Scope[], any = false) =>
-  defineMiddleware<Env>(async (c, next) => {
+  defineMiddleware(async (c, next) => {
     const account = c.get('account');
     if (!(any ? scopes.some(scope => account.scopes.has(scope)) : scopes.every(scope => account.scopes.has(scope)))) {
       throw new ApiError(403, 'FORBIDDEN', '服務帳號未獲授權');
@@ -129,25 +170,17 @@ const requireScopes = (scopes: Scope[], any = false) =>
     await next();
   });
 
-const requireDatasetAccess = defineMiddleware<Env>(async (c, next) => {
+const requireDatasetAccess = defineMiddleware(async (c, next) => {
   const name = c.req.param('dataset') ?? '';
   if (!c.get('account').datasets.has(name)) throw new ApiError(403, 'FORBIDDEN', '資料集未獲授權');
   await next();
 });
 
-const parseJsonBody = defineMiddleware<Env>(async (c, next) => {
+const requireUtf8Json = defineMiddleware(async (c, next) => {
   const type = c.req.header('content-type');
   if (!type || !/^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i.test(type.trim())) {
     throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', '請使用 UTF-8 JSON');
   }
-  let parsed: unknown;
-  try {
-    parsed = await c.req.json();
-  } catch {
-    throw new ArgumentError('body');
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new ArgumentError('body');
-  c.set('jsonBody', parsed as Record<string, unknown>);
   await next();
 });
 
@@ -165,7 +198,7 @@ export function createIntegrationApp(options: IntegrationOptions) {
 
   app.onError((error, c) => errorResponse(c, error));
 
-  app.use('*', defineMiddleware<Env>(async (c, next) => {
+  app.use('*', defineMiddleware(async (c, next) => {
     const trace = randomUUID();
     c.set('trace', trace);
     c.header('X-Request-Id', trace);
@@ -178,7 +211,7 @@ export function createIntegrationApp(options: IntegrationOptions) {
       c.header('WWW-Authenticate', 'Bearer');
       return fail(c, 401, 'UNAUTHENTICATED', '需要有效的服務權杖');
     }
-    if (!options.allowRemote && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(c.env?.peer ?? '')) {
+    if (!options.allowRemote && !LOOPBACK_PEERS.has(c.env?.peer ?? '')) {
       return fail(c, 403, 'FORBIDDEN', '服務帳號入口未開放遠端查詢');
     }
     if (!method) return fail(c, 404, 'ENDPOINT_NOT_FOUND', '找不到端點');
@@ -220,40 +253,41 @@ export function createIntegrationApp(options: IntegrationOptions) {
     onError: c => fail(c, 413, 'REQUEST_TOO_LARGE', '請求本文超過 2 MiB'),
   });
 
-  const datasetQuery = (
-    scopes: Scope[],
-    run: (db: QueryClient, snapshot: string, input: Record<string, unknown>, normalization: Normalization) => Promise<object>,
-    observed = false,
-  ) => composeHandlers(
+  const datasetGuards = (scopes: Scope[]) => [
     requireScopes(scopes),
     requireDatasetAccess,
     enforceBodyLimit,
-    parseJsonBody,
-    async (c: Ctx) => {
-      const input = c.get('jsonBody')!;
-      const expected = revision(input.snapshot_revision);
-      const name = c.req.param('dataset')!;
-      return transaction(reader(options), async db => {
-        const { rows } = await db.query<DatasetRow>(
-          `SELECT id,revision,finished_at,status,diagnostics FROM snapshots
-           WHERE id=$1 AND status IN ('SUCCESS','PARTIAL')`,
-          [name.slice(9)],
-        );
-        const row = rows[0];
-        if (!row) throw new ApiError(404, 'DATASET_NOT_FOUND', '找不到已發布資料集');
-        if (row.revision !== expected) throw new ApiError(409, 'SNAPSHOT_CHANGED', '資料集版本已變更');
-        const stored = row.diagnostics.normalization;
-        const normalization = stored && typeof stored === 'object' && 'domain' in stored && typeof stored.domain === 'string' &&
-          'dnsSuffix' in stored && typeof stored.dnsSuffix === 'string' ? { domain: stored.domain, dnsSuffix: stored.dnsSuffix } : options;
-        const { rows: clock } = observed ? await db.query<{ observed_at: Date }>('SELECT transaction_timestamp() AS observed_at') : { rows: [] };
-        const output = await run(db, row.id, input, normalization);
-        return send(c, { dataset: datasetSummary(row), ...(observed ? { observed_at: clock[0].observed_at } : {}), ...output });
-      });
-    },
-  );
+    requireUtf8Json,
+  ] as const;
+
+  function runDataset<TInput extends { snapshot_revision: SnapshotRevision }>(
+    c: Ctx,
+    json: TInput,
+    run: (db: QueryClient, snapshot: string, input: TInput, normalization: Normalization) => Promise<object>,
+    observed = false,
+  ) {
+    const expected = json.snapshot_revision;
+    const name = c.req.param('dataset') ?? '';
+    return transaction(reader(options), async db => {
+      const { rows } = await db.query<DatasetRow>(
+        `SELECT id,revision,finished_at,status,diagnostics FROM snapshots
+         WHERE id=$1 AND status IN ('SUCCESS','PARTIAL')`,
+        [name.slice(9)],
+      );
+      const row = rows[0];
+      if (!row) throw new ApiError(404, 'DATASET_NOT_FOUND', '找不到已發布資料集');
+      if (row.revision !== expected) throw new ApiError(409, 'SNAPSHOT_CHANGED', '資料集版本已變更');
+      const stored = row.diagnostics.normalization;
+      const normalization = stored && typeof stored === 'object' && 'domain' in stored && typeof stored.domain === 'string' &&
+        'dnsSuffix' in stored && typeof stored.dnsSuffix === 'string' ? { domain: stored.domain, dnsSuffix: stored.dnsSuffix } : options;
+      const { rows: clock } = observed ? await db.query<{ observed_at: Date }>('SELECT transaction_timestamp() AS observed_at') : { rows: [] };
+      const output = await run(db, row.id, json, normalization);
+      return send(c, { dataset: datasetSummary(row), ...(observed ? { observed_at: clock[0].observed_at } : {}), ...output });
+    });
+  }
 
   const routes = app
-    .get('/health', defineHandler<Env>(async c => {
+    .get('/health', defineHandler(async c => {
       await transaction(reader(options), async db => {
         // 以單次中繼資料查詢核對 migration 版本、revision 欄位及 13 個資料表／view 的 SELECT 權限。
         const { rows } = await db.query<{
@@ -319,29 +353,50 @@ export function createIntegrationApp(options: IntegrationOptions) {
         }),
       });
     })
-    .post('/directory/lookups', requireScopes(['directory:read']), enforceBodyLimit, parseJsonBody, async c =>
-      send(c, await directoryLookups(directoryInput(c.get('jsonBody')), options.profile)),
-    )
-    .post('/datasets/:dataset/grant-lookups', datasetQuery(['snapshot:read'], (db, id, input, normalization) =>
-      grantLookups(db, id, grantInput(input, normalization)),
+    .post('/directory/lookups', defineHandler({ json: directoryLookupsBodySchema })(
+      requireScopes(['directory:read']),
+      enforceBodyLimit,
+      requireUtf8Json,
+      async (c, { json }) => send(c, await directoryLookups(json.lookups, options.profile)),
     ))
-    .post('/datasets/:dataset/relations/search', datasetQuery(['snapshot:read'], (db, id, input, normalization) =>
-      relations(db, id, input, normalization),
+    .post('/datasets/:dataset/grant-lookups', defineHandler({ json: grantLookupsBodySchema })(
+      ...datasetGuards(['snapshot:read']),
+      (c, { json }) => runDataset(c, json, (db, id, input, normalization) =>
+        grantLookups(db, id, normalizeGrantLookups(input, normalization)),
+      ),
     ))
-    .post('/datasets/:dataset/rdp-memberships/search', datasetQuery(['snapshot:read'], (db, id, input, normalization) =>
-      memberships(db, id, input, normalization),
+    .post('/datasets/:dataset/relations/search', defineHandler({ json: relationsBodySchema })(
+      ...datasetGuards(['snapshot:read']),
+      (c, { json }) => runDataset(c, json, (db, id, input, normalization) =>
+        relations(db, id, input, normalization),
+      ),
     ))
-    .post('/datasets/:dataset/policy-targets/search', datasetQuery(['snapshot:read'], (db, id, input, normalization) =>
-      policyTargets(db, id, input, normalization),
+    .post('/datasets/:dataset/rdp-memberships/search', defineHandler({ json: membershipsBodySchema })(
+      ...datasetGuards(['snapshot:read']),
+      (c, { json }) => runDataset(c, json, (db, id, input, normalization) =>
+        memberships(db, id, input, normalization),
+      ),
     ))
-    .post('/datasets/:dataset/snapshot-users/lookups', datasetQuery(['snapshot:read', 'people:read'], (db, id, input, normalization) =>
-      snapshotUsers(db, id, input, normalization), true,
+    .post('/datasets/:dataset/policy-targets/search', defineHandler({ json: policyTargetsBodySchema })(
+      ...datasetGuards(['snapshot:read']),
+      (c, { json }) => runDataset(c, json, (db, id, input, normalization) =>
+        policyTargets(db, id, input, normalization),
+      ),
     ))
-    .post('/datasets/:dataset/sdp-requests/search', datasetQuery(['sdp:read'], async (db, id, input, normalization) => {
-      const output = await sdpRequests(db, id, input, normalization);
-      if (output.total > 2000) throw new ApiError(422, 'RESULT_LIMIT_EXCEEDED', '申請結果超過 2000 筆');
-      return output;
-    }, true));
+    .post('/datasets/:dataset/snapshot-users/lookups', defineHandler({ json: snapshotUsersBodySchema })(
+      ...datasetGuards(['snapshot:read', 'people:read']),
+      (c, { json }) => runDataset(c, json, (db, id, input, normalization) =>
+        snapshotUsers(db, id, input, normalization), true,
+      ),
+    ))
+    .post('/datasets/:dataset/sdp-requests/search', defineHandler({ json: sdpRequestsBodySchema })(
+      ...datasetGuards(['sdp:read']),
+      (c, { json }) => runDataset(c, json, async (db, id, input, normalization) => {
+        const output = await sdpRequests(db, id, input, normalization);
+        if (output.total > 2000) throw new ApiError(422, 'RESULT_LIMIT_EXCEEDED', '申請結果超過 2000 筆');
+        return output;
+      }, true),
+    ));
 
   routes.all('*', c => fail(c, 404, 'ENDPOINT_NOT_FOUND', '找不到端點'));
   return routes;

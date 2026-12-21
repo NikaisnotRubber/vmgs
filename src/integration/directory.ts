@@ -1,5 +1,6 @@
 import { lookupDirectory } from '../profile.ts';
-import { directoryLookupsInput } from './validation.ts';
+import { AD_NAME_PATTERN, AD_SHORT_ACCOUNT_PATTERN } from '../schemas.ts';
+import type { DirectoryLookupsBody } from './schemas.ts';
 
 export type DirectoryProfileDto = {
   adName: string;
@@ -43,12 +44,8 @@ export type DirectoryLookupOutcome =
       error: { code: 'DIRECTORY_UNAVAILABLE'; retryable: true };
     };
 
-export function directoryInput(input: unknown) {
-  return directoryLookupsInput(input);
-}
-
 export async function directoryLookups(
-  input: ReturnType<typeof directoryInput>,
+  input: DirectoryLookupsBody['lookups'],
   options?: { domain: string; url: URL },
 ): Promise<{ ttl_seconds: 300; results: DirectoryLookupOutcome[] }> {
   const signal = AbortSignal.timeout(35_000);
@@ -61,11 +58,11 @@ export async function directoryLookups(
       id: item.id, status: 'unavailable', profile: null, account_key: null, fetched_at: null, cached: false,
       error: { code: 'DIRECTORY_UNAVAILABLE', retryable: true },
     });
-    if (!options || !/^[a-z0-9_.-]+$/i.test(options.domain)) return unavailable();
+    if (!options || !AD_NAME_PATTERN.test(options.domain)) return unavailable();
     if (item.kind === 'name') return unverified();
     const value = item.value;
     const account = item.kind === 'email' ? value.split('@')[0] : value.includes('\\') ? value.split('\\')[1] : value;
-    if (!/^[a-z0-9_.-]{1,64}$/i.test(account) ||
+    if (!AD_SHORT_ACCOUNT_PATTERN.test(account) ||
       (item.kind === 'account' && value.includes('\\') && value.toLowerCase() !== (options.domain + '\\' + account).toLowerCase()) ||
       (item.kind === 'email' && !/^[^@\s]+@[^@\s]+$/.test(value))) return unverified();
     const result = await lookupDirectory(account, options.domain, options.url, signal);

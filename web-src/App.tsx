@@ -1,15 +1,18 @@
-import { signal } from 'hono/jsx/signal';
+import { computed, signal } from 'hono/jsx/signal';
+import type { Signal } from 'hono/jsx/signal';
+import type { PropsWithChildren } from 'hono/jsx';
 import {
   activePanel,
-  api,
+  errorMessage,
   loadSession,
   loginStatusText,
   logoutStatusText,
+  postJson,
   sessionView,
   showExplorer,
   snapshotMessage,
 } from './store.ts';
-import type { SessionStatus } from './types.ts';
+import type { PanelId, SessionStatus } from './types.ts';
 import { Header } from './components/Header.tsx';
 import { QueryPanel } from './components/QueryPanel.tsx';
 import { MemberPanel, ReportsPanel, SdpPanel, ServerPanel, SqlPanel, StatusPanel } from './components/AdminPanels.tsx';
@@ -30,15 +33,11 @@ function LoginGate() {
     loginBusy.value = true;
     loginStatusText.value = '正在驗證 AD 登入';
     try {
-      const session = await api<SessionStatus>('/api/session/login', undefined, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password }),
-      });
+      const session = await postJson<SessionStatus>('/api/session/login', { username, password });
       loginUsername.value = '';
       showExplorer(session);
     } catch (error) {
-      loginStatusText.value = error instanceof Error ? error.message : '登入失敗';
+      loginStatusText.value = errorMessage(error, '登入失敗');
     } finally {
       loginBusy.value = false;
     }
@@ -96,11 +95,19 @@ function LoginGate() {
   );
 }
 
+function NoticeBanner({ id, message }: { id: string; message: Signal<string> }) {
+  const text = message.value;
+  if (!text) return null;
+  return <p class="notice" id={id} role="status">{text}</p>;
+}
+
+function PanelSlot({ panel, children }: PropsWithChildren<{ panel: PanelId }>) {
+  const hidden = computed(() => activePanel.value !== panel);
+  return <div hidden={hidden}>{children}</div>;
+}
+
 export function App() {
   const view = sessionView.value;
-  const panel = activePanel.value;
-  const logoutMsg = logoutStatusText.value;
-  const snapMsg = snapshotMessage.value;
 
   return (
     <div class="app-shell">
@@ -110,15 +117,15 @@ export function App() {
       ) : (
         <>
           <main class="shell main-content" id="explorer">
-            {logoutMsg && <p class="notice" id="logout-status" role="status">{logoutMsg}</p>}
-            {snapMsg && <p class="notice" id="snapshot-message" role="status">{snapMsg}</p>}
-            <div hidden={panel !== 'query'}><QueryPanel /></div>
-            <div hidden={panel !== 'server'}><ServerPanel /></div>
-            <div hidden={panel !== 'member'}><MemberPanel /></div>
-            <div hidden={panel !== 'reports'}><ReportsPanel /></div>
-            <div hidden={panel !== 'sql'}><SqlPanel /></div>
-            <div hidden={panel !== 'status'}><StatusPanel /></div>
-            <div hidden={panel !== 'sdp'}><SdpPanel /></div>
+            <NoticeBanner id="logout-status" message={logoutStatusText} />
+            <NoticeBanner id="snapshot-message" message={snapshotMessage} />
+            <PanelSlot panel="query"><QueryPanel /></PanelSlot>
+            <PanelSlot panel="server"><ServerPanel /></PanelSlot>
+            <PanelSlot panel="member"><MemberPanel /></PanelSlot>
+            <PanelSlot panel="reports"><ReportsPanel /></PanelSlot>
+            <PanelSlot panel="sql"><SqlPanel /></PanelSlot>
+            <PanelSlot panel="status"><StatusPanel /></PanelSlot>
+            <PanelSlot panel="sdp"><SdpPanel /></PanelSlot>
           </main>
           <RoleDialog />
           <FilterDialog />

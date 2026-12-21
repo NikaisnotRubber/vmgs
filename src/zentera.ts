@@ -75,7 +75,7 @@ export async function zenteraClient(caFile?: string, insecure = false): Promise<
         let bytes = 0;
         res.on('data', (chunk: Buffer) => {
           bytes += chunk.length;
-          if (bytes > 64 * 1024 * 1024) req.destroy();
+          if (bytes > 64 * 1024 * 1024) req.destroy(new Error('RESPONSE_TOO_LARGE'));
           else chunks.push(chunk);
         });
         res.on('error', failed);

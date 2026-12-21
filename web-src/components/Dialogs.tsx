@@ -1,10 +1,12 @@
 import { batch, effect, signal } from 'hono/jsx/signal';
+import type { PropsWithChildren } from 'hono/jsx';
 import {
   api,
   buildQueryParams,
   cellValue,
   columnFilters,
   displayValues,
+  errorMessage,
   filterDialogColumn,
   fmt,
   labels,
@@ -33,6 +35,46 @@ function useModalRef(isOpen: boolean, onClosed: () => void) {
   };
 }
 
+function ModalDialog({
+  id,
+  titleId,
+  title,
+  open,
+  onClose,
+  closedby = 'any',
+  isBusy,
+  children,
+}: PropsWithChildren<{
+  id: string;
+  titleId: string;
+  title: string;
+  open: boolean;
+  onClose: () => void;
+  closedby?: 'any' | 'closerequest';
+  isBusy?: () => boolean;
+}>) {
+  return (
+    <dialog
+      id={id}
+      closedby={closedby}
+      aria-labelledby={titleId}
+      ref={useModalRef(open, onClose)}
+      onCancel={isBusy ? (event: Event) => { if (isBusy()) event.preventDefault(); } : undefined}
+    >
+      <h2 id={titleId}>{title}</h2>
+      {children}
+    </dialog>
+  );
+}
+
+function CloseDialogFooter() {
+  return (
+    <form method="dialog" class="actions dialog-actions">
+      <button type="submit" class="btn btn-secondary" autofocus>關閉</button>
+    </form>
+  );
+}
+
 export function RoleDialog() {
   const state = roleDialogState.value;
   const rows = state
@@ -47,13 +89,13 @@ export function RoleDialog() {
     : [];
 
   return (
-    <dialog
+    <ModalDialog
       id="role-dialog"
-      closedby="any"
-      aria-labelledby="role-dialog-title"
-      ref={useModalRef(Boolean(state), () => { roleDialogState.value = null; })}
+      titleId="role-dialog-title"
+      title={state ? `${state.vm} · Zentera Role` : ''}
+      open={Boolean(state)}
+      onClose={() => { roleDialogState.value = null; }}
     >
-      <h2 id="role-dialog-title">{state ? `${state.vm} · Zentera Role` : ''}</h2>
       {state && (
         <DataTable
           caption="VM 關聯明細"
@@ -61,10 +103,8 @@ export function RoleDialog() {
           rows={rows}
         />
       )}
-      <form method="dialog" class="actions dialog-actions">
-        <button type="submit" class="btn btn-secondary" autofocus>關閉</button>
-      </form>
-    </dialog>
+      <CloseDialogFooter />
+    </ModalDialog>
   );
 }
 
@@ -110,7 +150,7 @@ export function FilterDialog() {
       .catch(error => {
         if (req === filterReqSeq && filterDialogColumn.peek() === activeCol) {
           batch(() => {
-            filterStatus.value = error instanceof Error ? error.message : '載入失敗';
+            filterStatus.value = errorMessage(error, '載入失敗');
             filterLoading.value = false;
           });
         }
@@ -163,13 +203,13 @@ export function FilterDialog() {
   };
 
   return (
-    <dialog
+    <ModalDialog
       id="filter-dialog"
-      closedby="any"
-      aria-labelledby="filter-dialog-title"
-      ref={useModalRef(Boolean(col), () => { filterDialogColumn.value = null; })}
+      titleId="filter-dialog-title"
+      title={col ? `篩選 ${labels[col] ?? col}` : ''}
+      open={Boolean(col)}
+      onClose={() => { filterDialogColumn.value = null; }}
     >
-      <h2 id="filter-dialog-title">{col ? `篩選 ${labels[col] ?? col}` : ''}</h2>
       <div class="field">
         <label for="filter-values-search">搜尋欄位值</label>
         <input
@@ -215,7 +255,7 @@ export function FilterDialog() {
         <button type="button" class="btn btn-secondary" commandfor="filter-dialog" command="close">取消</button>
         <button type="button" class="btn btn-primary" disabled={loading} onClick={() => apply('apply')}>套用</button>
       </div>
-    </dialog>
+    </ModalDialog>
   );
 }
 
@@ -246,25 +286,23 @@ export function MemberNamesDialog() {
       })
       .catch(error => {
         if (seq === memberNamesSeq && memberNamesDialogState.peek()) {
-          memberNamesStatus.value = error instanceof Error ? error.message : '載入失敗';
+          memberNamesStatus.value = errorMessage(error, '載入失敗');
         }
       });
   });
 
   return (
-    <dialog
+    <ModalDialog
       id="member-names-dialog"
-      closedby="any"
-      aria-labelledby="member-names-title"
-      ref={useModalRef(Boolean(req), () => { memberNamesDialogState.value = null; })}
+      titleId="member-names-title"
+      title="RPC 展開成員名單"
+      open={Boolean(req)}
+      onClose={() => { memberNamesDialogState.value = null; }}
     >
-      <h2 id="member-names-title">RPC 展開成員名單</h2>
       <p id="member-names-status" role="status">{memberNamesStatus}</p>
       <textarea id="member-names-value" class="mono" aria-label="RPC 展開成員名單" rows={8} readOnly value={memberNamesText.value} />
-      <form method="dialog" class="actions dialog-actions">
-        <button type="submit" class="btn btn-secondary" autofocus>關閉</button>
-      </form>
-    </dialog>
+      <CloseDialogFooter />
+    </ModalDialog>
   );
 }
 
@@ -310,21 +348,22 @@ export function StatusDialog() {
       statusDialogAccount.value = null;
       await runQuery();
     } catch (error) {
-      statusMessage.value = error instanceof Error ? error.message : '儲存失敗';
+      statusMessage.value = errorMessage(error, '儲存失敗');
     } finally {
       statusSaving.value = false;
     }
   };
 
   return (
-    <dialog
+    <ModalDialog
       id="status-dialog"
+      titleId="status-dialog-title"
+      title={account ? `變更 ${account.member_name ?? account.user_key} 狀態` : ''}
+      open={Boolean(account)}
       closedby="closerequest"
-      aria-labelledby="status-dialog-title"
-      ref={useModalRef(Boolean(account), () => { statusDialogAccount.value = null; })}
-      onCancel={(event: Event) => { if (statusSaving.peek()) event.preventDefault(); }}
+      onClose={() => { statusDialogAccount.value = null; }}
+      isBusy={() => statusSaving.peek()}
     >
-      <h2 id="status-dialog-title">{account ? `變更 ${account.member_name ?? account.user_key} 狀態` : ''}</h2>
       <form id="user-status-form" onSubmit={onSubmit}>
         <div class="field">
           <label for="user-status-value">Status</label>
@@ -358,11 +397,40 @@ export function StatusDialog() {
           <button type="submit" id="user-status-save" class="btn btn-primary" disabled={saving || expected === val}>儲存</button>
         </div>
       </form>
-    </dialog>
+    </ModalDialog>
   );
 }
 
-const sdpForm = signal({ account: '', bg: '', bu: '', nb_hostnames: '', vm: '', group_name: '', policy_name: '' });
+type SdpFormState = { account: string; bg: string; bu: string; nb_hostnames: string; vm: string; group_name: string; policy_name: string };
+interface SdpFieldSpec {
+  readonly id: string;
+  readonly key: keyof SdpFormState;
+  readonly label: string;
+  readonly required?: boolean;
+  readonly maxLength?: number;
+}
+
+const SDP_FIELD_GROUPS: readonly { legend: string; fields: readonly SdpFieldSpec[] }[] = [
+  {
+    legend: '帳號與組織',
+    fields: [
+      { id: 'sdp-account', key: 'account', label: 'AD Account', required: true, maxLength: 64 },
+      { id: 'sdp-bg', key: 'bg', label: 'BG', maxLength: 256 },
+      { id: 'sdp-bu', key: 'bu', label: 'BU', maxLength: 256 },
+      { id: 'sdp-nb', key: 'nb_hostnames', label: 'NB Hostname（以 / 分隔）' },
+    ],
+  },
+  {
+    legend: '連線配對',
+    fields: [
+      { id: 'sdp-vm', key: 'vm', label: 'VM Hostname', required: true, maxLength: 256 },
+      { id: 'sdp-group', key: 'group_name', label: 'Group Name', required: true, maxLength: 256 },
+      { id: 'sdp-policy', key: 'policy_name', label: 'Policy Name', required: true, maxLength: 256 },
+    ],
+  },
+];
+
+const sdpForm = signal<SdpFormState>({ account: '', bg: '', bu: '', nb_hostnames: '', vm: '', group_name: '', policy_name: '' });
 const sdpEditMsg = signal('');
 const sdpEditSaving = signal(false);
 
@@ -389,7 +457,7 @@ export function SdpEditDialog() {
 
   const form = sdpForm.value;
   const saving = sdpEditSaving.value;
-  const patch = (key: keyof typeof form, value: string) => {
+  const patch = (key: keyof SdpFormState, value: string) => {
     sdpForm.value = { ...sdpForm.peek(), [key]: value };
   };
 
@@ -416,60 +484,46 @@ export function SdpEditDialog() {
       sdpEditRow.value = null;
       await Promise.all([loadSDP(), runQuery(), refreshSummary()]);
     } catch (error) {
-      sdpEditMsg.value = error instanceof Error ? error.message : '儲存失敗';
+      sdpEditMsg.value = errorMessage(error, '儲存失敗');
     } finally {
       sdpEditSaving.value = false;
     }
   };
 
   return (
-    <dialog
+    <ModalDialog
       id="sdp-edit-dialog"
+      titleId="sdp-edit-title"
+      title="編輯 SDP 申請"
+      open={Boolean(row)}
       closedby="closerequest"
-      aria-labelledby="sdp-edit-title"
-      ref={useModalRef(Boolean(row), () => { sdpEditRow.value = null; })}
-      onCancel={(event: Event) => { if (sdpEditSaving.peek()) event.preventDefault(); }}
+      onClose={() => { sdpEditRow.value = null; }}
+      isBusy={() => sdpEditSaving.peek()}
     >
-      <h2 id="sdp-edit-title">編輯 SDP 申請</h2>
       <p id="sdp-edit-info" class="mono muted-text">
         {row ? `工單 ${row.request_id} · 匯入時間 ${fmt(row.imported_at)}` : ''}
       </p>
       <form id="sdp-edit-form" onSubmit={onSubmit}>
         <div class="filters">
-          <fieldset>
-            <legend>帳號與組織</legend>
-            <div class="field">
-              <label for="sdp-account">AD Account</label>
-              <input id="sdp-account" class="mono" required maxLength={64} disabled={saving} value={form.account} onInput={(e: Event) => patch('account', (e.currentTarget as HTMLInputElement).value)} />
-            </div>
-            <div class="field">
-              <label for="sdp-bg">BG</label>
-              <input id="sdp-bg" class="mono" maxLength={256} disabled={saving} value={form.bg} onInput={(e: Event) => patch('bg', (e.currentTarget as HTMLInputElement).value)} />
-            </div>
-            <div class="field">
-              <label for="sdp-bu">BU</label>
-              <input id="sdp-bu" class="mono" maxLength={256} disabled={saving} value={form.bu} onInput={(e: Event) => patch('bu', (e.currentTarget as HTMLInputElement).value)} />
-            </div>
-            <div class="field">
-              <label for="sdp-nb">NB Hostname（以 / 分隔）</label>
-              <input id="sdp-nb" class="mono" disabled={saving} value={form.nb_hostnames} onInput={(e: Event) => patch('nb_hostnames', (e.currentTarget as HTMLInputElement).value)} />
-            </div>
-          </fieldset>
-          <fieldset>
-            <legend>連線配對</legend>
-            <div class="field">
-              <label for="sdp-vm">VM Hostname</label>
-              <input id="sdp-vm" class="mono" required maxLength={256} disabled={saving} value={form.vm} onInput={(e: Event) => patch('vm', (e.currentTarget as HTMLInputElement).value)} />
-            </div>
-            <div class="field">
-              <label for="sdp-group">Group Name</label>
-              <input id="sdp-group" class="mono" required maxLength={256} disabled={saving} value={form.group_name} onInput={(e: Event) => patch('group_name', (e.currentTarget as HTMLInputElement).value)} />
-            </div>
-            <div class="field">
-              <label for="sdp-policy">Policy Name</label>
-              <input id="sdp-policy" class="mono" required maxLength={256} disabled={saving} value={form.policy_name} onInput={(e: Event) => patch('policy_name', (e.currentTarget as HTMLInputElement).value)} />
-            </div>
-          </fieldset>
+          {SDP_FIELD_GROUPS.map(group => (
+            <fieldset key={group.legend}>
+              <legend>{group.legend}</legend>
+              {group.fields.map(spec => (
+                <div key={spec.id} class="field">
+                  <label for={spec.id}>{spec.label}</label>
+                  <input
+                    id={spec.id}
+                    class="mono"
+                    required={spec.required}
+                    maxLength={spec.maxLength}
+                    disabled={saving}
+                    value={form[spec.key]}
+                    onInput={(e: Event) => patch(spec.key, (e.currentTarget as HTMLInputElement).value)}
+                  />
+                </div>
+              ))}
+            </fieldset>
+          ))}
         </div>
         <p id="sdp-edit-message" role="status">{sdpEditMsg}</p>
         <div class="actions dialog-actions">
@@ -477,6 +531,6 @@ export function SdpEditDialog() {
           <button type="submit" id="sdp-edit-save" class="btn btn-primary" disabled={saving}>儲存</button>
         </div>
       </form>
-    </dialog>
+    </ModalDialog>
   );
 }

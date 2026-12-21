@@ -73,14 +73,9 @@ function parseBoolEnv(value: string | undefined): boolean | undefined {
   throw new Error(`無效的布林環境變數值：${value}`);
 }
 
-function parseListEnv(value: string | undefined): string[] | undefined {
+function parseListEnv(value: string | undefined, separator = ','): string[] | undefined {
   if (value === undefined || value.trim() === '') return undefined;
-  return value.split(',').map(item => item.trim()).filter(Boolean);
-}
-
-function parseCronListEnv(value: string | undefined): string[] | undefined {
-  if (value === undefined || value.trim() === '') return undefined;
-  return value.split(';').map(item => item.trim()).filter(Boolean);
+  return value.split(separator).map(item => item.trim()).filter(Boolean);
 }
 
 export function parseYamlConfig(raw: string): YamlConfig {
@@ -113,7 +108,7 @@ export function loadAppConfig(
 
   const enabled = parseBoolEnv(env.DDP_COLLECTION_ENABLED) ?? yaml.collection?.enabled ?? true;
   const timezone = env.DDP_SCHEDULE_TIMEZONE?.trim() || yaml.collection?.schedule?.timezone?.trim() || DEFAULT_SCHEDULE_TIMEZONE;
-  const crons = parseCronListEnv(env.DDP_SCHEDULE_CRONS) ?? yaml.collection?.schedule?.crons ?? [...DEFAULT_SCHEDULE_CRONS];
+  const crons = parseListEnv(env.DDP_SCHEDULE_CRONS, ';') ?? yaml.collection?.schedule?.crons ?? [...DEFAULT_SCHEDULE_CRONS];
   const schedule = createSchedule({ timezone, crons });
 
   const netbiosDomain = (env.AD_NETBIOS_DOMAIN?.trim() || yaml.ad?.netbiosDomain?.trim() || '');

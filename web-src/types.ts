@@ -78,7 +78,6 @@ export interface GrantRelation {
   vm_id: string | null;
   resolved_vm_key: string | null;
   matched: boolean;
-  [key: string]: string | number | boolean | null | undefined;
 }
 
 export interface AccountGroupRow {
@@ -92,7 +91,6 @@ export interface AccountGroupRow {
   nb_hostnames?: string[] | null;
   source_bg?: string | null;
   source_bu?: string | null;
-  [key: string]: unknown;
 }
 
 export interface QueryUsersResponse {
@@ -160,5 +158,4 @@ export interface SdpRequestRow {
   updated_at: string;
   imported_at: string;
   edit: SdpEditMeta;
-  [key: string]: unknown;
 }

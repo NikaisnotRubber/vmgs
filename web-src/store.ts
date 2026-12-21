@@ -1,4 +1,12 @@
 import { batch, computed, signal } from 'hono/jsx/signal';
+import type { Signal } from 'hono/jsx/signal';
+import {
+  errorMessage,
+  fixedKeys,
+  formatDiagnostics,
+  formatExportTimestamp,
+  optionalKeys,
+} from './format.ts';
 import type {
   AccountGroupRow,
   CollectionProgress,
@@ -11,180 +19,12 @@ import type {
   QueryUsersResponse,
   SdpRequestRow,
   SessionStatus,
-  SnapshotDiagnostics,
   SourceKind,
   StatusResponse,
   SummaryData,
 } from './types.ts';
 
-export const grantLabels: Record<string, string> = {
-  policy_name: 'Zentera Role',
-  ps_computer_name: 'VM Hostname',
-  group_name: 'Group Name',
-  member_name: 'User(s)',
-  user_key: '帳號範圍',
-  object_class: '直接成員類型',
-  from_role: 'zCenter 角色',
-  policy_status: 'Policy 狀態',
-  target_server_raw: 'Policy 目標',
-  target_match_status: '目標比對',
-  policy_match_status: 'Policy 全部目標比對',
-};
-
-export const labels: Record<string, string> = {
-  ...grantLabels,
-  hostname: 'VM 主機',
-  principal_name: 'RDP 直接成員',
-  principal_kind: '直接成員類型',
-  sid: 'SID',
-  member_count: '成員數',
-  role_name: 'zCenter 角色',
-  target_count: '目標數',
-  policy_count: 'Policy 數',
-  server_count: '主機數',
-  servers: '主機',
-  username: '使用者',
-  sdp_request_ids: 'SDP 工單號',
-  sdp_updated_at: 'SDP 人員更新時間',
-  nb_hostnames: 'NB Hostname',
-  status: 'Status',
-  reinstated_time: 'Reinstated time',
-  target_server_key: 'server_key',
-  request_id: 'SDP 工單號',
-  record_source: '資料來源',
-  imported_at: '匯入時間',
-  account: 'AD Account',
-  bg: 'BG',
-  bu: 'BU',
-  principal_source: 'PrincipalSource',
-  access_policy_type: 'Access Role Type',
-  policy_id: 'Role ID',
-  rdp_id: 'SID',
-  group_count: '群組數',
-  member_names: 'RPC 展開成員名單',
-};
-
-export const displayValues: Record<string, string> = {
-  GROUP: '群組',
-  USER: '使用者',
-  matched: '全部吻合',
-  mixed: '部分吻合',
-  orphan: '快照中無對應 VM',
-  empty: '無目標',
-  matched_exact: '原名吻合',
-  matched_normalized: '端點 ID 或正規化吻合',
-  SUCCESS: '成功',
-  FAILED: '失敗',
-  PARTIAL: '部分完成',
-  SCANNED: '查詢完成',
-  RUNNING: '採集中',
-};
-
-export const summaryLabels: Record<string, string> = {
-  policies: 'Policy',
-  servers: 'VM 清單',
-  rdp_principals: 'RDP 直接成員',
-  members: 'Windows 使用者',
-  user_policies: '使用者與 Policy 關聯',
-  access_grants: '吻合的授權列',
-  orphan_targets: '未對應的 Policy 目標',
-  sdp_pairs: 'SDP 申請配對（未開通）',
-  sdp_requests: 'SDP 工單',
-  sdp_accounts: 'SDP 帳號',
-  sdp_vms: 'SDP VM',
-  sdp_confirmed_at: '最近確認時間',
-  policy_targets: 'Role 目標',
-  group_links: '群組成員關聯',
-  grant_rows: '聚合關聯列',
-  policy_distribution: 'Role 主機掃描覆蓋',
-  target_distribution: '本列主機掃描比對',
-  object_distribution: 'ObjectClass',
-  principal_distribution: 'PrincipalSource',
-};
-
-export const phaseLabels: Record<CollectionProgress['phase'], string> = {
-  PREPARE: '準備採集',
-  INVENTORY: '取得 zCenter VM 清單',
-  DOMAIN: '查詢 Windows 網域',
-  SCAN: '掃描 Windows RDP 權限',
-  SAVE_RDP: '寫入 RDP 直接成員',
-  GROUPS: '展開 RDP 群組',
-  POLICIES: '取得 zCenter Policy 與 ACL',
-  PUBLISH: '儲存並發布快照',
-};
-
-export const grantKeys = Object.keys(grantLabels);
-export const accountKeys = ['member_name', 'sdp_request_ids', 'sdp_updated_at', 'nb_hostnames', 'status', 'reinstated_time'] as const;
-export const fixedKeys = ['member_name', 'ps_computer_name', 'group_name', 'policy_name', ...accountKeys.slice(1)] as const;
-export const optionalKeys = [
-  ...grantKeys.filter(key => !(fixedKeys as readonly string[]).includes(key)),
-  'target_server_key', 'member_names', 'principal_source', 'target_count',
-  'access_policy_type', 'member_count', 'policy_id', 'rdp_id', 'imported_at',
-] as const;
-export const filterableKeys = new Set([
-  'member_name', 'ps_computer_name', 'group_name', 'policy_name',
-  'policy_match_status', 'target_match_status', 'target_count',
-]);
-export const monoKeys = new Set([
-  'ps_computer_name', 'group_name', 'policy_name', 'user_key',
-  'target_server_key', 'rdp_id', 'policy_id', 'request_id',
-]);
-
-const datetime = new Intl.DateTimeFormat('zh-TW', {
-  dateStyle: 'short',
-  timeStyle: 'short',
-  timeZone: 'Asia/Taipei',
-  hourCycle: 'h23',
-});
-
-export function fmt(value: unknown): string {
-  if (typeof value !== 'string' && typeof value !== 'number' && !(value instanceof Date)) return '';
-  return value ? datetime.format(new Date(value)) : '';
-}
-
-export function cellValue(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  return typeof value === 'object' ? JSON.stringify(value) : String(value);
-}
-
-export function formatDiagnostics(info: SnapshotDiagnostics | undefined): string {
-  if (!info) return '';
-  if (info.error) return info.error;
-  const online = info.scannedScope === 'ONLINE';
-  const counts: [string, number | undefined][] = [
-    [online ? '在線 VM' : '清單中的 VM', info.candidateVms],
-    ...(online ? [['離線', info.offlineVms] as [string, number | undefined]] : []),
-    ['查詢失敗', info.failedVms],
-    ['成員部分完成', info.incompleteVms],
-    ['略過無效主機', info.rejectedVms],
-  ];
-  return counts.map(([title, count]) => `${title} ${count ?? 0}`).join(' · ');
-}
-
-export function badgeTone(value: string | null | undefined): 'ok' | 'warn' | 'danger' | 'muted' | '' {
-  switch (value) {
-    case 'matched':
-    case 'matched_exact':
-    case 'Active':
-    case 'SUCCESS':
-    case 'SCANNED':
-      return 'ok';
-    case 'mixed':
-    case 'matched_normalized':
-    case 'Pending':
-    case 'PARTIAL':
-    case 'sdp_request':
-      return 'warn';
-    case 'orphan':
-    case 'empty':
-    case 'FAILED':
-      return 'danger';
-    case 'Inactive':
-      return 'muted';
-    default:
-      return '';
-  }
-}
+export * from './format.ts';
 
 // --- Core Session & Navigation Signals ---
 export const EXPIRED_SESSION = '登入工作階段已失效，請重新登入';
@@ -222,9 +62,11 @@ export interface SearchFieldState {
   tags: string[];
 }
 
-export const memberField = signal<SearchFieldState>({ text: '', mode: 'like', tags: [] });
-export const psField = signal<SearchFieldState>({ text: '', mode: 'like', tags: [] });
-export const groupField = signal<SearchFieldState>({ text: '', mode: 'like', tags: [] });
+const emptySearchField = (): SearchFieldState => ({ text: '', mode: 'like', tags: [] });
+
+export const memberField = signal<SearchFieldState>(emptySearchField());
+export const psField = signal<SearchFieldState>(emptySearchField());
+export const groupField = signal<SearchFieldState>(emptySearchField());
 
 export const source = signal<SourceKind>('snapshot');
 export const objectClass = signal('');
@@ -235,6 +77,58 @@ export const targetMatchStatus = signal('matched_exact');
 export const pageSize = signal('25');
 export const includeItAdmin = signal(false);
 export const optionsOpen = signal(false);
+
+export interface SnapshotFilterSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly param: string;
+  readonly signal: Signal<string>;
+  readonly defaultValue: string;
+  readonly options: readonly (readonly [string, string])[];
+}
+
+export const SNAPSHOT_FILTERS: readonly SnapshotFilterSpec[] = [
+  {
+    id: 'object-class',
+    label: 'RDP 直接成員類型',
+    param: 'object_class',
+    signal: objectClass,
+    defaultValue: '',
+    options: [['', '全部'], ['GROUP', '群組'], ['USER', '使用者']],
+  },
+  {
+    id: 'principal-source',
+    label: 'PrincipalSource',
+    param: 'principal_source',
+    signal: principalSource,
+    defaultValue: 'ActiveDirectory',
+    options: [['', '全部'], ['ActiveDirectory', 'ActiveDirectory'], ['Local', 'Local']],
+  },
+  {
+    id: 'access-role-type',
+    label: 'Access Role Type',
+    param: 'access_policy_type',
+    signal: accessPolicyType,
+    defaultValue: 'Remote Desktop Access',
+    options: [['', '全部'], ['Remote Desktop Access', 'Remote Desktop Access'], ['Overlay Network Access', 'Overlay Network Access']],
+  },
+  {
+    id: 'policy-status',
+    label: 'Policy 全部目標比對',
+    param: 'policy_match_status',
+    signal: policyMatchStatus,
+    defaultValue: 'mixed',
+    options: [['', '全部'], ['matched', '全部吻合'], ['mixed', '至少一個吻合'], ['orphan', '全無吻合'], ['empty', '無目標']],
+  },
+  {
+    id: 'target-status',
+    label: '目標比對',
+    param: 'target_match_status',
+    signal: targetMatchStatus,
+    defaultValue: 'matched_exact',
+    options: [['', '全部'], ['matched_exact', '原名吻合'], ['matched_normalized', '端點 ID 或正規化吻合'], ['orphan', '快照中無對應 VM']],
+  },
+];
 
 function readInitialColumns(): string[] {
   const checked: string[] = [];
@@ -263,15 +157,13 @@ export const exportingFormat = signal<'csv' | 'xlsx' | null>(null);
 
 export const activeFilterCount = computed(() => {
   let count = Object.keys(columnFilters.value).length;
-  if (memberField.value.text.trim() || memberField.value.tags.length) count++;
-  if (psField.value.text.trim() || psField.value.tags.length) count++;
-  if (groupField.value.text.trim() || groupField.value.tags.length) count++;
+  for (const field of [memberField, psField, groupField]) {
+    if (field.value.text.trim() || field.value.tags.length) count++;
+  }
   if (source.value !== 'sdp') {
-    if (objectClass.value) count++;
-    if (principalSource.value) count++;
-    if (accessPolicyType.value) count++;
-    if (policyMatchStatus.value) count++;
-    if (targetMatchStatus.value) count++;
+    for (const filter of SNAPSHOT_FILTERS) {
+      if (filter.signal.value) count++;
+    }
   }
   if (includeItAdmin.value) count++;
   return count;
@@ -311,11 +203,23 @@ export function enqueueProfileLookup<T>(work: () => Promise<T>): Promise<T> {
   return next;
 }
 
-export async function api<T = unknown>(path: string, params?: URLSearchParams, options?: RequestInit): Promise<T> {
+async function readErrorMessage(response: Response, fallback: string): Promise<string> {
+  try {
+    const payload = (await response.json()) as { error?: unknown };
+    if (typeof payload?.error === 'string' && payload.error) return payload.error;
+  } catch { /* 非 JSON 回應（例如 502／504 代理頁面）改用狀態碼回退訊息。 */ }
+  return `${fallback}（HTTP ${response.status}）`;
+}
+
+async function apiFetch(
+  path: string,
+  params?: URLSearchParams,
+  options?: RequestInit,
+): Promise<{ response: Response; abortSignal: AbortSignal | undefined }> {
   const needsSession = path !== '/api/session' && path !== '/api/session/login';
-  const signal = needsSession ? explorerRequests?.signal : undefined;
-  if (needsSession && !signal) throw new Error(EXPIRED_SESSION);
-  const requestSignal = signal && options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
+  const abortSignal = needsSession ? explorerRequests?.signal : undefined;
+  if (needsSession && !abortSignal) throw new Error(EXPIRED_SESSION);
+  const requestSignal = abortSignal && options?.signal ? AbortSignal.any([abortSignal, options.signal]) : abortSignal;
   const headers = new Headers(options?.headers);
   if (localOperations.value) headers.set('X-SDP-Request', '1');
   const response = await fetch(path + (params?.size ? '?' + params : ''), {
@@ -324,23 +228,57 @@ export async function api<T = unknown>(path: string, params?: URLSearchParams, o
     credentials: 'same-origin',
     signal: requestSignal,
   });
-  signal?.throwIfAborted();
+  abortSignal?.throwIfAborted();
   if (response.status === 401 && needsSession) {
     showLogin(EXPIRED_SESSION);
     throw new Error(EXPIRED_SESSION);
   }
-  const data = (await response.json()) as T & { error?: string };
-  signal?.throwIfAborted();
-  if (!response.ok) throw new Error(data.error ?? '請求失敗');
+  return { response, abortSignal };
+}
+
+export async function api<T = unknown>(path: string, params?: URLSearchParams, options?: RequestInit): Promise<T> {
+  const { response, abortSignal } = await apiFetch(path, params, options);
+  if (!response.ok) {
+    const message = await readErrorMessage(response, '請求失敗');
+    abortSignal?.throwIfAborted();
+    throw new Error(message);
+  }
+  const data = (await response.json()) as T;
+  abortSignal?.throwIfAborted();
   return data;
 }
 
-export function postJson<T = unknown>(path: string, body: unknown): Promise<T> {
+export function postJson<T = unknown>(
+  path: string,
+  body: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<T> {
   return api<T>(path, undefined, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...extraHeaders },
     body: JSON.stringify(body),
   });
+}
+
+function closeAllDialogs() {
+  roleDialogState.value = null;
+  filterDialogColumn.value = null;
+  memberNamesDialogState.value = null;
+  statusDialogAccount.value = null;
+  sdpEditRow.value = null;
+}
+
+function resetSearchFields() {
+  memberField.value = emptySearchField();
+  psField.value = emptySearchField();
+  groupField.value = emptySearchField();
+}
+
+function clearQueryResults(message: string) {
+  queryStatusText.value = message;
+  accountRows.value = [];
+  totalAccounts.value = 0;
+  pageCount.value = 1;
 }
 
 export function showLogin(message = '') {
@@ -370,20 +308,12 @@ export function showLogin(message = '') {
     statusRuns.value = [];
     summaryData.value = null;
     collectionProgress.value = null;
-    accountRows.value = [];
-    totalAccounts.value = 0;
+    clearQueryResults('');
     page.value = 1;
-    pageCount.value = 1;
     columnFilters.value = {};
     sortDir.value = 'asc';
-    memberField.value = { text: '', mode: 'like', tags: [] };
-    psField.value = { text: '', mode: 'like', tags: [] };
-    groupField.value = { text: '', mode: 'like', tags: [] };
-    roleDialogState.value = null;
-    filterDialogColumn.value = null;
-    memberNamesDialogState.value = null;
-    statusDialogAccount.value = null;
-    sdpEditRow.value = null;
+    resetSearchFields();
+    closeAllDialogs();
     sdpRows.value = [];
     sdpProfiles.value = {};
     sdpStatusText.value = '';
@@ -391,32 +321,32 @@ export function showLogin(message = '') {
   });
 }
 
-function waitWhileHidden(signal: AbortSignal): Promise<void> {
+function waitWhileHidden(abortSignal: AbortSignal): Promise<void> {
   if (!document.hidden) return Promise.resolve();
   return new Promise(resolve => {
     const done = () => {
       document.removeEventListener('visibilitychange', onVisible);
-      signal.removeEventListener('abort', done);
+      abortSignal.removeEventListener('abort', done);
       resolve();
     };
     const onVisible = () => { if (!document.hidden) done(); };
     document.addEventListener('visibilitychange', onVisible);
-    signal.addEventListener('abort', done, { once: true });
+    abortSignal.addEventListener('abort', done, { once: true });
   });
 }
 
-async function pollCollection(signal: AbortSignal) {
+async function pollCollection(abortSignal: AbortSignal) {
   let lastRun: CollectionProgress | null = null;
-  while (!signal.aborted) {
-    await waitWhileHidden(signal);
-    if (signal.aborted) return;
+  while (!abortSignal.aborted) {
+    await waitWhileHidden(abortSignal);
+    if (abortSignal.aborted) return;
     try {
       const { progress, now } = await api<{ progress: CollectionProgress | null; now: number }>(
         '/api/status',
         new URLSearchParams({ progress: '1' }),
         { signal: AbortSignal.timeout(8000) },
       );
-      if (signal.aborted) return;
+      if (abortSignal.aborted) return;
       collectionProgress.value = progress ? { progress, now, error: '' } : null;
       const finished = Boolean(progress && progress.status !== 'RUNNING');
       if (lastRun?.status === 'RUNNING' && (finished || lastRun.startedAt !== progress?.startedAt)) {
@@ -424,13 +354,13 @@ async function pollCollection(signal: AbortSignal) {
       }
       lastRun = progress;
     } catch {
-      if (signal.aborted) return;
+      if (abortSignal.aborted) return;
       collectionProgress.value = { progress: null, now: Date.now(), error: '暫時無法取得採集進度，正在重新連線' };
     }
     await new Promise<void>(resolve => {
-      const timer = setTimeout(() => { signal.removeEventListener('abort', done); resolve(); }, 3000);
+      const timer = setTimeout(() => { abortSignal.removeEventListener('abort', done); resolve(); }, 3000);
       const done = () => { clearTimeout(timer); resolve(); };
-      signal.addEventListener('abort', done, { once: true });
+      abortSignal.addEventListener('abort', done, { once: true });
     });
   }
 }
@@ -496,7 +426,7 @@ export async function refreshStatus() {
     });
   } catch (error) {
     if (version === statusVersion) {
-      scheduleStatusText.value = error instanceof Error ? error.message : '無法取得狀態';
+      scheduleStatusText.value = errorMessage(error, '無法取得狀態');
     }
   }
 }
@@ -516,11 +446,9 @@ export function buildQueryParams(): URLSearchParams {
   addSearch('group', groupField.value);
   params.set('source', source.value);
   if (source.value !== 'sdp') {
-    if (objectClass.value) params.set('object_class', objectClass.value);
-    if (principalSource.value) params.set('principal_source', principalSource.value);
-    if (accessPolicyType.value) params.set('access_policy_type', accessPolicyType.value);
-    if (policyMatchStatus.value) params.set('policy_match_status', policyMatchStatus.value);
-    if (targetMatchStatus.value) params.set('target_match_status', targetMatchStatus.value);
+    for (const filter of SNAPSHOT_FILTERS) {
+      if (filter.signal.value) params.set(filter.param, filter.signal.value);
+    }
   }
   params.set('page_size', pageSize.value);
   if (includeItAdmin.value) params.set('include_it_admin', '1');
@@ -533,12 +461,7 @@ export function buildQueryParams(): URLSearchParams {
 export async function runQuery() {
   const version = ++queryVersion;
   if (!selectedDatasetId.value) {
-    batch(() => {
-      queryStatusText.value = '目前沒有已完成的快照';
-      accountRows.value = [];
-      totalAccounts.value = 0;
-      pageCount.value = 1;
-    });
+    batch(() => clearQueryResults('目前沒有已完成的快照'));
     return;
   }
   queryStatusText.value = '正在查詢';
@@ -558,12 +481,7 @@ export async function runQuery() {
     });
   } catch (error) {
     if (version !== queryVersion) return;
-    batch(() => {
-      queryStatusText.value = error instanceof Error ? error.message : '查詢失敗';
-      accountRows.value = [];
-      totalAccounts.value = 0;
-      pageCount.value = 1;
-    });
+    batch(() => clearQueryResults(errorMessage(error, '查詢失敗')));
   }
 }
 
@@ -579,7 +497,7 @@ export async function refreshSummary(version = datasetVersion) {
     summaryData.value = data;
   } catch (error) {
     if (version === datasetVersion) {
-      snapshotMessage.value = error instanceof Error ? error.message : '無法載入摘要';
+      snapshotMessage.value = errorMessage(error, '無法載入摘要');
     }
   }
 }
@@ -619,7 +537,7 @@ export async function loadSDP() {
       if (missing) sdpStatusText.value = `共 ${rows.length} 筆申請配對，部分人員資料暫不可用，可重新載入。`;
     }
   } catch (error) {
-    if (version === sdpVersion) sdpStatusText.value = error instanceof Error ? error.message : '載入失敗';
+    if (version === sdpVersion) sdpStatusText.value = errorMessage(error, '載入失敗');
   }
 }
 
@@ -634,11 +552,7 @@ export async function changeDataset(id: string) {
     selectedDatasetId.value = id;
     page.value = 1;
     columnFilters.value = {};
-    roleDialogState.value = null;
-    filterDialogColumn.value = null;
-    memberNamesDialogState.value = null;
-    statusDialogAccount.value = null;
-    sdpEditRow.value = null;
+    closeAllDialogs();
     if (selected && !selected.diagnostics?.principalSourceRecorded) principalSource.value = '';
     snapshotMessage.value = notes.join(' ');
     datasetResetSeq.value += 1;
@@ -651,7 +565,7 @@ export async function changeDataset(id: string) {
 }
 
 export async function loadDatasets(preferredId = selectedDatasetId.value) {
-  const signal = explorerRequests?.signal;
+  const abortSignal = explorerRequests?.signal;
   try {
     const { datasets: list } = await api<{ datasets: DatasetRow[] }>('/api/datasets');
     let nextId = preferredId;
@@ -662,39 +576,35 @@ export async function loadDatasets(preferredId = selectedDatasetId.value) {
     datasets.value = list;
     await changeDataset(nextId);
   } catch (error) {
-    if (!signal?.aborted) {
-      queryStatusText.value = error instanceof Error ? error.message : '無法載入快照清單';
+    if (!abortSignal?.aborted) {
+      queryStatusText.value = errorMessage(error, '無法載入快照清單');
     }
   }
 }
 
 export async function exportQuery(format: 'csv' | 'xlsx') {
   const snapshot = selectedDatasetId.value;
+  const sessionSignal = explorerRequests?.signal;
   exportingFormat.value = format;
   try {
-    const headers: Record<string, string> = localOperations.value ? { 'X-SDP-Request': '1' } : {};
-    const response = await fetch(`/api/export.${format}?${buildQueryParams()}`, {
-      headers,
-      credentials: 'same-origin',
-      signal: getExplorerSignal(),
-    });
+    const { response, abortSignal } = await apiFetch(`/api/export.${format}`, buildQueryParams());
     if (!response.ok) {
-      const payload = (await response.json()) as { error?: string };
-      throw new Error(payload.error || '匯出失敗');
+      const message = await readErrorMessage(response, '匯出失敗');
+      abortSignal?.throwIfAborted();
+      throw new Error(message);
     }
-    const url = URL.createObjectURL(await response.blob());
+    const blob = await response.blob();
+    abortSignal?.throwIfAborted();
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    const time = new Intl.DateTimeFormat('sv-SE', {
-      dateStyle: 'short',
-      timeStyle: 'medium',
-      timeZone: 'Asia/Taipei',
-    }).format(new Date()).replace(/\D/g, '');
-    link.download = `vmgs_${snapshot}_${time}.${format}`;
+    link.download = `vmgs_${snapshot}_${formatExportTimestamp()}.${format}`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) {
-    queryStatusText.value = error instanceof Error ? error.message : '匯出失敗';
+    if (!sessionSignal?.aborted) {
+      queryStatusText.value = errorMessage(error, '匯出失敗');
+    }
   } finally {
     exportingFormat.value = null;
   }
@@ -706,14 +616,12 @@ export function resetQueryForm() {
     page.value = 1;
     columnFilters.value = {};
     sortDir.value = 'asc';
-    memberField.value = { text: '', mode: 'like', tags: [] };
-    psField.value = { text: '', mode: 'like', tags: [] };
-    groupField.value = { text: '', mode: 'like', tags: [] };
-    objectClass.value = '';
-    principalSource.value = selected && !selected.diagnostics?.principalSourceRecorded ? '' : 'ActiveDirectory';
-    accessPolicyType.value = 'Remote Desktop Access';
-    policyMatchStatus.value = 'mixed';
-    targetMatchStatus.value = 'matched_exact';
+    resetSearchFields();
+    for (const filter of SNAPSHOT_FILTERS) {
+      filter.signal.value = filter.param === 'principal_source' && selected && !selected.diagnostics?.principalSourceRecorded
+        ? ''
+        : filter.defaultValue;
+    }
     includeItAdmin.value = false;
   });
   void runQuery();

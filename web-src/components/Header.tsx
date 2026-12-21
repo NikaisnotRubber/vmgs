@@ -5,6 +5,7 @@ import {
   changeDataset,
   datasets,
   displayValues,
+  errorMessage,
   fmt,
   loadDatasets,
   loadSDP,
@@ -34,6 +35,13 @@ const NAV_ITEMS: { id: PanelId; label: string }[] = [
   { id: 'sdp', label: 'SDP 申請' },
 ];
 
+const SUMMARY_PILLS: readonly { key: string; label: string; className?: string }[] = [
+  { key: 'policies', label: 'Roles' },
+  { key: 'servers', label: 'Servers' },
+  { key: 'members', label: 'Members' },
+  { key: 'orphan_targets', label: 'Orphan Targets', className: 'pill-danger' },
+];
+
 export function Header() {
   const isExplorer = sessionView.value === 'explorer';
   const session = sessionStatus.value;
@@ -49,7 +57,7 @@ export function Header() {
       await api('/api/session/logout', undefined, { method: 'POST' });
       showLogin('已登出');
     } catch (error) {
-      logoutStatusText.value = error instanceof Error ? error.message : '登出失敗';
+      logoutStatusText.value = errorMessage(error, '登出失敗');
     } finally {
       loggingOut.value = false;
     }
@@ -123,22 +131,12 @@ export function Header() {
         <div class="summary-strip">
           <div class="shell summary-strip-inner">
             <dl class="summary top-summary" id="top-summary">
-              <div class="pill">
-                <dt>Roles</dt>
-                <dd class="mono">{String(summary.policies ?? '-')}</dd>
-              </div>
-              <div class="pill">
-                <dt>Servers</dt>
-                <dd class="mono">{String(summary.servers ?? '-')}</dd>
-              </div>
-              <div class="pill">
-                <dt>Members</dt>
-                <dd class="mono">{String(summary.members ?? '-')}</dd>
-              </div>
-              <div class="pill pill-danger">
-                <dt>Orphan Targets</dt>
-                <dd class="mono">{String(summary.orphan_targets ?? '-')}</dd>
-              </div>
+              {SUMMARY_PILLS.map(pill => (
+                <div key={pill.key} class={pill.className ? `pill ${pill.className}` : 'pill'}>
+                  <dt>{pill.label}</dt>
+                  <dd class="mono">{String(summary[pill.key] ?? '-')}</dd>
+                </div>
+              ))}
               {sdpCount !== null && (
                 <div class="pill pill-warn">
                   <dt>SDP 申請（未開通）</dt>

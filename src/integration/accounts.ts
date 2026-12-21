@@ -1,8 +1,9 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { array, bool, choice, identifier, object } from './validation.ts';
+import * as v from 'valibot';
+import { serviceAccountsConfigSchema } from './schemas.ts';
+import type { ServiceAccountScope } from './schemas.ts';
 
-const scopes = ['snapshot:read', 'directory:read', 'people:read', 'sdp:read'] as const;
-export type Scope = typeof scopes[number];
+export type Scope = ServiceAccountScope;
 export type ServiceAccount = {
   id: string;
   digest: Buffer;
@@ -15,20 +16,16 @@ export type ServiceAccount = {
 export function serviceAccounts(config?: string): ServiceAccount[] {
   if (!config) return [];
   try {
-    const accounts = array(JSON.parse(config), 'accounts', (entry, field) => {
-      const item = object(entry, ['id','token_sha256','scopes','datasets','expires_at','revoked'], field);
-      const id = identifier(item.id, field + '.id');
-      const digest = identifier(item.token_sha256, field + '.token_sha256');
-      if (!/^[a-z0-9_.-]{1,64}$/i.test(id) || !/^[a-f0-9]{64}$/i.test(digest)) throw new Error();
-      if (!Array.isArray(item.datasets) || item.datasets.some(name => typeof name !== 'string' || !/^snapshot-[1-9]\d{0,18}$/.test(name) || BigInt(name.slice(9)) > 9223372036854775807n)) throw new Error();
-      const expiresAt = Date.parse(identifier(item.expires_at, field + '.expires_at'));
-      if (!Number.isFinite(expiresAt)) throw new Error();
-      return { id, digest: Buffer.from(digest,'hex'), scopes: new Set(array(item.scopes, field + '.scopes', (value, field) => choice(value, scopes, field),4)),
-        datasets: new Set<string>(item.datasets), expiresAt, revoked: bool(item.revoked,false,field + '.revoked') };
-    }, 100);
-    if (new Set(accounts.map(account => account.id)).size !== accounts.length ||
-        new Set(accounts.map(account => account.digest.toString('hex'))).size !== accounts.length) throw new Error();
-    return accounts;
+    const raw: unknown = JSON.parse(config);
+    const parsed = v.parse(serviceAccountsConfigSchema, raw);
+    return parsed.map(item => ({
+      id: item.id,
+      digest: Buffer.from(item.token_sha256, 'hex'),
+      scopes: new Set(item.scopes),
+      datasets: new Set(item.datasets),
+      expiresAt: item.expires_at,
+      revoked: item.revoked,
+    }));
   } catch {
     throw new Error('DDP_INTEGRATION_ACCOUNTS 的服務帳號設定無效');
   }

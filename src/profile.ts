@@ -37,14 +37,23 @@ function htmlText(fragment: string) {
   }).replace(/\s+/g, ' ').trim();
 }
 
-export async function directoryProfile(pool: Pool, snapshot: string, name: string, domain: string, base: URL, source = 'snapshot'): Promise<Profile | null> {
+export async function directoryProfile(
+  pool: Pool,
+  snapshot: string,
+  name: string,
+  domain: string,
+  base: URL,
+  source = 'snapshot',
+  signal?: AbortSignal,
+): Promise<Profile | null> {
+  if (signal?.aborted) return null;
   const { rows } = await pool.query<{ username: string }>(`SELECT DISTINCT ${source === 'sdp' ? 'account AS username FROM v_sdp_request' : 'username FROM v_vm_user'}
     WHERE snapshot_id=$1 AND user_key=$2`, [snapshot, (
       name.includes('\\') ? name : domain + '\\' + name
     ).toLowerCase()]);
   const account = rows[0]?.username;
   if (!account || (name.includes('\\') && !name.toLowerCase().startsWith(domain.toLowerCase() + '\\'))) return null;
-  const result = await lookupDirectory(account, domain, base);
+  const result = await lookupDirectory(account, domain, base, signal);
   return result.status === 'ok' ? { ...result.data, account } : null;
 }
 

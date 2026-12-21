@@ -5,6 +5,7 @@ import { database, integrationDatabase, migrate } from './db.ts';
 import { serviceAccounts } from './integration/accounts.ts';
 import { createApp } from './http.ts';
 import { createRpc, RdpCollector, resolveVM } from './rpc.ts';
+import { AD_NAME_PATTERN } from './schemas.ts';
 import { Sessions } from './session.ts';
 import type { Credentials } from './session.ts';
 import { collectSources, runSnapshot } from './snapshot.ts';
@@ -56,7 +57,7 @@ function collect(scheduledFor: string | null, credentials: Credentials, progress
 }
 
 async function main() {
-  if (enabled && (!/^[a-z0-9_.-]+$/i.test(domain) || !isIPv4(dc))) {
+  if (enabled && (!AD_NAME_PATTERN.test(domain) || !isIPv4(dc))) {
     throw new Error('請設定 AD 網域和網域控制站 IPv4 位址');
   }
   const sessions = enabled ? new Sessions() : undefined;

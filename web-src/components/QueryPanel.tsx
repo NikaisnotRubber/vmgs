@@ -2,11 +2,9 @@ import { batch, signal } from 'hono/jsx/signal';
 import type { Signal } from 'hono/jsx/signal';
 import { bindTableSelection } from '../table-selection.ts';
 import {
-  accessPolicyType,
   accountKeys,
   accountRows,
   activeFilterCount,
-  api,
   badgeTone,
   cellValue,
   columnFilters,
@@ -24,14 +22,12 @@ import {
   memberField,
   memberNamesDialogState,
   monoKeys,
-  objectClass,
   optionalKeys,
   optionsOpen,
   page,
   pageCount,
   pageSize,
-  policyMatchStatus,
-  principalSource,
+  postJson,
   profileEnabled,
   psField,
   queryStatusText,
@@ -40,10 +36,10 @@ import {
   roleDialogState,
   runQuery,
   selectedDatasetId,
+  SNAPSHOT_FILTERS,
   sortDir,
   source,
   statusDialogAccount,
-  targetMatchStatus,
   toggleOptionalColumn,
   totalAccounts,
   visibleCols,
@@ -51,7 +47,14 @@ import {
 } from '../store.ts';
 import type { SearchFieldState } from '../store.ts';
 import type { AccountGroupRow, GrantRelation, MatchMode, ProfileData, SourceKind } from '../types.ts';
+import { StatusBadge } from './DataTable.tsx';
 import { ChevronIcon, DownloadIcon } from './Icons.tsx';
+
+const EXPORT_FORMATS: readonly { format: 'csv' | 'xlsx'; label: string }[] = [
+  { format: 'csv', label: '匯出 CSV' },
+  { format: 'xlsx', label: '匯出 XLSX' },
+];
+let memberNamesKey = 0;
 
 function splitTerms(value: string): string[] {
   return value.split(/[,，\n]/).map(part => part.trim()).filter(Boolean);
@@ -65,13 +68,16 @@ function mergeTags(existing: string[], additions: string[]): string[] {
   return next;
 }
 
+function splitInputToTags(cur: SearchFieldState, rawText: string, all = false): SearchFieldState {
+  const parts = rawText.split(/[,，\n]/);
+  const tail = all ? '' : (parts.pop() ?? '');
+  return { ...cur, text: tail, tags: mergeTags(cur.tags, splitTerms(parts.join(','))) };
+}
+
 function commitField(fieldSignal: Signal<SearchFieldState>, all = false) {
   const cur = fieldSignal.peek();
   if (cur.mode !== 'multi') return;
-  const parts = cur.text.split(/[,，\n]/);
-  const tail = all ? '' : (parts.pop() ?? '');
-  const tags = mergeTags(cur.tags, splitTerms(parts.join(',')));
-  fieldSignal.value = { ...cur, text: tail, tags };
+  fieldSignal.value = splitInputToTags(cur, cur.text, all);
 }
 
 function SearchField({
@@ -109,13 +115,9 @@ function SearchField({
     const input = event.currentTarget as HTMLInputElement;
     const prev = fieldSignal.peek();
     const isComposing = (event as InputEvent).isComposing;
-    if (prev.mode === 'multi' && !isComposing && /[,，\n]/.test(input.value)) {
-      const parts = input.value.split(/[,，\n]/);
-      const tail = parts.pop() ?? '';
-      fieldSignal.value = { ...prev, text: tail, tags: mergeTags(prev.tags, splitTerms(parts.join(','))) };
-    } else {
-      fieldSignal.value = { ...prev, text: input.value };
-    }
+    fieldSignal.value = prev.mode === 'multi' && !isComposing && /[,，\n]/.test(input.value)
+      ? splitInputToTags(prev, input.value)
+      : { ...prev, text: input.value };
   };
 
   const onPaste = (event: ClipboardEvent) => {
@@ -194,11 +196,7 @@ function ProfileDisclosure({ account }: { account: AccountGroupRow }) {
       state.value = 'loading';
       try {
         const path = account.relations.some(row => row.record_source === 'snapshot') ? '/api/snapshot/users' : '/api/sdp/users';
-        const { users } = await api<{ users: Record<string, ProfileData | null> }>(path, undefined, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ dataset, accounts: [account.user_key] }),
-        });
+        const { users } = await postJson<{ users: Record<string, ProfileData | null> }>(path, { dataset, accounts: [account.user_key] });
         if (dataset !== selectedDatasetId.peek()) return;
         const found = users[account.user_key];
         if (!found) throw new Error('人員資料暫不可用。');
@@ -259,6 +257,10 @@ interface GroupedRowModel {
   cellTexts: string[];
 }
 
+function readField(record: object, key: string): unknown {
+  return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
+}
+
 function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: GroupedRowModel[]; copyRows: string[][] } {
   const rows: GroupedRowModel[] = [];
   const copyRows: string[][] = [];
@@ -278,10 +280,10 @@ function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: 
       const unmatched = rels.every(r => !r.matched);
       const vmDisplay = rels[0].ps_computer_name ?? rels[0].target_server_raw ?? '';
       const combined = (k: string) =>
-        [...new Set(rels.map(r => r[k]).filter(v => v != null))].map(v => displayValues[String(v)] ?? String(v)).join(', ');
+        [...new Set(rels.map(r => readField(r, k)).filter(v => v != null))].map(v => displayValues[String(v)] ?? String(v)).join(', ');
       const cellTexts = keys.map(k => {
         if ((accountKeys as readonly string[]).includes(k)) {
-          const val = account[k];
+          const val = readField(account, k);
           if (Array.isArray(val)) return val.join(', ');
           if (k === 'sdp_updated_at' || k === 'reinstated_time') return fmt(val);
           return cellValue(val);
@@ -306,19 +308,12 @@ function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: 
   return { rows, copyRows };
 }
 
-function singleRawValue(relations: GrantRelation[], key: string): string | null {
+function singleRawValue(relations: GrantRelation[], key: 'policy_match_status' | 'target_match_status' | 'record_source'): string | null {
   const uniq = [...new Set(relations.map(r => r[key]).filter(v => v != null))];
   return uniq.length === 1 ? String(uniq[0]) : null;
 }
 
-export function QueryPanel() {
-  const keys = visibleCols.value;
-  const accounts = accountRows.value;
-  const { rows: groupedRows, copyRows } = buildGroupedRows(accounts, keys);
-  const filters = columnFilters.value;
-  const currentSort = sortDir.value;
-  const currentPage = page.value;
-  const maxPage = pageCount.value;
+function QueryForm() {
   const total = totalAccounts.value;
   const sdpOnly = source.value === 'sdp';
   const showOptions = optionsOpen.value;
@@ -337,6 +332,157 @@ export function QueryPanel() {
     void runQuery();
   };
 
+  return (
+    <div class="card filter-card">
+      <div class="sr-only"><h2 id="query-title">授權查詢</h2></div>
+      <search>
+        <form id="query-form" aria-labelledby="query-title" onSubmit={onSubmit}>
+          <div class="search-grid">
+            <SearchField id="filter-member" label={labels.member_name} placeholder="輸入帳號…" fieldSignal={memberField} />
+            <SearchField id="filter-ps" label={labels.ps_computer_name} placeholder="例如 VM-APP-" fieldSignal={psField} />
+            <SearchField id="filter-group" label={labels.group_name} placeholder="例如 G-APP-RDP" fieldSignal={groupField} />
+            <div class="search-actions">
+              <button type="submit" class="btn btn-primary">查詢</button>
+              <button type="button" class="btn btn-secondary" onClick={resetQueryForm}>重設</button>
+            </div>
+          </div>
+
+          <div class="options-bar">
+            <div class="options-bar-left">
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                aria-expanded={String(showOptions)}
+                onClick={() => { optionsOpen.value = !optionsOpen.peek(); }}
+              >
+                <ChevronIcon open={showOptions} />
+                <span>選項</span>
+              </button>
+              {activeCount > 0 && (
+                <span class="filter-count-pill" role="status">{`已啟用 ${activeCount} 項篩選`}</span>
+              )}
+            </div>
+
+            <div class="options-bar-right">
+              {total > 0 && EXPORT_FORMATS.map(({ format, label }) => (
+                <button
+                  key={format}
+                  id={format}
+                  type="button"
+                  class="btn btn-secondary btn-sm"
+                  disabled={exporting === format}
+                  onClick={() => void exportQuery(format)}
+                >
+                  <DownloadIcon />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {showOptions && (
+            <div class="advanced-panel">
+              <div class="filters">
+                {isLocal && (
+                  <div class="field" id="source-field">
+                    <label for="source">資料來源</label>
+                    <select
+                      id="source"
+                      value={source.value}
+                      onChange={(event: Event) => {
+                        const next = (event.currentTarget as HTMLSelectElement).value as SourceKind;
+                        batch(() => {
+                          source.value = next;
+                          columnFilters.value = {};
+                          page.value = 1;
+                        });
+                        void runQuery();
+                        void refreshSummary();
+                      }}
+                    >
+                      <option value="all">全部（快照＋SDP 申請）</option>
+                      <option value="snapshot">Role／掃描快照</option>
+                      <option value="sdp">SDP 申請（未開通）</option>
+                    </select>
+                  </div>
+                )}
+                {SNAPSHOT_FILTERS.map(filter => (
+                  <div key={filter.id} class="field">
+                    <label for={filter.id}>{filter.label}</label>
+                    <select
+                      id={filter.id}
+                      disabled={sdpOnly}
+                      value={filter.signal.value}
+                      onChange={(e: Event) => { filter.signal.value = (e.currentTarget as HTMLSelectElement).value; }}
+                    >
+                      {filter.options.map(([value, label]) => (
+                        <option key={value} value={value}>{label}</option>
+                      ))}
+                    </select>
+                  </div>
+                ))}
+                <div class="field">
+                  <label for="page-size">每頁帳號數</label>
+                  <select
+                    id="page-size"
+                    value={pageSize.value}
+                    onChange={(e: Event) => {
+                      batch(() => {
+                        pageSize.value = (e.currentTarget as HTMLSelectElement).value;
+                        page.value = 1;
+                      });
+                      void runQuery();
+                    }}
+                  >
+                    <option value="25">25</option>
+                    <option value="50">50</option>
+                    <option value="100">100</option>
+                  </select>
+                </div>
+              </div>
+
+              <label class="check admin-check">
+                <input
+                  type="checkbox"
+                  checked={includeItAdmin.value}
+                  onChange={(e: Event) => { includeItAdmin.value = (e.currentTarget as HTMLInputElement).checked; }}
+                />
+                <span>包含 DDP-IT-ADMIN 與 TRA 開頭的 Role</span>
+              </label>
+
+              <fieldset id="column-options" class="column-fieldset">
+                <legend>顯示其他結果欄位</legend>
+                {optionalKeys.map(key => (
+                  <label key={key} class="check">
+                    <input
+                      type="checkbox"
+                      id={`column-${key}`}
+                      checked={visibleOptionalCols.value.includes(key)}
+                      onChange={(e: Event) => toggleOptionalColumn(key, (e.currentTarget as HTMLInputElement).checked)}
+                    />
+                    <span>{labels[key] ?? key}</span>
+                  </label>
+                ))}
+              </fieldset>
+            </div>
+          )}
+        </form>
+      </search>
+    </div>
+  );
+}
+
+function QueryResultsTable() {
+  const keys = visibleCols.value;
+  const accounts = accountRows.value;
+  const { rows: groupedRows, copyRows } = buildGroupedRows(accounts, keys);
+  const filters = columnFilters.value;
+  const currentSort = sortDir.value;
+  const currentPage = page.value;
+  const maxPage = pageCount.value;
+  const total = totalAccounts.value;
+  const isLocal = localOperations.value;
+
   const toggleSort = () => {
     batch(() => {
       sortDir.value = sortDir.peek() === 'asc' ? 'desc' : 'asc';
@@ -352,212 +498,8 @@ export function QueryPanel() {
 
   const tableRef = bindTableSelection(() => copyRows);
 
-  let memberNamesKey = 0;
-
   return (
-    <section id="query" class="panel-stack" aria-labelledby="query-title">
-      <div class="card filter-card">
-        <div class="sr-only"><h2 id="query-title">授權查詢</h2></div>
-        <search>
-          <form id="query-form" aria-labelledby="query-title" onSubmit={onSubmit}>
-            <div class="search-grid">
-              <SearchField id="filter-member" label={labels.member_name} placeholder="輸入帳號…" fieldSignal={memberField} />
-              <SearchField id="filter-ps" label={labels.ps_computer_name} placeholder="例如 VM-APP-" fieldSignal={psField} />
-              <SearchField id="filter-group" label={labels.group_name} placeholder="例如 G-APP-RDP" fieldSignal={groupField} />
-              <div class="search-actions">
-                <button type="submit" class="btn btn-primary">查詢</button>
-                <button type="button" class="btn btn-secondary" onClick={resetQueryForm}>重設</button>
-              </div>
-            </div>
-
-            <div class="options-bar">
-              <div class="options-bar-left">
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-sm"
-                  aria-expanded={String(showOptions)}
-                  onClick={() => { optionsOpen.value = !optionsOpen.peek(); }}
-                >
-                  <ChevronIcon open={showOptions} />
-                  <span>選項</span>
-                </button>
-                {activeCount > 0 && (
-                  <span class="filter-count-pill" role="status">{`已啟用 ${activeCount} 項篩選`}</span>
-                )}
-              </div>
-
-              <div class="options-bar-right">
-                {total > 0 && (
-                  <>
-                    <button
-                      id="csv"
-                      type="button"
-                      class="btn btn-secondary btn-sm"
-                      disabled={exporting === 'csv'}
-                      onClick={() => void exportQuery('csv')}
-                    >
-                      <DownloadIcon />
-                      <span>匯出 CSV</span>
-                    </button>
-                    <button
-                      id="xlsx"
-                      type="button"
-                      class="btn btn-secondary btn-sm"
-                      disabled={exporting === 'xlsx'}
-                      onClick={() => void exportQuery('xlsx')}
-                    >
-                      <DownloadIcon />
-                      <span>匯出 XLSX</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {showOptions && (
-              <div class="advanced-panel">
-                <div class="filters">
-                  {isLocal && (
-                    <div class="field" id="source-field">
-                      <label for="source">資料來源</label>
-                      <select
-                        id="source"
-                        value={source.value}
-                        onChange={(event: Event) => {
-                          const next = (event.currentTarget as HTMLSelectElement).value as SourceKind;
-                          batch(() => {
-                            source.value = next;
-                            columnFilters.value = {};
-                            page.value = 1;
-                          });
-                          void runQuery();
-                          void refreshSummary();
-                        }}
-                      >
-                        <option value="all">全部（快照＋SDP 申請）</option>
-                        <option value="snapshot">Role／掃描快照</option>
-                        <option value="sdp">SDP 申請（未開通）</option>
-                      </select>
-                    </div>
-                  )}
-                  <div class="field">
-                    <label for="object-class">RDP 直接成員類型</label>
-                    <select
-                      id="object-class"
-                      disabled={sdpOnly}
-                      value={objectClass.value}
-                      onChange={(e: Event) => { objectClass.value = (e.currentTarget as HTMLSelectElement).value; }}
-                    >
-                      <option value="">全部</option>
-                      <option value="GROUP">群組</option>
-                      <option value="USER">使用者</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="principal-source">PrincipalSource</label>
-                    <select
-                      id="principal-source"
-                      disabled={sdpOnly}
-                      value={principalSource.value}
-                      onChange={(e: Event) => { principalSource.value = (e.currentTarget as HTMLSelectElement).value; }}
-                    >
-                      <option value="">全部</option>
-                      <option value="ActiveDirectory">ActiveDirectory</option>
-                      <option value="Local">Local</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="access-role-type">Access Role Type</label>
-                    <select
-                      id="access-role-type"
-                      disabled={sdpOnly}
-                      value={accessPolicyType.value}
-                      onChange={(e: Event) => { accessPolicyType.value = (e.currentTarget as HTMLSelectElement).value; }}
-                    >
-                      <option value="">全部</option>
-                      <option value="Remote Desktop Access">Remote Desktop Access</option>
-                      <option value="Overlay Network Access">Overlay Network Access</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="policy-status">Policy 全部目標比對</label>
-                    <select
-                      id="policy-status"
-                      disabled={sdpOnly}
-                      value={policyMatchStatus.value}
-                      onChange={(e: Event) => { policyMatchStatus.value = (e.currentTarget as HTMLSelectElement).value; }}
-                    >
-                      <option value="">全部</option>
-                      <option value="matched">全部吻合</option>
-                      <option value="mixed">至少一個吻合</option>
-                      <option value="orphan">全無吻合</option>
-                      <option value="empty">無目標</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="target-status">目標比對</label>
-                    <select
-                      id="target-status"
-                      disabled={sdpOnly}
-                      value={targetMatchStatus.value}
-                      onChange={(e: Event) => { targetMatchStatus.value = (e.currentTarget as HTMLSelectElement).value; }}
-                    >
-                      <option value="">全部</option>
-                      <option value="matched_exact">原名吻合</option>
-                      <option value="matched_normalized">端點 ID 或正規化吻合</option>
-                      <option value="orphan">快照中無對應 VM</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="page-size">每頁帳號數</label>
-                    <select
-                      id="page-size"
-                      value={pageSize.value}
-                      onChange={(e: Event) => {
-                        batch(() => {
-                          pageSize.value = (e.currentTarget as HTMLSelectElement).value;
-                          page.value = 1;
-                        });
-                        void runQuery();
-                      }}
-                    >
-                      <option value="25">25</option>
-                      <option value="50">50</option>
-                      <option value="100">100</option>
-                    </select>
-                  </div>
-                </div>
-
-                <label class="check admin-check">
-                  <input
-                    type="checkbox"
-                    checked={includeItAdmin.value}
-                    onChange={(e: Event) => { includeItAdmin.value = (e.currentTarget as HTMLInputElement).checked; }}
-                  />
-                  <span>包含 DDP-IT-ADMIN 與 TRA 開頭的 Role</span>
-                </label>
-
-                <fieldset id="column-options" class="column-fieldset">
-                  <legend>顯示其他結果欄位</legend>
-                  {optionalKeys.map(key => (
-                    <label key={key} class="check">
-                      <input
-                        type="checkbox"
-                        id={`column-${key}`}
-                        checked={visibleOptionalCols.value.includes(key)}
-                        onChange={(e: Event) => toggleOptionalColumn(key, (e.currentTarget as HTMLInputElement).checked)}
-                      />
-                      <span>{labels[key] ?? key}</span>
-                    </label>
-                  ))}
-                </fieldset>
-              </div>
-            )}
-          </form>
-        </search>
-      </div>
-
-      <div class="card table-card">
+    <div class="card table-card">
         <div class="table-region" role="region" aria-labelledby="query-caption" tabIndex={0}>
           <table id="query-table" ref={tableRef}>
             <caption id="query-caption">Policy 與 Windows RDP 授權</caption>
@@ -644,7 +586,7 @@ export function QueryPanel() {
                                   {item.account.status}
                                 </button>
                               ) : (
-                                <span class={`badge badge-${tone || 'muted'} mono`}>{item.account.status}</span>
+                                <StatusBadge raw={item.account.status} fallbackTone="muted" className="mono" />
                               )}
                             </td>
                           );
@@ -711,15 +653,10 @@ export function QueryPanel() {
                       const rawSingle = (key === 'policy_match_status' || key === 'target_match_status' || key === 'record_source')
                         ? singleRawValue(item.relations, key)
                         : null;
-                      const tone = rawSingle ? badgeTone(rawSingle) : '';
 
                       return (
                         <td key={key} class={classes} title={text || undefined}>
-                          {tone && text ? (
-                            <span class={`badge badge-${tone}`}>{text}</span>
-                          ) : (
-                            <span>{text || '-'}</span>
-                          )}
+                          <StatusBadge raw={rawSingle} label={text} />
                           {key === 'ps_computer_name' && item.unmatched && (
                             <span class="badge badge-muted unmatched-tag">Role 未命中</span>
                           )}
@@ -747,8 +684,16 @@ export function QueryPanel() {
               <button id="last" type="button" class="btn btn-secondary btn-sm" disabled={currentPage >= maxPage} onClick={() => goToPage(maxPage)}>末頁</button>
             </div>
           )}
-        </footer>
-      </div>
+      </footer>
+    </div>
+  );
+}
+
+export function QueryPanel() {
+  return (
+    <section id="query" class="panel-stack" aria-labelledby="query-title">
+      <QueryForm />
+      <QueryResultsTable />
     </section>
   );
 }

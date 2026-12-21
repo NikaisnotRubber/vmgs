@@ -7,6 +7,10 @@ import type { Account } from './zentera.ts';
 
 const exec = promisify(execFile);
 const sidShape = 'S-\\d+(?:-\\d+){2,}';
+const ALIAS_SID_PATTERN = new RegExp('^\\s*sid:\\s*\\[\\s*(' + sidShape + ')\\s*\\]\\s*$', 'i');
+const DOMAIN_SID_PATTERN = new RegExp('Domain Sid:\\s*(' + sidShape + ')', 'i');
+const SAM_DOMAIN_SID_PATTERN = new RegExp('(?:Domain\\s+)?Sid:\\s*(' + sidShape + ')', 'i');
+const LOOKUP_SID_LINE_PATTERN = new RegExp('^\\s*(' + sidShape + ')\\s+(.+?)\\s+\\(([^)]+)\\)\\s*$', 'i');
 const groupTypes = new Map([
   ['1', 1], ['2', 2], ['4', 4], ['SIDTYPEUSER', 1], ['SID_TYPE_USER', 1],
   ['SIDTYPEGROUP', 2], ['SID_TYPE_DOM_GRP', 2], ['SIDTYPEALIAS', 4], ['SID_TYPE_ALIAS', 4],
@@ -61,20 +65,20 @@ export async function resolveVM(hostKey: string, suffix: string) {
 
 function aliasMembers(raw: string): string[] {
   return [...new Set(raw.trim().split(/\r?\n/).filter(Boolean).map(line => {
-    const match = line.match(new RegExp('^\\s*sid:\\s*\\[\\s*(' + sidShape + ')\\s*\\]\\s*$', 'i'));
+    const match = line.match(ALIAS_SID_PATTERN);
     if (!match) throw new Error('INVALID_ALIAS_RESPONSE');
     return match[1].toUpperCase();
   }))];
 }
 
 function parseDomainSid(raw: string) {
-  const match = raw.match(new RegExp('Domain Sid:\\s*(' + sidShape + ')', 'i'));
+  const match = raw.match(DOMAIN_SID_PATTERN);
   if (!match) throw new Error('INVALID_DOMAIN_SID');
   return match[1].toUpperCase();
 }
 
 function parseSamDomainSid(raw: string) {
-  const match = raw.match(new RegExp('(?:Domain\\s+)?Sid:\\s*(' + sidShape + ')', 'i'));
+  const match = raw.match(SAM_DOMAIN_SID_PATTERN);
   if (!match) throw new Error('INVALID_LOCAL_SID');
   return match[1].toUpperCase();
 }
@@ -121,7 +125,7 @@ export class RdpCollector {
           continue;
         }
         for (const line of response.split(/\r?\n/)) {
-          const match = line.match(new RegExp('^\\s*(' + sidShape + ')\\s+(.+?)\\s+\\(([^)]+)\\)\\s*$', 'i'));
+          const match = line.match(LOOKUP_SID_LINE_PATTERN);
           if (!match) continue;
           const sid = match[1].toUpperCase();
           const type = groupTypes.get(match[3].trim().toUpperCase().replaceAll(' ', '_'));
@@ -135,27 +139,27 @@ export class RdpCollector {
     return sids.map(sid => server.names.get(sid));
   }
 
-  async #getLocalSid(hostKey: string, address: string, adSid: string): Promise<string> {
-    if (/^[a-z0-9_.-]+$/i.test(hostKey)) {
+  async #getLocalSid(server: ServerScan): Promise<string> {
+    if (/^[a-z0-9_.-]+$/i.test(server.hostKey)) {
       try {
-        const sid = parseSamDomainSid(await this.#rpc(address, 'lookupdomain ' + hostKey));
-        if (sid !== adSid) return sid;
+        const sid = parseSamDomainSid(await this.#run(server, server.address, 'lookupdomain ' + server.hostKey));
+        if (sid !== server.adSid) return sid;
       } catch { /* 若目標不支援 SAMR lookupdomain，再嘗試 lsaquery。 */ }
     }
     try {
-      const sid = parseDomainSid(await this.#rpc(address, 'lsaquery'));
-      return sid === adSid ? '' : sid;
+      const sid = parseDomainSid(await this.#run(server, server.address, 'lsaquery'));
+      return sid === server.adSid ? '' : sid;
     } catch {
       return '';
     }
   }
 
   async scan(hostKey: string, address: string, adSid: string): Promise<ServerScan> {
-    const localSid = await this.#getLocalSid(hostKey, address, adSid);
     const server: ServerScan = {
-      hostKey, address, localSid, adSid, principals: [], issues: [], names: new Map(),
+      hostKey, address, localSid: '', adSid, principals: [], issues: [], names: new Map(),
       timeout: Date.now() + 90_000,
     };
+    server.localSid = await this.#getLocalSid(server);
     const sids = aliasMembers(await this.#run(server, address, 'queryaliasmem builtin 0x22b'));
     const resolved = await this.#lookUp(server, sids, false);
     for (const [i, member] of resolved.entries()) {

@@ -1,10 +1,12 @@
 import { batch, effect, signal } from 'hono/jsx/signal';
+import type { Signal } from 'hono/jsx/signal';
 import {
   api,
   cellValue,
   collectionProgress,
   datasetResetSeq,
   displayValues,
+  errorMessage,
   fmt,
   formatDiagnostics,
   getExplorerSignal,
@@ -34,6 +36,30 @@ import type { MemberDetailResponse, ProfileData, ServerDetailResponse } from '..
 import { DataTable, DetailTable } from './DataTable.tsx';
 import { ReloadIcon } from './Icons.tsx';
 
+async function runDatasetQuery<T>(
+  state: { busy: Signal<boolean>; status: Signal<string>; data: Signal<T | null> },
+  fallbackError: string,
+  work: (dataset: string, isCurrent: () => boolean) => Promise<void>,
+  onStart?: () => void,
+) {
+  const seq = datasetResetSeq.peek();
+  const dataset = selectedDatasetId.peek();
+  const isCurrent = () => seq === datasetResetSeq.peek();
+  batch(() => {
+    state.busy.value = true;
+    state.status.value = '正在查詢';
+    state.data.value = null;
+    onStart?.();
+  });
+  try {
+    await work(dataset, isCurrent);
+  } catch (error) {
+    if (isCurrent()) state.status.value = errorMessage(error, fallbackError);
+  } finally {
+    state.busy.value = false;
+  }
+}
+
 // --- Server Panel ---
 const serverKey = signal('');
 const serverStatus = signal('');
@@ -49,32 +75,25 @@ export function ServerPanel() {
     });
   });
 
-  const onSubmit = async (event: Event) => {
+  const onSubmit = (event: Event) => {
     event.preventDefault();
     const key = serverKey.peek().trim();
     if (!key) return;
-    const seq = datasetResetSeq.peek();
-    serverBusy.value = true;
-    serverStatus.value = '正在查詢';
-    serverData.value = null;
-    try {
-      const data = await api<ServerDetailResponse>(
-        '/api/server',
-        new URLSearchParams({ dataset: selectedDatasetId.peek(), key }),
-      );
-      if (seq !== datasetResetSeq.peek()) return;
-      if (!data.vm) {
-        serverStatus.value = '找不到 VM';
-        return;
-      }
-      const statusLabel = `${displayValues[data.vm.scan_status] ?? data.vm.scan_status} · ${data.entries.length} 組授權項 · ${data.member_count ?? 0} 位 Windows 成員 · ${data.policy_count ?? 0} 項 Role`;
-      serverStatus.value = data.vm.issues.length ? `${statusLabel} · ${data.vm.issues.join('、')}` : statusLabel;
-      serverData.value = data;
-    } catch (error) {
-      if (seq === datasetResetSeq.peek()) serverStatus.value = error instanceof Error ? error.message : '查詢失敗';
-    } finally {
-      serverBusy.value = false;
-    }
+    void runDatasetQuery(
+      { busy: serverBusy, status: serverStatus, data: serverData },
+      '查詢失敗',
+      async (dataset, isCurrent) => {
+        const data = await api<ServerDetailResponse>('/api/server', new URLSearchParams({ dataset, key }));
+        if (!isCurrent()) return;
+        if (!data.vm) {
+          serverStatus.value = '找不到 VM';
+          return;
+        }
+        const statusLabel = `${displayValues[data.vm.scan_status] ?? data.vm.scan_status} · ${data.entries.length} 組授權項 · ${data.member_count ?? 0} 位 Windows 成員 · ${data.policy_count ?? 0} 項 Role`;
+        serverStatus.value = data.vm.issues.length ? `${statusLabel} · ${data.vm.issues.join('、')}` : statusLabel;
+        serverData.value = data;
+      },
+    );
   };
 
   const data = serverData.value;
@@ -92,7 +111,7 @@ export function ServerPanel() {
               type="search"
               required
               maxLength={256}
-              value={serverKey.value}
+              value={serverKey}
               onInput={(e: Event) => { serverKey.value = (e.currentTarget as HTMLInputElement).value; }}
             />
           </div>
@@ -129,38 +148,31 @@ export function MemberPanel() {
     });
   });
 
-  const onSubmit = async (event: Event) => {
+  const onSubmit = (event: Event) => {
     event.preventDefault();
     const key = memberKey.peek().trim();
     if (!key) return;
-    const seq = datasetResetSeq.peek();
-    const dataset = selectedDatasetId.peek();
-    batch(() => {
-      memberBusy.value = true;
-      memberStatus.value = '正在查詢';
-      memberProfileStatus.value = '';
-      memberData.value = null;
-    });
-    try {
-      const data = await api<MemberDetailResponse>('/api/member', new URLSearchParams({ dataset, key }));
-      if (seq !== datasetResetSeq.peek()) return;
-      const vmCount = new Set(data.windows_memberships.map(row => row.host_key)).size;
-      memberStatus.value = `Windows RDP 成員關聯共 ${vmCount} 台 VM；吻合授權證據 ${data.server_count} 台`;
-      memberData.value = data;
-      if (profileEnabled.peek() && localOperations.peek()) {
-        memberProfileStatus.value = '正在查詢人員目錄';
-        const { users } = await postJson<{ users: Record<string, ProfileData | null> }>('/api/snapshot/users', { dataset, accounts: [key] });
-        if (seq !== datasetResetSeq.peek()) return;
-        const profile = users[key];
-        memberProfileStatus.value = profile
-          ? [profile.name, profile.email, profile.bg, profile.bu, profile.department].filter(Boolean).join(' · ')
-          : '人員目錄目前沒有可顯示的資料';
-      }
-    } catch (error) {
-      if (seq === datasetResetSeq.peek()) memberStatus.value = error instanceof Error ? error.message : '查詢失敗';
-    } finally {
-      memberBusy.value = false;
-    }
+    void runDatasetQuery(
+      { busy: memberBusy, status: memberStatus, data: memberData },
+      '查詢失敗',
+      async (dataset, isCurrent) => {
+        const data = await api<MemberDetailResponse>('/api/member', new URLSearchParams({ dataset, key }));
+        if (!isCurrent()) return;
+        const vmCount = new Set(data.windows_memberships.map(row => row.host_key)).size;
+        memberStatus.value = `Windows RDP 成員關聯共 ${vmCount} 台 VM；吻合授權證據 ${data.server_count} 台`;
+        memberData.value = data;
+        if (profileEnabled.peek() && localOperations.peek()) {
+          memberProfileStatus.value = '正在查詢人員目錄';
+          const { users } = await postJson<{ users: Record<string, ProfileData | null> }>('/api/snapshot/users', { dataset, accounts: [key] });
+          if (!isCurrent()) return;
+          const profile = users[key];
+          memberProfileStatus.value = profile
+            ? [profile.name, profile.email, profile.bg, profile.bu, profile.department].filter(Boolean).join(' · ')
+            : '人員目錄目前沒有可顯示的資料';
+        }
+      },
+      () => { memberProfileStatus.value = ''; },
+    );
   };
 
   const data = memberData.value;
@@ -179,7 +191,7 @@ export function MemberPanel() {
               type="search"
               required
               maxLength={256}
-              value={memberKey.value}
+              value={memberKey}
               onInput={(e: Event) => { memberKey.value = (e.currentTarget as HTMLInputElement).value; }}
             />
           </div>
@@ -220,26 +232,19 @@ export function ReportsPanel() {
     });
   });
 
-  const onSubmit = async (event: Event) => {
+  const onSubmit = (event: Event) => {
     event.preventDefault();
     const type = reportType.peek();
-    const seq = datasetResetSeq.peek();
-    reportBusy.value = true;
-    reportStatus.value = '正在查詢';
-    reportResult.value = null;
-    try {
-      const data = await api<{ rows: Record<string, unknown>[] }>(
-        `/api/reports/${type}`,
-        new URLSearchParams({ dataset: selectedDatasetId.peek() }),
-      );
-      if (seq !== datasetResetSeq.peek()) return;
-      reportStatus.value = `共 ${data.rows.length} 筆`;
-      reportResult.value = { type, rows: data.rows };
-    } catch (error) {
-      if (seq === datasetResetSeq.peek()) reportStatus.value = error instanceof Error ? error.message : '產生報表失敗';
-    } finally {
-      reportBusy.value = false;
-    }
+    void runDatasetQuery(
+      { busy: reportBusy, status: reportStatus, data: reportResult },
+      '產生報表失敗',
+      async (dataset, isCurrent) => {
+        const data = await api<{ rows: Record<string, unknown>[] }>(`/api/reports/${type}`, new URLSearchParams({ dataset }));
+        if (!isCurrent()) return;
+        reportStatus.value = `共 ${data.rows.length} 筆`;
+        reportResult.value = { type, rows: data.rows };
+      },
+    );
   };
 
   const result = reportResult.value;
@@ -255,9 +260,9 @@ export function ReportsPanel() {
             value={reportType.value}
             onChange={(e: Event) => { reportType.value = (e.currentTarget as HTMLSelectElement).value as ReportType; }}
           >
-            <option value="orphans">未對應的 Policy 目標</option>
-            <option value="no_target">無目標 Policy</option>
-            <option value="multi_server_members">多台 VM 的 Windows RDP 成員</option>
+            {(Object.entries(REPORT_META) as [ReportType, { title: string }][]).map(([value, meta]) => (
+              <option key={value} value={value}>{meta.title}</option>
+            ))}
           </select>
         </div>
         <button type="submit" class="btn btn-primary" disabled={reportBusy}>產生報表</button>
@@ -277,10 +282,53 @@ const collectToken = signal('');
 const collectStatus = signal('');
 const collectBusy = signal(false);
 
+function CollectionProgressCard() {
+  const progressInfo = collectionProgress.value;
+  if (!progressInfo) return null;
+
+  let progressStage = '';
+  let progressTime = '';
+  let showBar = false;
+  let barValue = 0;
+  let barMax = 1;
+  if (progressInfo.error) {
+    progressStage = progressInfo.error;
+  } else if (progressInfo.progress) {
+    const p = progressInfo.progress;
+    const finished = p.status !== 'RUNNING';
+    const phase = phaseLabels[p.phase] ?? p.phase;
+    if (finished) {
+      progressStage = p.status === 'FAILED'
+        ? `${phase} · 採集失敗，請查看${p.snapshotId ? '採集紀錄' : '服務日誌'}`
+        : p.snapshotId ? `快照 #${p.snapshotId} · ${displayValues[p.status] ?? p.status}`
+          : p.status === 'BUSY' ? '已有另一筆採集正在執行' : '此排程時段已有採集紀錄';
+      progressTime = `總耗時 ${Math.floor((p.updatedAt - p.startedAt) / 1000)} 秒`;
+    } else {
+      progressStage = phase + (p.counts
+        ? ` · 已處理 ${p.counts.processed} / ${p.counts.total}${p.counts.problems ? ` · ${p.counts.problems} 項有問題` : ''}`
+        : '');
+      if (p.counts?.total) {
+        showBar = true;
+        barMax = p.counts.total;
+        barValue = p.counts.processed;
+      }
+      const wait = Math.floor((progressInfo.now - p.updatedAt) / 1000);
+      progressTime = `已耗時 ${Math.floor((progressInfo.now - p.startedAt) / 1000)} 秒 · 本階段 ${Math.floor((progressInfo.now - p.phaseStartedAt) / 1000)} 秒${wait >= 30 ? ` · 此階段已有 ${wait} 秒未回報新進度` : ''}`;
+    }
+  }
+
+  return (
+    <div id="collection-progress" class="progress-card">
+      <p id="collection-stage" role="status">{progressStage}</p>
+      {showBar && <progress id="collection-bar" aria-labelledby="collection-stage" max={barMax} value={barValue} />}
+      {progressTime && <p id="collection-time" class="mono muted-text">{progressTime}</p>}
+    </div>
+  );
+}
+
 export function StatusPanel() {
   const runs = statusRuns.value;
   const summary = summaryData.value;
-  const progressInfo = collectionProgress.value;
   const canManual = manualEnabled.value;
   const canSchedule = scheduleEnabled.value;
   const isScheduleReady = scheduleReady.value;
@@ -292,14 +340,14 @@ export function StatusPanel() {
     collectBusy.value = true;
     const signalAbort = getExplorerSignal();
     try {
-      const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+      const authHeader = { Authorization: 'Bearer ' + token };
       if (mode === 'schedule') {
-        await api('/api/session/schedule', undefined, { method: 'POST', headers, body: '{}' });
+        await postJson('/api/session/schedule', {}, authHeader);
         collectStatus.value = '已授權目前登入供排程採集';
         await refreshStatus();
         return;
       }
-      const { jobId } = await api<{ jobId: string }>('/api/snapshot/collect', undefined, { method: 'POST', headers, body: '{}' });
+      const { jobId } = await postJson<{ jobId: string }>('/api/snapshot/collect', {}, authHeader);
       collectStatus.value = '採集已啟動';
       void refreshStatus();
       let run: { status: string; id?: string };
@@ -316,44 +364,11 @@ export function StatusPanel() {
       }
       if (!signalAbort?.aborted) await refreshStatus();
     } catch (error) {
-      if (!signalAbort?.aborted) collectStatus.value = error instanceof Error ? error.message : '操作失敗';
+      if (!signalAbort?.aborted) collectStatus.value = errorMessage(error, '操作失敗');
     } finally {
       if (!signalAbort?.aborted) collectBusy.value = false;
     }
   };
-
-  let progressStage = '';
-  let progressTime = '';
-  let showBar = false;
-  let barValue = 0;
-  let barMax = 1;
-  if (progressInfo) {
-    if (progressInfo.error) {
-      progressStage = progressInfo.error;
-    } else if (progressInfo.progress) {
-      const p = progressInfo.progress;
-      const finished = p.status !== 'RUNNING';
-      const phase = phaseLabels[p.phase] ?? p.phase;
-      if (finished) {
-        progressStage = p.status === 'FAILED'
-          ? `${phase} · 採集失敗，請查看${p.snapshotId ? '採集紀錄' : '服務日誌'}`
-          : p.snapshotId ? `快照 #${p.snapshotId} · ${displayValues[p.status] ?? p.status}`
-            : p.status === 'BUSY' ? '已有另一筆採集正在執行' : '此排程時段已有採集紀錄';
-        progressTime = `總耗時 ${Math.floor((p.updatedAt - p.startedAt) / 1000)} 秒`;
-      } else {
-        progressStage = phase + (p.counts
-          ? ` · 已處理 ${p.counts.processed} / ${p.counts.total}${p.counts.problems ? ` · ${p.counts.problems} 項有問題` : ''}`
-          : '');
-        if (p.counts?.total) {
-          showBar = true;
-          barMax = p.counts.total;
-          barValue = p.counts.processed;
-        }
-        const wait = Math.floor((progressInfo.now - p.updatedAt) / 1000);
-        progressTime = `已耗時 ${Math.floor((progressInfo.now - p.startedAt) / 1000)} 秒 · 本階段 ${Math.floor((progressInfo.now - p.phaseStartedAt) / 1000)} 秒${wait >= 30 ? ` · 此階段已有 ${wait} 秒未回報新進度` : ''}`;
-      }
-    }
-  }
 
   return (
     <section id="status" class="card" aria-labelledby="status-title">
@@ -380,7 +395,7 @@ export function StatusPanel() {
               type="password"
               autoComplete="off"
               required
-              value={collectToken.value}
+              value={collectToken}
               onInput={(e: Event) => { collectToken.value = (e.currentTarget as HTMLInputElement).value; }}
             />
           </div>
@@ -401,13 +416,7 @@ export function StatusPanel() {
       {canSchedule && !canManual && <p id="collect-help">請先在部署設定填入 DDP_OPERATOR_TOKEN。</p>}
       <p id="collect-status" role="status">{collectStatus}</p>
 
-      {progressInfo && (
-        <div id="collection-progress" class="progress-card">
-          <p id="collection-stage" role="status">{progressStage}</p>
-          {showBar && <progress id="collection-bar" aria-labelledby="collection-stage" max={barMax} value={barValue} />}
-          {progressTime && <p id="collection-time" class="mono muted-text">{progressTime}</p>}
-        </div>
-      )}
+      <CollectionProgressCard />
 
       {summary && (
         <dl id="summary" class="summary-grid">
@@ -432,6 +441,8 @@ export function StatusPanel() {
         <DataTable
           caption="最近採集紀錄"
           headers={['排程時段', '開始時間', '完成時間', '狀態', '採集結果']}
+          rawKeys={['scheduled_for', 'started_at', 'finished_at', 'status', 'diagnostics']}
+          rawRows={runs.map(run => [undefined, undefined, undefined, run.status, undefined])}
           rows={runs.map(run => [
             fmt(run.scheduled_for) || '手動',
             fmt(run.started_at),
@@ -446,7 +457,9 @@ export function StatusPanel() {
 }
 
 // --- SQL Panel ---
-const sqlStatement = signal('SELECT * FROM v_access_grant LIMIT 100');
+const DEFAULT_SQL = 'SELECT * FROM v_access_grant LIMIT 100';
+let lastAutoSql = DEFAULT_SQL;
+const sqlStatement = signal(DEFAULT_SQL);
 const sqlToken = signal('');
 const sqlLimit = signal('200');
 const sqlStatus = signal('');
@@ -456,26 +469,27 @@ const sqlResult = signal<{ columns: string[]; rows: string[][] } | null>(null);
 export function SqlPanel() {
   effect(() => {
     const id = selectedDatasetId.value;
-    if (/^\d+$/.test(id)) sqlStatement.value = `SELECT * FROM v_access_grant WHERE snapshot_id = ${id} LIMIT 20`;
+    if (!/^\d+$/.test(id)) return;
+    const next = `SELECT * FROM v_access_grant WHERE snapshot_id = ${id} LIMIT 20`;
+    if (sqlStatement.peek() === lastAutoSql) {
+      sqlStatement.value = next;
+    }
+    lastAutoSql = next;
   });
 
   const run = async (event?: Event) => {
     event?.preventDefault();
     sqlBusy.value = true;
     try {
-      const data = await api<{ columns: string[]; rows: unknown[][]; row_count: number; limit: number; truncated: boolean }>(
+      const data = await postJson<{ columns: string[]; rows: unknown[][]; row_count: number; limit: number; truncated: boolean }>(
         '/api/sql',
-        undefined,
-        {
-          method: 'POST',
-          headers: { Authorization: 'Bearer ' + sqlToken.peek(), 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sql: sqlStatement.peek(), limit: Number(sqlLimit.peek()) }),
-        },
+        { sql: sqlStatement.peek(), limit: Number(sqlLimit.peek()) },
+        { Authorization: 'Bearer ' + sqlToken.peek() },
       );
       sqlResult.value = { columns: data.columns, rows: data.rows.map(row => row.map(cellValue)) };
       sqlStatus.value = `回傳 ${data.row_count} 列（上限 ${data.limit}）${data.truncated ? '，尚有更多結果' : ''}`;
     } catch (error) {
-      sqlStatus.value = error instanceof Error ? error.message : '查詢失敗';
+      sqlStatus.value = errorMessage(error, '查詢失敗');
     } finally {
       sqlBusy.value = false;
     }
@@ -495,7 +509,7 @@ export function SqlPanel() {
             rows={4}
             maxLength={16000}
             required
-            value={sqlStatement.value}
+            value={sqlStatement}
             onInput={(e: Event) => { sqlStatement.value = (e.currentTarget as HTMLTextAreaElement).value; }}
             onKeyDown={(e: KeyboardEvent) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !sqlBusy.peek()) {
@@ -512,7 +526,7 @@ export function SqlPanel() {
               id="sql-token"
               type="password"
               required
-              value={sqlToken.value}
+              value={sqlToken}
               onInput={(e: Event) => { sqlToken.value = (e.currentTarget as HTMLInputElement).value; }}
             />
           </div>
@@ -524,7 +538,7 @@ export function SqlPanel() {
               min={1}
               max={5000}
               required
-              value={sqlLimit.value}
+              value={sqlLimit}
               onInput={(e: Event) => { sqlLimit.value = (e.currentTarget as HTMLInputElement).value; }}
             />
           </div>

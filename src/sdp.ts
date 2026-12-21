@@ -1,41 +1,39 @@
 import type { Pool, PoolClient } from 'pg';
+import {
+  AD_NAME_PATTERN,
+  InvalidRequest,
+  parseOrThrow,
+  sdpEditFieldsSchema,
+  sdpEditMetaSchema,
+  userStatusInputSchema,
+} from './schemas.ts';
 import { accountKey, hostKey } from './zentera.ts';
-import { InvalidRequest } from './search.ts';
 
 export class Conflict extends Error {}
 
-type Fields = {
-  account: string; bg: string; bu: string; vm: string;
-  policy_name: string; group_name: string; nb_hostnames: string[];
-};
-type Edit = { match_id: string; version: number; user_version: number };
-
-function field(value: unknown, name: string, required = true) {
-  if (typeof value !== 'string' || value.length > 256 || /[\u0000-\u001f]/.test(value) || (required && !value.trim())) {
-    throw new InvalidRequest('請輸入有效的 ' + name);
-  }
-  return value.trim();
-}
-
-function normalizedFields(raw: Fields, domain: string, suffix: string, original: {account: string; user_key: string; hostname: string; host_key: string}) {
-  const account = field(raw.account, 'AD Account');
-  if (!/^[a-z0-9_.-]{1,64}$/i.test(account)) throw new InvalidRequest('無效的 AD 帳號');
-  const sameAccount = account.toLowerCase() === original.account.toLowerCase();
+function normalizedFields(raw: unknown, domain: string, suffix: string, original: { account: string; user_key: string; hostname: string; host_key: string }) {
+  const parsed = parseOrThrow(sdpEditFieldsSchema, raw, '無效的編輯資料');
+  const sameAccount = parsed.account.toLowerCase() === original.account.toLowerCase();
   const originalDomain = original.user_key.split('\\')[0];
-  const namespace = /^[a-z0-9_.-]+$/i.test(originalDomain) && original.user_key.includes('\\') ? originalDomain : domain;
-  if (!sameAccount && !/^[a-z0-9_.-]+$/i.test(namespace)) throw new InvalidRequest('無效的 AD 網域');
-  const vm = field(raw.vm, 'VM Hostname');
-  const key = vm.toLowerCase() === original.hostname.toLowerCase() ? original.host_key : hostKey(vm, suffix);
+  const namespace = AD_NAME_PATTERN.test(originalDomain) && original.user_key.includes('\\') ? originalDomain : domain;
+  if (!sameAccount && !AD_NAME_PATTERN.test(namespace)) throw new InvalidRequest('無效的 AD 網域');
+  const key = parsed.vm.toLowerCase() === original.hostname.toLowerCase() ? original.host_key : hostKey(parsed.vm, suffix);
   if (!key) throw new InvalidRequest('無效的 VM Hostname');
-  if (!Array.isArray(raw.nb_hostnames) || raw.nb_hostnames.length > 100) throw new InvalidRequest('無效的 NB Hostname 清單');
   const unique = new Map<string, string>();
-  for (const value of raw.nb_hostnames) {
-    const name = field(value, 'NB Hostname');
+  for (const name of parsed.nb_hostnames) {
     if (!unique.has(name.toLowerCase())) unique.set(name.toLowerCase(), name);
   }
-  const names = [...unique.values()];
-  return { account, userKey: sameAccount ? original.user_key : accountKey(namespace, account), bg: field(raw.bg, 'BG', false), bu: field(raw.bu, 'BU', false),
-    vm, key, policy: field(raw.policy_name, 'Policy Name'), group: field(raw.group_name, 'Group Name'), names };
+  return {
+    account: parsed.account,
+    userKey: sameAccount ? original.user_key : accountKey(namespace, parsed.account),
+    bg: parsed.bg,
+    bu: parsed.bu,
+    vm: parsed.vm,
+    key,
+    policy: parsed.policy_name,
+    group: parsed.group_name,
+    names: [...unique.values()],
+  };
 }
 
 async function transaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>) {
@@ -76,26 +74,26 @@ export async function listRequests(pool: Pool, snapshot: string) {
 }
 
 /** 修改一筆待開通配對。帳號、BG 的 NB 清單由同一身分共用。 */
-export async function editRequest(pool: Pool, snapshot: string, edit: Edit, raw: Fields, domain: string, suffix: string) {
-  if (!edit || typeof edit.match_id !== 'string' || !/^\d{1,19}$/.test(edit.match_id) || BigInt(edit.match_id) > 9223372036854775807n ||
-      !Number.isSafeInteger(edit.version) || !Number.isSafeInteger(edit.user_version) || !raw) throw new InvalidRequest('無效的編輯識別資料');
+export async function editRequest(pool: Pool, snapshot: string, edit: unknown, raw: unknown, domain: string, suffix: string) {
+  const meta = parseOrThrow(sdpEditMetaSchema, edit, '無效的編輯識別資料');
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new InvalidRequest('無效的編輯識別資料');
   return transaction(pool, async db => {
     const { rows } = await db.query(`SELECT v.*, m.request_fk FROM v_sdp_request v JOIN sdp_request_match m ON m.id=v.match_id
-      WHERE v.snapshot_id=$1 AND v.match_id=$2`, [snapshot, edit.match_id]);
+      WHERE v.snapshot_id=$1 AND v.match_id=$2`, [snapshot, meta.match_id]);
     const original = rows[0];
-    if (!original || original.version !== edit.version || original.user_version !== edit.user_version) throw new Conflict('申請已變更，請重新載入後再編輯');
+    if (!original || original.version !== meta.version || original.user_version !== meta.user_version) throw new Conflict('申請已變更，請重新載入後再編輯');
     const fields = normalizedFields(raw, domain, suffix, original);
     const identityChanged = original.user_key !== fields.userKey || original.bg !== fields.bg;
     const nbChanged = JSON.stringify(original.nb_hostnames) !== JSON.stringify(fields.names);
     if (identityChanged && nbChanged) throw new InvalidRequest('變更帳號或 BG 後，請另行編輯 NB Hostname');
     const duplicate = await db.query(`SELECT 1 FROM v_sdp_request WHERE snapshot_id=$1 AND request_id=$2 AND user_key=$3 AND host_key=$4
       AND lower(policy_name)=lower($5) AND lower(group_name)=lower($6) AND match_id<>$7`,
-    [snapshot, original.request_id, fields.userKey, fields.key, fields.policy, fields.group, edit.match_id]);
+    [snapshot, original.request_id, fields.userKey, fields.key, fields.policy, fields.group, meta.match_id]);
     if (duplicate.rowCount) throw new Conflict('此工單配對已存在，請重新載入');
     const request = await storeIdentity(db, snapshot, original.request_id, { ...fields, names: identityChanged ? [] : fields.names });
     await db.query(`UPDATE sdp_request_match SET request_fk=$2,policy_name=$3,group_name=$4,vm_raw=$5,version=version+1 WHERE id=$1`,
-      [edit.match_id, request, fields.policy, fields.group, fields.vm]);
-    await db.query('UPDATE sdp_request_match SET version=version+1 WHERE request_fk=$1 AND id<>$2', [request, edit.match_id]);
+      [meta.match_id, request, fields.policy, fields.group, fields.vm]);
+    await db.query('UPDATE sdp_request_match SET version=version+1 WHERE request_fk=$1 AND id<>$2', [request, meta.match_id]);
     if (!identityChanged && (nbChanged || original.bu !== fields.bu || original.account !== fields.account)) await db.query(`UPDATE sdp_user SET nb_hostnames=$4,account=$5,updated_at=clock_timestamp(),version=version+1
       WHERE snapshot_id=$1 AND user_key=$2 AND bg=$3`, [snapshot, fields.userKey, fields.bg, fields.names, fields.account]);
     await db.query('DELETE FROM sdp_request WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM sdp_request_match WHERE request_fk=$1)', [original.request_fk]);
@@ -120,25 +118,18 @@ export async function captureSnapshotUsers(db: PoolClient, snapshot: string) {
     JOIN users dst ON dst.snapshot_id=$1 AND dst.account_key=r.user_key`, [snapshot]);
 }
 
-const statuses = new Set(['Active', 'Inactive', 'Pending']);
-
 /** 只修改 Explorer 人員管理紀錄，日期到期不會自動恢復任何 AD 權限。 */
 export async function updateUserStatus(pool: Pool, snapshot: string, account: unknown, status: unknown, expected: unknown, time: unknown) {
-  const key = field(account, '帳號鍵');
-  if (typeof status !== 'string' || !statuses.has(status) || (expected !== undefined && (typeof expected !== 'string' || !statuses.has(expected)))) {
-    throw new InvalidRequest('無效的帳號狀態');
-  }
-  if (time != null && (typeof time !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+08:00$/.test(time) || !Number.isFinite(Date.parse(time)) ||
-      new Date(Date.parse(time) + 8 * 3600_000).toISOString().slice(0, 19) !== time.slice(0, 19))) throw new InvalidRequest('請輸入有效的台北時間');
+  const parsed = parseOrThrow(userStatusInputSchema, { account, status, expected, time }, '無效的帳號狀態');
   return transaction(pool, async db => {
     const { rows } = await db.query<{ status: string }>(`SELECT e.status FROM explorer_user e WHERE e.user_key=$2
-      AND EXISTS (SELECT 1 FROM users WHERE snapshot_id=$1 AND account_key=$2) FOR UPDATE`, [snapshot, key]);
+      AND EXISTS (SELECT 1 FROM users WHERE snapshot_id=$1 AND account_key=$2) FOR UPDATE`, [snapshot, parsed.account]);
     const current = rows[0]?.status;
     if (!current) throw new InvalidRequest('所選快照沒有此帳號');
-    if (expected && expected !== current) throw new Conflict('使用者狀態已變更，請重新載入後再修改');
-    if (current === status) throw new InvalidRequest('請選擇不同的帳號狀態');
-    if (current === 'Active' && status === 'Pending' && !time) throw new InvalidRequest('Pending 必須填寫 Reinstated time');
-    await db.query('UPDATE explorer_user SET status=$2,reinstated_time=$3 WHERE user_key=$1', [key, status, status === 'Active' ? null : time ?? null]);
+    if (parsed.expected && parsed.expected !== current) throw new Conflict('使用者狀態已變更，請重新載入後再修改');
+    if (current === parsed.status) throw new InvalidRequest('請選擇不同的帳號狀態');
+    if (current === 'Active' && parsed.status === 'Pending' && !parsed.time) throw new InvalidRequest('Pending 必須填寫 Reinstated time');
+    await db.query('UPDATE explorer_user SET status=$2,reinstated_time=$3 WHERE user_key=$1', [parsed.account, parsed.status, parsed.status === 'Active' ? null : parsed.time ?? null]);
     return { ok: true };
   });
 }
