@@ -20,6 +20,20 @@ ad:
   dnsSuffix: ""
   # 選填：指定內網 DNS 伺服器 IPv4 清單
   dnsServers: []
+  # 選填：停用／待處理時同步移除與到期恢復的受管 AD 群組清單（未設定時沿用內建 DDP_* 清單）
+  managedGroups:
+    - DDP_HSM
+    - DDP_Altium
+    - DDP_SIMPLIS
+    - DDP_Ansys
+    - DDP_Autodesk
+    - DDP_CADENCE
+    - DDP_SOLIDWORKS
+    - DDP_MTAHWORKS
+    - DDP_MENTOR
+    - DDP_PTC
+    - DDP_ITGITLAB
+    - DDP_SVN
 
 zentera:
   # 選填：確認實際欄位後才啟用在線篩選

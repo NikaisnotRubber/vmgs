@@ -59,6 +59,17 @@ export async function runSnapshot(pool: Pool, scheduledFor: string | null,
       result = await collect(db, id);
       await withShortTx(db, async () => {
         await captureSnapshotUsers(db, id);
+        if (result.status === 'SUCCESS') {
+          await db.query(
+            `DELETE FROM explorer_user e
+             WHERE e.status = 'Active'
+               AND e.removed_ad_groups = '{}'::text[]
+               AND NOT EXISTS (
+                 SELECT 1 FROM users u WHERE u.snapshot_id=$1 AND u.account_key=e.user_key
+               )`,
+            [id],
+          );
+        }
         await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, finished_at=clock_timestamp() WHERE id=$1',
           [id, result.status, result.diagnostics]);
       });

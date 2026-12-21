@@ -26,6 +26,8 @@ import {
 import { columns, memberDetail, memberNames, openGrantExport, queryGrants, queryUsers, queryValues, report, searchFilters, serverDetail, summary } from './search.ts';
 import { directoryProfile } from './profile.ts';
 import { Conflict, editRequest, listRequests, updateUserStatus } from './sdp.ts';
+import { syncResult } from './ad-group.ts';
+import type { AdGroupSyncResult } from './ad-group.ts';
 import { DEFAULT_SCHEDULE_CRONS, DEFAULT_SCHEDULE_TIMEZONE } from './schedule.ts';
 import { sessionTtlSeconds } from './session.ts';
 import type { Credentials, Session, Sessions } from './session.ts';
@@ -61,6 +63,12 @@ type Options = {
     sessions: Sessions;
     verify: (credentials: Credentials) => Promise<void>;
     start: (credentials: Credentials) => Promise<SnapshotResult> | null;
+  };
+  adGroups?: {
+    removeUser: (credentials: Credentials, userKey: string) => Promise<AdGroupSyncResult>;
+    addUser?: (credentials: Credentials, userKey: string, groups: readonly string[]) => Promise<AdGroupSyncResult>;
+    defaultGroups?: readonly string[];
+    onScheduleAssigned?: () => void;
   };
 };
 
@@ -329,6 +337,19 @@ export function createApp(pool: Pool, options: Options) {
     await next();
   });
 
+  // 採集模式下已通過同源與 AD 工作階段驗證即可修改帳號狀態；純查詢模式維持僅限本機 loopback。
+  const requireStatusEdit = defineMiddleware<HttpEnv>(async (c, next) => {
+    if (collection) {
+      if (!c.get('session')) return c.json({ error: '請先登入 AD' }, 401);
+      await next();
+      return;
+    }
+    if (!localRequest(c.req.raw, c.env?.peer) || !c.req.header('origin')) {
+      return c.json({ error: '請透過本機服務網址操作' }, 403);
+    }
+    await next();
+  });
+
   // 登入與登出端點（僅於啟用採集時存在）。
   app.post('/api/session/login', requireSameOrigin, async c => {
     if (!collection) return c.json({ error: '找不到此功能' }, 404);
@@ -383,6 +404,7 @@ export function createApp(pool: Pool, options: Options) {
     const session = c.get('session');
     if (!collection || !session) return c.json({ error: '找不到此功能' }, 404);
     if (!collection.sessions.assignSchedule(session.id)) return c.json({ error: '排程已由其他工作階段授權' }, 409);
+    options.adGroups?.onScheduleAssigned?.();
     return c.json(sessionStatus(session), 200);
   });
 
@@ -428,9 +450,27 @@ export function createApp(pool: Pool, options: Options) {
     return handler(c, snapshot, body);
   };
 
-  app.post('/api/snapshot/user-status', requireLocalPost, withSnapshotPost(async (c, snapshot, body) =>
-    c.json(await updateUserStatus(pool, snapshot, body.account, body.status, body.expected_status, body.reinstated_time), 200),
-  ));
+  app.post('/api/snapshot/user-status', requireStatusEdit, withSnapshotPost(async (c, snapshot, body) => {
+    const session = c.get('session');
+    const adGroups = options.adGroups;
+    const onDeactivate = adGroups && session
+      ? (userKey: string) => adGroups.removeUser(session.credentials, userKey)
+      : async (userKey: string): Promise<AdGroupSyncResult> =>
+        syncResult('remove', 'skipped', userKey, '目前未啟用 AD 連線，已儲存狀態並略過 AD 群組移除');
+    const onActivate = adGroups?.addUser && session
+      ? (userKey: string, groups: readonly string[]) => adGroups.addUser!(session.credentials, userKey, groups)
+      : async (userKey: string): Promise<AdGroupSyncResult> =>
+        syncResult('add', 'skipped', userKey, '目前未啟用 AD 連線，已儲存狀態並略過 AD 群組恢復');
+    return c.json(await updateUserStatus(
+      pool, snapshot, body.account, body.status, body.expected_status, body.loa_end_date,
+      {
+        loaStartDate: body.loa_start_date,
+        onDeactivate,
+        onActivate,
+        defaultGroups: adGroups?.defaultGroups,
+      },
+    ), 200);
+  }));
 
   app.post('/api/sdp/requests/edit', requireLocalPost, withSnapshotPost(async (c, snapshot, body) =>
     c.json(await editRequest(
@@ -479,6 +519,7 @@ export function createApp(pool: Pool, options: Options) {
       scheduleTimezone: options.schedule?.timezone ?? DEFAULT_SCHEDULE_TIMEZONE,
       sqlEnabled: Boolean(options.sqlReader && options.operatorToken), profileEnabled: Boolean(options.profile),
       localOperations: localRequest(c.req.raw, c.env?.peer, false),
+      canEditStatus: Boolean(collection ? c.get('session') : localRequest(c.req.raw, c.env?.peer, false)),
     }, 200);
   });
 

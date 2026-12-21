@@ -108,16 +108,18 @@ BEGIN
     (v_snap_new, 'example\boss.zhang',     'boss.zhang'),
     (v_snap_new, 'local:vm-db-02\ops.loc', 'ops.loc');
 
-  -- 跨快照帳號管理狀態（Active / Pending 附台北時間 / Inactive）
-  INSERT INTO explorer_user (user_key, status, reinstated_time) VALUES
-    ('example\alice.chen',     'Active',   NULL),
-    ('example\bob.lin',        'Pending',  '2026-12-28T09:00:00+08:00'),
-    ('example\carol.wu',       'Inactive', '2026-12-15T18:00:00+08:00'),
-    ('example\dave.ho',        'Active',   NULL),
-    ('example\boss.zhang',     'Active',   NULL),
-    ('local:vm-db-02\ops.loc', 'Active',   NULL)
+  -- 跨快照帳號管理狀態（Active / Pending 附 LOA 起迄台北日期 / Inactive）
+  INSERT INTO explorer_user (user_key, status, loa_start_date, loa_end_date) VALUES
+    ('example\alice.chen',     'Active',   NULL,         NULL),
+    ('example\bob.lin',        'Pending',  '2026-12-20', '2026-12-28'),
+    ('example\carol.wu',       'Inactive', '2026-12-15', NULL),
+    ('example\dave.ho',        'Active',   NULL,         NULL),
+    ('example\boss.zhang',     'Active',   NULL,         NULL),
+    ('local:vm-db-02\ops.loc', 'Active',   NULL,         NULL)
   ON CONFLICT (user_key) DO UPDATE
-    SET status = EXCLUDED.status, reinstated_time = EXCLUDED.reinstated_time;
+    SET status = EXCLUDED.status,
+        loa_start_date = EXCLUDED.loa_start_date,
+        loa_end_date = EXCLUDED.loa_end_date;
 
   -- RDP 直接成員（涵蓋 ActiveDirectory 群組、直接 User、空群組、Local、未知來源）
   INSERT INTO rdp_principals (snapshot_id, vm_id, sid, principal_name, principal_kind, user_key, principal_source) VALUES

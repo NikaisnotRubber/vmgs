@@ -234,7 +234,8 @@ export async function snapshotUsers(db: QueryClient, snapshot: string, body: Sna
   const accounts = [...new Set(body.accounts.map((value, idx) => accountKey(value, normalization.domain, `accounts[${idx}]`)))];
   const { rows } = await db.query(`SELECT a.key AS user_key,u.account_key IS NOT NULL AS found,u.username,
     array_to_string(s.sdp_request_ids,', ') AS sdp_request_ids,s.sdp_updated_at,array_to_string(s.nb_hostnames,' / ') AS nb_hostnames,
-    s.source_bg AS sdp_bg,s.source_bu AS sdp_bu,e.status AS management_status,e.reinstated_time
+    s.source_bg AS sdp_bg,s.source_bu AS sdp_bu,e.status AS management_status,
+    e.loa_start_date::text AS loa_start_date,e.loa_end_date::text AS loa_end_date
     FROM unnest($2::text[]) WITH ORDINALITY a(key,ord)
     LEFT JOIN users u ON u.snapshot_id=$1 AND u.account_key=a.key
     LEFT JOIN snapshot_user_sdp s ON (s.snapshot_id,s.user_key)=(u.snapshot_id,u.account_key)

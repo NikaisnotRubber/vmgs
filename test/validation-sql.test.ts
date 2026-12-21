@@ -15,10 +15,11 @@ import {
 import {
   columnFiltersSchema,
   credentialsSchema,
+  isoCalendarDateSchema,
+  loaDateInputSchema,
   parseOrThrow,
   snapshotIdSchema,
   sqlConsoleBodySchema,
-  taipeiTimestampSchema,
   userStatusInputSchema,
 } from '../src/schemas.ts';
 import { InvalidRequest, searchFilters } from '../src/search.ts';
@@ -59,15 +60,29 @@ test('core Valibot schemas enforce login, SQL console, snapshot ID, column filte
   assert.equal(v.safeParse(columnFiltersSchema, { unknown_col: { include: ['a'] } }).success, false);
 
   assert.equal(
-    v.safeParse(userStatusInputSchema, { account: 'ad\\alice', status: 'Pending', time: '2026-12-22T09:30:00+08:00' }).success,
+    v.safeParse(userStatusInputSchema, {
+      account: 'ad\\alice',
+      status: 'Pending',
+      loaStartDate: '2026-12-20',
+      loaEndDate: '2026-12-22',
+    }).success,
     true,
   );
   assert.equal(
-    v.safeParse(userStatusInputSchema, { account: 'ad\\alice', status: 'Pending', time: '2026-02-30T09:30:00+08:00' }).success,
+    v.safeParse(userStatusInputSchema, {
+      account: 'ad\\alice',
+      status: 'Pending',
+      loaStartDate: null,
+      loaEndDate: '2026-02-30',
+    }).success,
     false,
   );
-  // 極端溢位日期字串不可拋出 RangeError。
-  assert.equal(v.safeParse(taipeiTimestampSchema, '+275760-09-13T00:00:00Z').success, false);
+  assert.deepEqual(v.parse(loaDateInputSchema('LOA End Date'), undefined), { kind: 'preserve' });
+  assert.deepEqual(v.parse(loaDateInputSchema('LOA End Date'), ''), { kind: 'clear' });
+  assert.deepEqual(v.parse(loaDateInputSchema('LOA End Date'), ' 2026-12-22 '), { kind: 'set', value: '2026-12-22' });
+  // 極端溢位或無效日曆日期字串不可拋出異常。
+  assert.equal(v.safeParse(isoCalendarDateSchema, '+275760-09-13').success, false);
+  assert.equal(v.safeParse(isoCalendarDateSchema, '2026-02-29').success, false);
 
   // /api/sql 收到 null / [] / {} 時須回傳中文訊息，不外洩 Valibot 英文預設訊息。
   for (const invalidSqlBody of [null, [], {}]) {

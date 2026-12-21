@@ -39,6 +39,7 @@ export const activePanel = signal<PanelId>('query');
 export const datasets = signal<DatasetRow[]>([]);
 export const selectedDatasetId = signal('');
 export const localOperations = signal(false);
+export const canEditStatus = signal(false);
 export const profileEnabled = signal(false);
 export const sqlEnabled = signal(false);
 export const manualEnabled = signal(false);
@@ -300,6 +301,7 @@ export function showLogin(message = '') {
     datasets.value = [];
     selectedDatasetId.value = '';
     localOperations.value = false;
+    canEditStatus.value = false;
     profileEnabled.value = false;
     sqlEnabled.value = false;
     manualEnabled.value = false;
@@ -408,6 +410,7 @@ export async function refreshStatus() {
         localOperations.value = Boolean(data.localOperations);
         source.value = localOperations.value ? 'all' : 'snapshot';
       }
+      canEditStatus.value = Boolean(data.canEditStatus ?? data.localOperations);
       scheduleEnabled.value = data.scheduleEnabled;
       scheduleReady.value = data.scheduleReady;
       manualEnabled.value = data.manualEnabled;

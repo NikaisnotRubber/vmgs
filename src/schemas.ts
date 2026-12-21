@@ -209,7 +209,7 @@ export const positiveIntParamSchema = (fallback: number, max: number) =>
     v.maxValue(max, '分頁參數超出範圍'),
   );
 
-const sdpTextField = (name: string, required = true) =>
+export const sdpTextField = (name: string, required = true) =>
   v.pipe(
     v.string('請輸入有效的 ' + name),
     v.check(
@@ -250,28 +250,60 @@ export const sdpEditFieldsSchema = plainObject(
   '無效的編輯識別資料',
 );
 
-const TAIPEI_TIMESTAMP_PATTERN = /^\d{4}-\d\d-\d\dT\d\d:\d\d:00\+08:00$/;
+const ISO_CALENDAR_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-export const taipeiTimestampSchema = v.config(
+export const isoCalendarDateSchema = v.config(
   v.pipe(
-    v.string('請輸入有效的台北時間'),
-    v.regex(TAIPEI_TIMESTAMP_PATTERN, '請輸入有效的台北時間'),
+    v.string('請輸入有效的日期（YYYY-MM-DD）'),
+    v.trim(),
+    v.regex(ISO_CALENDAR_DATE_PATTERN, '請輸入有效的日期（YYYY-MM-DD）'),
     v.check(value => {
-      if (!TAIPEI_TIMESTAMP_PATTERN.test(value)) return false;
-      const ms = Date.parse(value);
-      if (!Number.isFinite(ms)) return false;
-      const shifted = new Date(ms + 8 * 3600_000);
-      return Number.isFinite(shifted.getTime()) && shifted.toISOString().slice(0, 19) === value.slice(0, 19);
-    }, '請輸入有效的台北時間'),
+      const match = value.match(ISO_CALENDAR_DATE_PATTERN);
+      if (!match) return false;
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      const day = Number(match[3]);
+      if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+      const check = new Date(Date.UTC(year, month - 1, day));
+      return check.getUTCFullYear() === year &&
+        check.getUTCMonth() + 1 === month &&
+        check.getUTCDate() === day;
+    }, '請輸入有效的日期（YYYY-MM-DD）'),
   ),
   { abortPipeEarly: true },
 );
 
+export type ParsedLoaDate =
+  | { readonly kind: 'preserve' }
+  | { readonly kind: 'clear' }
+  | { readonly kind: 'set'; readonly value: string };
+
+/** 解析 YYYY-MM-DD 日曆日期；省略／null 保留原值，空字串清除。 */
+export function loaDateInputSchema(label = 'LOA 日期') {
+  const invalid = `請輸入有效的 ${label}（YYYY-MM-DD）`;
+  return v.union(
+    [
+      v.pipe(v.union([v.undefined(), v.null()]), v.transform((): ParsedLoaDate => ({ kind: 'preserve' }))),
+      v.pipe(
+        v.string(invalid),
+        v.trim(),
+        v.transform((value): ParsedLoaDate => (value === '' ? { kind: 'clear' } : { kind: 'set', value })),
+        v.check(
+          parsed => parsed.kind !== 'set' || v.safeParse(isoCalendarDateSchema, parsed.value).success,
+          invalid,
+        ),
+      ),
+    ],
+    invalid,
+  );
+}
+
 export const userStatusInputSchema = v.object({
   account: sdpTextField('帳號鍵'),
   status: v.picklist(accountStatuses, '無效的帳號狀態'),
-  expected: v.optional(v.picklist(accountStatuses, '無效的帳號狀態')),
-  time: v.nullish(taipeiTimestampSchema),
+  expected: v.nullish(v.picklist(accountStatuses, '無效的帳號狀態')),
+  loaStartDate: loaDateInputSchema('LOA Start Date'),
+  loaEndDate: loaDateInputSchema('LOA End Date'),
 });
 
 export type SqlConsoleBody = v.InferOutput<typeof sqlConsoleBodySchema>;

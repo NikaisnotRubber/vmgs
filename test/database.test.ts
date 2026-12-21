@@ -289,18 +289,21 @@ test('Existing SDP data, edits and cross-snapshot status keep pending requests o
     await assert.rejects(() => editRequest(pool, first.id, row.edit, candidate, 'ad', ''), /申請已變更/);
 
     await assert.rejects(() => updateUserStatus(pool, first.id, john.accountKey, 'Pending', 'Active', null), /必須填寫/);
-    await updateUserStatus(pool, first.id, john.accountKey, 'Pending', 'Active', '2026-12-19T10:15:00+08:00');
+    await updateUserStatus(pool, first.id, john.accountKey, 'Pending', 'Active', '2026-12-19', { loaStartDate: '2026-12-18' });
     await assert.rejects(() => updateUserStatus(pool, first.id, john.accountKey, 'Inactive', 'Active', null), /已變更/);
     const second = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
     if (!('id' in second)) throw new Error('快照未建立');
     const userFilter = searchFilters(new URLSearchParams('member=john.doe'));
     const user = (await queryUsers(pool, second.id, userFilter, true)).rows[0];
     assert.equal(user.status, 'Pending');
+    assert.equal(user.loa_start_date, '2026-12-18');
+    assert.equal(user.loa_end_date, '2026-12-19');
     assert.deepEqual(user.sdp_request_ids, ['0001', '0002']);
     assert.deepEqual(user.nb_hostnames, ['NB3']);
     assert.equal((await queryUsers(pool, second.id, userFilter)).rows[0].sdp_request_ids, undefined);
     await updateUserStatus(pool, second.id, john.accountKey, 'Active', 'Pending', null);
-    assert.equal((await queryUsers(pool, first.id, userFilter)).rows[0].reinstated_time, null);
+    assert.equal((await queryUsers(pool, first.id, userFilter)).rows[0].loa_start_date, null);
+    assert.equal((await queryUsers(pool, first.id, userFilter)).rows[0].loa_end_date, null);
 
     await pool.query(`DELETE FROM sdp_request WHERE snapshot_id=$1 AND request_id='0001'`, [first.id]);
     assert.equal((await listRequests(pool, first.id)).rows.length, 1);

@@ -19,9 +19,10 @@ import {
   runQuery,
   sdpEditRow,
   selectedDatasetId,
+  snapshotMessage,
   statusDialogAccount,
 } from '../store.ts';
-import type { AccountStatus } from '../types.ts';
+import type { AccountStatus, UpdateUserStatusResponse } from '../types.ts';
 import { DataTable } from './DataTable.tsx';
 
 function useModalRef(isOpen: boolean, onClosed: () => void) {
@@ -307,7 +308,8 @@ export function MemberNamesDialog() {
 }
 
 const statusDraftValue = signal<AccountStatus>('Active');
-const statusDraftTime = signal('');
+const statusDraftStartDate = signal('');
+const statusDraftEndDate = signal('');
 const statusMessage = signal('');
 const statusSaving = signal(false);
 
@@ -319,32 +321,49 @@ export function StatusDialog() {
     if (!target) return;
     batch(() => {
       statusDraftValue.value = target.status ?? 'Active';
-      statusDraftTime.value = target.reinstated_time
-        ? new Date(Date.parse(target.reinstated_time) + 8 * 3600_000).toISOString().slice(0, 16)
-        : '';
+      statusDraftStartDate.value = target.loa_start_date ?? '';
+      statusDraftEndDate.value = target.loa_end_date ?? '';
       statusMessage.value = '';
       statusSaving.value = false;
     });
   });
 
   const val = statusDraftValue.value;
+  const draftStart = statusDraftStartDate.value;
+  const draftEnd = statusDraftEndDate.value;
   const saving = statusSaving.value;
   const expected = account?.status ?? 'Active';
+  const initStart = account?.loa_start_date ?? '';
+  const initEnd = account?.loa_end_date ?? '';
+  const unchanged = expected === val &&
+    (val === 'Active' || (draftStart === initStart && draftEnd === initEnd));
 
   const onSubmit = async (event: Event) => {
     event.preventDefault();
     if (!account) return;
-    statusSaving.value = true;
-    statusMessage.value = '儲存中…';
+    const nextStatus = statusDraftValue.peek();
+    const startDate = statusDraftStartDate.peek();
+    const endDate = statusDraftEndDate.peek();
+    if (nextStatus !== 'Active' && startDate && endDate && startDate > endDate) {
+      statusMessage.value = 'LOA Start Date 不可晚於 LOA End Date';
+      return;
+    }
+    batch(() => {
+      statusSaving.value = true;
+      statusMessage.value = '儲存中…';
+    });
     try {
-      const time = statusDraftTime.peek();
-      await postJson('/api/snapshot/user-status', {
+      const result = await postJson<UpdateUserStatusResponse>('/api/snapshot/user-status', {
         dataset: selectedDatasetId.peek(),
         account: account.user_key,
         expected_status: expected,
-        status: statusDraftValue.peek(),
-        reinstated_time: statusDraftValue.peek() === 'Active' || !time ? null : time + ':00+08:00',
+        status: nextStatus,
+        loa_start_date: nextStatus === 'Active' ? '' : startDate,
+        loa_end_date: nextStatus === 'Active' ? '' : endDate,
       });
+      if (result.ad_sync?.message) {
+        snapshotMessage.value = `${account.member_name ?? account.user_key}：${result.ad_sync.message}`;
+      }
       statusDialogAccount.value = null;
       await runQuery();
     } catch (error) {
@@ -378,23 +397,41 @@ export function StatusDialog() {
             <option value="Pending">Pending</option>
           </select>
         </div>
-        {val !== 'Active' && (
-          <div class="field" id="user-time-field">
-            <label for="user-time">Reinstated time（台北時間）</label>
-            <input
-              type="datetime-local"
-              id="user-time"
-              disabled={saving}
-              required={expected === 'Active' && val === 'Pending'}
-              value={statusDraftTime.value}
-              onInput={(e: Event) => { statusDraftTime.value = (e.currentTarget as HTMLInputElement).value; }}
-            />
-          </div>
+        {val !== 'Active' ? (
+          <>
+            <div class="field" id="user-loa-start-field">
+              <label for="user-loa-start-date">LOA Start Date（選填，台北日期）</label>
+              <input
+                type="date"
+                id="user-loa-start-date"
+                disabled={saving}
+                value={draftStart}
+                onInput={(e: Event) => { statusDraftStartDate.value = (e.currentTarget as HTMLInputElement).value; }}
+              />
+              <small class="hint">未設定或日期 ≤ 今天時將立即移除 AD 群組；未來日期於每日 00:00 與服務重啟時觸發。</small>
+            </div>
+            <div class="field" id="user-loa-end-field">
+              <label for="user-loa-end-date">LOA End Date（{expected === 'Active' && val === 'Pending' ? '必填' : '選填'}，台北日期）</label>
+              <input
+                type="date"
+                id="user-loa-end-date"
+                disabled={saving}
+                required={expected === 'Active' && val === 'Pending'}
+                value={draftEnd}
+                onInput={(e: Event) => { statusDraftEndDate.value = (e.currentTarget as HTMLInputElement).value; }}
+              />
+              <small class="hint">到期當日 00:00 或服務重啟時自動加回 AD 群組並切回 Active。</small>
+            </div>
+          </>
+        ) : (
+          expected !== 'Active' && (
+            <p class="hint">切回 Active 後將立即觸發 AD 群組恢復，並清空 LOA Start Date、LOA End Date 與已移除群組紀錄。</p>
+          )
         )}
         <p id="user-status-message" role="status">{statusMessage}</p>
         <div class="actions dialog-actions">
           <button type="button" id="user-status-cancel" class="btn btn-secondary" disabled={saving} commandfor="status-dialog" command="close">取消</button>
-          <button type="submit" id="user-status-save" class="btn btn-primary" disabled={saving || expected === val}>儲存</button>
+          <button type="submit" id="user-status-save" class="btn btn-primary" disabled={saving || unchanged}>儲存</button>
         </div>
       </form>
     </ModalDialog>

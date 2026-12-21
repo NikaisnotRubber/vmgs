@@ -6,6 +6,7 @@ import {
   accountRows,
   activeFilterCount,
   badgeTone,
+  canEditStatus,
   cellValue,
   columnFilters,
   displayValues,
@@ -285,7 +286,7 @@ function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: 
         if ((accountKeys as readonly string[]).includes(k)) {
           const val = readField(account, k);
           if (Array.isArray(val)) return val.join(', ');
-          if (k === 'sdp_updated_at' || k === 'reinstated_time') return fmt(val);
+          if (k === 'sdp_updated_at') return fmt(val);
           return cellValue(val);
         }
         if (k === 'ps_computer_name') return vmDisplay;
@@ -482,6 +483,7 @@ function QueryResultsTable() {
   const maxPage = pageCount.value;
   const total = totalAccounts.value;
   const isLocal = localOperations.value;
+  const statusEditable = canEditStatus.value;
 
   const toggleSort = () => {
     batch(() => {
@@ -577,7 +579,7 @@ function QueryResultsTable() {
                           const tone = badgeTone(item.account.status);
                           return (
                             <td key={key} rowSpan={item.accountVmCount} class="account-meta">
-                              {isLocal ? (
+                              {statusEditable ? (
                                 <button
                                   type="button"
                                   class={`badge badge-${tone || 'muted'} badge-btn mono`}

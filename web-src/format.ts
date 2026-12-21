@@ -31,7 +31,8 @@ export const labels: Record<string, string> = {
   sdp_updated_at: 'SDP 人員更新時間',
   nb_hostnames: 'NB Hostname',
   status: 'Status',
-  reinstated_time: 'Reinstated time',
+  loa_start_date: 'LOA Start Date',
+  loa_end_date: 'LOA End Date',
   target_server_key: 'server_key',
   request_id: 'SDP 工單號',
   record_source: '資料來源',
@@ -97,7 +98,7 @@ export const phaseLabels: Record<CollectionProgress['phase'], string> = {
 };
 
 export const grantKeys = Object.keys(grantLabels);
-export const accountKeys = ['member_name', 'sdp_request_ids', 'sdp_updated_at', 'nb_hostnames', 'status', 'reinstated_time'] as const;
+export const accountKeys = ['member_name', 'sdp_request_ids', 'sdp_updated_at', 'nb_hostnames', 'status', 'loa_start_date', 'loa_end_date'] as const;
 export const fixedKeys = ['member_name', 'ps_computer_name', 'group_name', 'policy_name', ...accountKeys.slice(1)] as const;
 export const optionalKeys = [
   ...grantKeys.filter(key => !(fixedKeys as readonly string[]).includes(key)),

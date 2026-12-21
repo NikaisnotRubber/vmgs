@@ -14,7 +14,7 @@ RUN bun run build:web
 FROM oven/bun:1.5.0
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates smbclient \
+    && apt-get install -y --no-install-recommends ca-certificates smbclient samba-common-bin \
     && rm -r /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules

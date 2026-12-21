@@ -41,6 +41,28 @@ export interface StatusResponse {
   sqlEnabled: boolean;
   profileEnabled: boolean;
   localOperations: boolean;
+  canEditStatus?: boolean;
+}
+
+export interface AdGroupSyncResult {
+  action: 'remove' | 'add';
+  status: 'completed' | 'noop' | 'skipped' | 'partial' | 'failed';
+  account: string;
+  changedGroups: string[];
+  unchangedGroups: string[];
+  missingGroups: string[];
+  failedGroups: string[];
+  userNotFound: boolean;
+  message: string;
+}
+
+export interface UpdateUserStatusResponse {
+  ok: true;
+  status: AccountStatus;
+  loa_start_date: string | null;
+  loa_end_date: string | null;
+  version: number;
+  ad_sync: AdGroupSyncResult | null;
 }
 
 export interface CollectionProgress {
@@ -85,7 +107,8 @@ export interface AccountGroupRow {
   member_name: string | null;
   relations: GrantRelation[];
   status?: AccountStatus;
-  reinstated_time?: string | null;
+  loa_start_date?: string | null;
+  loa_end_date?: string | null;
   sdp_request_ids?: string[] | null;
   sdp_updated_at?: string | null;
   nb_hostnames?: string[] | null;

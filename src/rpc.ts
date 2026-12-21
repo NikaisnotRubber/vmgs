@@ -29,6 +29,7 @@ type RPC = (address: string, command: string, timeout?: number) => Promise<strin
 
 // Samba 4.17 的 PASSWD_FD 讀取緩衝區為 128 bytes，其中一個 byte 保留給結尾。
 export const rpcPasswordMaxBytes = 127;
+export const SAMBA_ERROR_STATUS_RE = /\b(?:NT_STATUS_(?!OK\b)[A-Z0-9_]+|WERR_(?!OK\b)[A-Z0-9_]+)\b/;
 
 export function createRpc(config: { domain: string; username: string; password: string }): RPC {
   if (!/^[a-z0-9_.-]+$/i.test(config.domain) || !/^[a-z0-9_.-]+$/i.test(config.username) ||
@@ -50,7 +51,7 @@ export function createRpc(config: { domain: string; username: string; password: 
     } catch {
       throw new Error('RPC_EXEC_FAILED');
     }
-    if (/\b(?:NT_STATUS_(?!OK\b)[A-Z0-9_]+|WERR_(?!OK\b)[A-Z0-9_]+)\b/.test(output.stdout + '\n' + output.stderr)) {
+    if (SAMBA_ERROR_STATUS_RE.test(output.stdout + '\n' + output.stderr)) {
       throw new Error('RPC_STATUS_ERROR');
     }
     return output.stdout;
