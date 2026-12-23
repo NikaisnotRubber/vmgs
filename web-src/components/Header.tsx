@@ -1,7 +1,6 @@
 import { signal } from 'hono/jsx/signal';
 import {
   activePanel,
-  api,
   changeDataset,
   datasets,
   displayValues,
@@ -12,6 +11,7 @@ import {
   localOperations,
   logoutStatusText,
   refreshStatus,
+  rpc,
   sdpPairsCount,
   selectedDatasetId,
   sessionStatus,
@@ -19,11 +19,17 @@ import {
   showLogin,
   sqlEnabled,
   summaryData,
+  unwrap,
 } from '../store.ts';
 import type { PanelId } from '../types.ts';
-import { BrandIcon, ReloadIcon } from './Icons.tsx';
-
-const loggingOut = signal(false);
+import {
+  isDarkTheme,
+  themeToggleAction,
+  themeToggleLabel,
+  themeTogglePressed,
+  toggleTheme,
+} from '../theme.ts';
+import { BrandIcon, MoonIcon, ReloadIcon, SunIcon } from './Icons.tsx';
 
 const NAV_ITEMS: { id: PanelId; label: string }[] = [
   { id: 'query', label: '主查詢' },
@@ -42,7 +48,27 @@ const SUMMARY_PILLS: readonly { key: string; label: string; className?: string }
   { key: 'orphan_targets', label: 'Orphan Targets', className: 'pill-danger' },
 ];
 
+/** 獨立的主題切換按鈕元件，切換主題時僅更新自身圖示與屬性而不重繪整個 Header。 */
+function ThemeToggle() {
+  const isDark = isDarkTheme.value;
+  return (
+    <button
+      id="theme-toggle"
+      type="button"
+      class="btn btn-secondary"
+      aria-label={themeToggleAction}
+      title={themeToggleAction}
+      aria-pressed={themeTogglePressed}
+      onClick={toggleTheme}
+    >
+      {isDark ? <SunIcon /> : <MoonIcon />}
+      <span>{themeToggleLabel}</span>
+    </button>
+  );
+}
+
 export function Header() {
+  const loggingOut = signal(false);
   const isExplorer = sessionView.value === 'explorer';
   const session = sessionStatus.value;
   const list = datasets.value;
@@ -54,7 +80,7 @@ export function Header() {
     logoutStatusText.value = '';
     loggingOut.value = true;
     try {
-      await api('/api/session/logout', undefined, { method: 'POST' });
+      await unwrap(rpc.api.session.logout.$post(), '登出失敗');
       showLogin('已登出');
     } catch (error) {
       logoutStatusText.value = errorMessage(error, '登出失敗');
@@ -78,53 +104,57 @@ export function Header() {
           <span class="brand-subtitle">VM &amp; RDP Authorization Explorer</span>
         </div>
 
-        {isExplorer && (
-          <div class="snapshot" id="snapshot-controls">
-            <label for="dataset" class="snapshot-label">快照</label>
-            <select
-              id="dataset"
-              class="mono"
-              disabled={!list.length}
-              value={selectedDatasetId.value}
-              onChange={(event: Event) => {
-                const target = event.currentTarget as HTMLSelectElement;
-                void changeDataset(target.value);
-              }}
-            >
-              {list.map(item => (
-                <option key={item.id} value={String(item.id)}>
-                  {`${fmt(item.finished_at)} · ${displayValues[item.status] ?? item.status}`}
-                </option>
-              ))}
-            </select>
-            <button
-              id="reload"
-              type="button"
-              class="btn btn-secondary"
-              onClick={() => { void loadDatasets(); void refreshStatus(); }}
-            >
-              <ReloadIcon />
-              <span>重新載入</span>
-            </button>
-            {session?.username && (
-              <>
-                <span id="session-user" class="user-pill mono">
-                  <span class="status-dot" aria-hidden="true" />
-                  <span>{session.username}</span>
-                </span>
-                <button
-                  id="logout"
-                  type="button"
-                  class="btn btn-ghost"
-                  disabled={loggingOut}
-                  onClick={handleLogout}
-                >
-                  登出
-                </button>
-              </>
-            )}
-          </div>
-        )}
+        <div class="header-actions">
+          {isExplorer && (
+            <div class="snapshot" id="snapshot-controls">
+              <label for="dataset" class="snapshot-label">快照</label>
+              <select
+                id="dataset"
+                class="mono"
+                disabled={!list.length}
+                value={selectedDatasetId}
+                onChange={(event: Event) => {
+                  const target = event.currentTarget as HTMLSelectElement;
+                  void changeDataset(target.value);
+                }}
+              >
+                {list.map(item => (
+                  <option key={item.id} value={String(item.id)}>
+                    {`${fmt(item.finished_at)} · ${displayValues[item.status] ?? item.status}`}
+                  </option>
+                ))}
+              </select>
+              <button
+                id="reload"
+                type="button"
+                class="btn btn-secondary"
+                onClick={() => { void loadDatasets(); void refreshStatus(); }}
+              >
+                <ReloadIcon />
+                <span>重新載入</span>
+              </button>
+              {session?.username && (
+                <>
+                  <span id="session-user" class="user-pill mono">
+                    <span class="status-dot" aria-hidden="true" />
+                    <span>{session.username}</span>
+                  </span>
+                  <button
+                    id="logout"
+                    type="button"
+                    class="btn btn-ghost"
+                    disabled={loggingOut}
+                    onClick={handleLogout}
+                  >
+                    登出
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          <ThemeToggle />
+        </div>
       </div>
 
       {isExplorer && summary && (

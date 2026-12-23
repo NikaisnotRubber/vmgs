@@ -1,0 +1,350 @@
+/**
+ * 前後端共用的 GUI API 型別與 Hono RPC 契約（純型別、零 Node/DB 相依）。
+ * `src/http.ts` 以型別相容性檢查對齊此契約，`web-src/api.ts` 透過 `hono/client` 的 `hc<GuiApiApp>` 取得端對端型別安全。
+ */
+import type { HonoBase } from 'hono/hono-base';
+import type { BlankEnv } from 'hono/types';
+
+export type MatchMode = 'like' | 'exact' | 'multi';
+export type SourceKind = 'all' | 'snapshot' | 'sdp';
+export type AccountStatus = 'Active' | 'Inactive' | 'Pending';
+export type ReportType = 'orphans' | 'no_target' | 'multi_server_members';
+
+export interface SessionStatus {
+  required: boolean;
+  username: string | null;
+  scheduleOwner: string | null;
+  ownsSchedule: boolean;
+}
+
+export interface SnapshotDiagnostics {
+  error?: string;
+  scannedScope?: string;
+  principalSourceRecorded?: boolean;
+  candidateVms?: number;
+  offlineVms?: number;
+  failedVms?: number;
+  incompleteVms?: number;
+  rejectedVms?: number;
+}
+
+export interface DatasetRow {
+  id: string;
+  scheduled_for: string | null;
+  started_at: string;
+  finished_at: string | null;
+  status: string;
+  diagnostics: SnapshotDiagnostics;
+}
+
+export interface StatusResponse {
+  runs: DatasetRow[];
+  collecting: boolean;
+  scheduleEnabled: boolean;
+  scheduleReady: boolean;
+  scheduleCrons?: string[];
+  scheduleTimezone?: string;
+  manualEnabled: boolean;
+  sqlEnabled: boolean;
+  profileEnabled: boolean;
+  localOperations: boolean;
+  canEditStatus?: boolean;
+}
+
+export interface CollectionProgress {
+  phase: 'PREPARE' | 'INVENTORY' | 'DOMAIN' | 'SCAN' | 'SAVE_RDP' | 'GROUPS' | 'POLICIES' | 'PUBLISH';
+  status: 'RUNNING' | 'BUSY' | 'EXISTS' | 'SUCCESS' | 'PARTIAL' | 'FAILED';
+  counts?: { processed: number; total: number; problems: number };
+  snapshotId?: string;
+  startedAt: number;
+  phaseStartedAt: number;
+  updatedAt: number;
+}
+
+export interface CollectionProgressResponse {
+  progress: CollectionProgress | null;
+  now: number;
+}
+
+export interface AdGroupSyncResult {
+  action: 'remove' | 'add';
+  status: 'completed' | 'noop' | 'skipped' | 'partial' | 'failed';
+  account: string;
+  changedGroups: string[];
+  unchangedGroups: string[];
+  missingGroups: string[];
+  failedGroups: string[];
+  userNotFound: boolean;
+  message: string;
+}
+
+export interface UpdateUserStatusRequest {
+  dataset: string;
+  account: string;
+  expected_status: AccountStatus;
+  status: AccountStatus;
+  loa_start_date: string;
+  loa_end_date: string;
+}
+
+export interface UpdateUserStatusResponse {
+  ok: true;
+  status: AccountStatus;
+  loa_start_date: string | null;
+  loa_end_date: string | null;
+  version: number;
+  ad_sync: AdGroupSyncResult | null;
+}
+
+export interface GrantRelation {
+  policy_name: string | null;
+  ps_computer_name: string | null;
+  group_name: string | null;
+  member_name: string | null;
+  user_key: string;
+  object_class: string | null;
+  from_role: string | null;
+  policy_status: string | null;
+  target_server_raw: string | null;
+  target_match_status: string | null;
+  policy_match_status: string | null;
+  target_server_key: string | null;
+  record_source: 'snapshot' | 'sdp_request';
+  request_id: string | null;
+  imported_at: string | null;
+  principal_source: string | null;
+  access_policy_type: string | null;
+  target_count: number | null;
+  member_count: number | null;
+  policy_id: string | null;
+  rdp_id: string | null;
+  vm_id: string | null;
+  resolved_vm_key: string | null;
+  matched: boolean;
+}
+
+export interface AccountGroupRow {
+  user_key: string;
+  member_name: string | null;
+  relations: GrantRelation[];
+  status?: AccountStatus;
+  loa_start_date?: string | null;
+  loa_end_date?: string | null;
+  sdp_request_ids?: string[] | null;
+  sdp_updated_at?: string | null;
+  nb_hostnames?: string[] | null;
+  source_bg?: string | null;
+  source_bu?: string | null;
+}
+
+export interface QueryUsersResponse {
+  rows: AccountGroupRow[];
+  total: number;
+  page: number;
+  page_size: number;
+  page_count: number;
+}
+
+export interface ProfileData {
+  account: string;
+  name: string;
+  firstName?: string;
+  lastName?: string;
+  email?: string;
+  department?: string;
+  supervisor?: string;
+  bg?: string;
+  bu?: string;
+}
+
+export interface DirectoryBatchRequest {
+  dataset: string;
+  accounts: string[];
+}
+
+export interface DirectoryBatchResponse {
+  users: Record<string, ProfileData | null>;
+  ttlSeconds: number;
+}
+
+export type ColumnFilter =
+  | { include: (string | number | null)[] }
+  | { exclude: (string | number | null)[] };
+
+export type SummaryData = Record<string, string | number | null | Record<string, number>>;
+
+export interface ServerDetailResponse {
+  key: string;
+  vm: { vm_id: string; hostname: string; host_key: string; scan_status: string; issues: string[] } | null;
+  entries: Record<string, unknown>[];
+  grants: Record<string, unknown>[];
+  members: Record<string, unknown>[];
+  targets: Record<string, unknown>[];
+  member_count?: number;
+  policy_count?: number;
+}
+
+export interface MemberDetailResponse {
+  key: string;
+  rows: Record<string, unknown>[];
+  server_count: number;
+  servers: (string | null)[];
+  windows_memberships: (Record<string, unknown> & { host_key?: string })[];
+}
+
+export interface SdpEditMeta {
+  match_id: string;
+  version: number;
+  user_version: number;
+}
+
+export interface SdpRequestRow {
+  request_id: string;
+  user_key: string;
+  account: string;
+  bg: string;
+  bu: string;
+  hostname: string;
+  host_key: string;
+  policy_name: string;
+  group_name: string;
+  nb_hostnames: string[];
+  updated_at: string;
+  imported_at: string;
+  edit: SdpEditMeta;
+}
+
+export interface SdpEditFieldsInput {
+  account: string;
+  bg: string;
+  bu: string;
+  vm: string;
+  group_name: string;
+  policy_name: string;
+  nb_hostnames: string[];
+}
+
+export interface SdpEditRequest {
+  dataset: string;
+  edit: SdpEditMeta;
+  fields: SdpEditFieldsInput;
+}
+
+export interface SqlQueryResponse {
+  columns: string[];
+  rows: unknown[][];
+  truncated: boolean;
+  row_count: number;
+  limit: number;
+}
+
+export interface ManualRunStatusResponse {
+  status: string;
+  id?: string;
+}
+
+export interface ReportRowsResponse {
+  rows: Record<string, unknown>[];
+}
+
+export interface ApiErrorResponse {
+  error: string;
+}
+
+type JsonEndpoint<TInput, TOutput, TStatus extends number = 200> = {
+  input: TInput;
+  output: TOutput;
+  outputFormat: 'json';
+  status: TStatus;
+};
+
+type StreamEndpoint<TInput> = {
+  input: TInput;
+  output: unknown;
+  outputFormat: 'body';
+  status: 200;
+};
+
+/** 供 `hono/client` `hc<GuiApiApp>` 推導的 GUI API 路由表契約。 */
+export type GuiApiSchema = {
+  '/api/health': {
+    $get: JsonEndpoint<{}, { ok: true }>;
+  };
+  '/api/session': {
+    $get: JsonEndpoint<{}, SessionStatus>;
+  };
+  '/api/session/login': {
+    $post: JsonEndpoint<{ json: { username: string; password: string } }, SessionStatus>;
+  };
+  '/api/session/logout': {
+    $post: JsonEndpoint<{}, { ok: true }>;
+  };
+  '/api/session/schedule': {
+    $post: JsonEndpoint<{ json: Record<string, never> }, SessionStatus>;
+  };
+  '/api/snapshot/collect': {
+    $post: JsonEndpoint<{ json: Record<string, never> }, { accepted: true; jobId: string }, 202>;
+  };
+  '/api/snapshot/collect/:jobId': {
+    $get: JsonEndpoint<{ param: { jobId: string } }, ManualRunStatusResponse>;
+  };
+  '/api/snapshot/user-status': {
+    $post: JsonEndpoint<{ json: UpdateUserStatusRequest }, UpdateUserStatusResponse>;
+  };
+  '/api/snapshot/users': {
+    $post: JsonEndpoint<{ json: DirectoryBatchRequest }, DirectoryBatchResponse>;
+  };
+  '/api/sdp/users': {
+    $post: JsonEndpoint<{ json: DirectoryBatchRequest }, DirectoryBatchResponse>;
+  };
+  '/api/sdp/requests': {
+    $get: JsonEndpoint<{ query: { dataset: string } }, { rows: SdpRequestRow[] }>;
+  };
+  '/api/sdp/requests/edit': {
+    $post: JsonEndpoint<{ json: SdpEditRequest }, { ok: true }>;
+  };
+  '/api/sql': {
+    $post: JsonEndpoint<{ json: { sql: string; limit: number } }, SqlQueryResponse>;
+  };
+  '/api/datasets': {
+    $get: JsonEndpoint<{}, { datasets: DatasetRow[] }>;
+  };
+  '/api/status': {
+    $get: JsonEndpoint<{ query?: { progress?: '1' } }, StatusResponse | CollectionProgressResponse>;
+  };
+  '/api/query': {
+    $get: JsonEndpoint<{ query: Record<string, string> }, QueryUsersResponse>;
+  };
+  '/api/query/values': {
+    $get: JsonEndpoint<{ query: Record<string, string> }, { values: (string | number | null)[] }>;
+  };
+  '/api/query/name-list': {
+    $get: JsonEndpoint<{ query: { dataset: string; vm_id: string; rdp_id: string } }, { value: string }>;
+  };
+  '/api/summary': {
+    $get: JsonEndpoint<{ query: { dataset: string; source: SourceKind } }, SummaryData>;
+  };
+  '/api/reports/orphans': {
+    $get: JsonEndpoint<{ query: { dataset: string } }, ReportRowsResponse>;
+  };
+  '/api/reports/no_target': {
+    $get: JsonEndpoint<{ query: { dataset: string } }, ReportRowsResponse>;
+  };
+  '/api/reports/multi_server_members': {
+    $get: JsonEndpoint<{ query: { dataset: string } }, ReportRowsResponse>;
+  };
+  '/api/export.csv': {
+    $get: StreamEndpoint<{ query: Record<string, string> }>;
+  };
+  '/api/export.xlsx': {
+    $get: StreamEndpoint<{ query: Record<string, string> }>;
+  };
+  '/api/server': {
+    $get: JsonEndpoint<{ query: { dataset: string; key: string } }, ServerDetailResponse>;
+  };
+  '/api/member': {
+    $get: JsonEndpoint<{ query: { dataset: string; key: string } }, MemberDetailResponse>;
+  };
+};
+
+export type GuiApiApp = HonoBase<BlankEnv, GuiApiSchema, '/'>;

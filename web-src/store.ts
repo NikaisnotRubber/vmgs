@@ -1,6 +1,16 @@
 import { batch, computed, signal } from 'hono/jsx/signal';
 import type { Signal } from 'hono/jsx/signal';
 import {
+  abortSessionScope,
+  configureApiClient,
+  EXPIRED_SESSION,
+  getSessionSignal,
+  readResponseError,
+  rpc,
+  startSessionScope,
+  unwrap,
+} from './api.ts';
+import {
   errorMessage,
   fixedKeys,
   formatDiagnostics,
@@ -10,13 +20,13 @@ import {
 import type {
   AccountGroupRow,
   CollectionProgress,
+  CollectionProgressResponse,
   ColumnFilter,
   DatasetRow,
   GrantRelation,
   MatchMode,
   PanelId,
   ProfileData,
-  QueryUsersResponse,
   SdpRequestRow,
   SessionStatus,
   SourceKind,
@@ -25,9 +35,9 @@ import type {
 } from './types.ts';
 
 export * from './format.ts';
+export { EXPIRED_SESSION, getSessionSignal as getExplorerSignal, rpc, unwrap } from './api.ts';
 
 // --- Core Session & Navigation Signals ---
-export const EXPIRED_SESSION = '登入工作階段已失效，請重新登入';
 export const sessionView = signal<'checking' | 'error' | 'login' | 'explorer'>('checking');
 export const sessionStatus = signal<SessionStatus | null>(null);
 export const loginStatusText = signal('');
@@ -185,8 +195,7 @@ export const sdpStatusText = signal('');
 // --- Dataset Reset Signal (invalidates secondary panels on dataset change) ---
 export const datasetResetSeq = signal(0);
 
-// --- Request Lifecycle & Versions ---
-let explorerRequests: AbortController | null = null;
+// --- Request Versions & Serialized Profile Queue ---
 let queryVersion = 0;
 let datasetVersion = 0;
 let statusVersion = 0;
@@ -194,72 +203,16 @@ let summaryVersion = 0;
 let sdpVersion = 0;
 let profileQueue: Promise<unknown> = Promise.resolve();
 
-export function getExplorerSignal(): AbortSignal | undefined {
-  return explorerRequests?.signal;
-}
-
 export function enqueueProfileLookup<T>(work: () => Promise<T>): Promise<T> {
   const next = profileQueue.then(work, work);
   profileQueue = next.catch(() => {});
   return next;
 }
 
-async function readErrorMessage(response: Response, fallback: string): Promise<string> {
-  try {
-    const payload = (await response.json()) as { error?: unknown };
-    if (typeof payload?.error === 'string' && payload.error) return payload.error;
-  } catch { /* 非 JSON 回應（例如 502／504 代理頁面）改用狀態碼回退訊息。 */ }
-  return `${fallback}（HTTP ${response.status}）`;
-}
-
-async function apiFetch(
-  path: string,
-  params?: URLSearchParams,
-  options?: RequestInit,
-): Promise<{ response: Response; abortSignal: AbortSignal | undefined }> {
-  const needsSession = path !== '/api/session' && path !== '/api/session/login';
-  const abortSignal = needsSession ? explorerRequests?.signal : undefined;
-  if (needsSession && !abortSignal) throw new Error(EXPIRED_SESSION);
-  const requestSignal = abortSignal && options?.signal ? AbortSignal.any([abortSignal, options.signal]) : abortSignal;
-  const headers = new Headers(options?.headers);
-  if (localOperations.value) headers.set('X-SDP-Request', '1');
-  const response = await fetch(path + (params?.size ? '?' + params : ''), {
-    ...options,
-    headers,
-    credentials: 'same-origin',
-    signal: requestSignal,
-  });
-  abortSignal?.throwIfAborted();
-  if (response.status === 401 && needsSession) {
-    showLogin(EXPIRED_SESSION);
-    throw new Error(EXPIRED_SESSION);
-  }
-  return { response, abortSignal };
-}
-
-export async function api<T = unknown>(path: string, params?: URLSearchParams, options?: RequestInit): Promise<T> {
-  const { response, abortSignal } = await apiFetch(path, params, options);
-  if (!response.ok) {
-    const message = await readErrorMessage(response, '請求失敗');
-    abortSignal?.throwIfAborted();
-    throw new Error(message);
-  }
-  const data = (await response.json()) as T;
-  abortSignal?.throwIfAborted();
-  return data;
-}
-
-export function postJson<T = unknown>(
-  path: string,
-  body: unknown,
-  extraHeaders?: Record<string, string>,
-): Promise<T> {
-  return api<T>(path, undefined, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...extraHeaders },
-    body: JSON.stringify(body),
-  });
-}
+configureApiClient({
+  isLocalOperations: () => localOperations.peek(),
+  onUnauthorized: () => showLogin(EXPIRED_SESSION),
+});
 
 function closeAllDialogs() {
   roleDialogState.value = null;
@@ -283,10 +236,7 @@ function clearQueryResults(message: string) {
 }
 
 export function showLogin(message = '') {
-  if (explorerRequests) {
-    explorerRequests.abort();
-    explorerRequests = null;
-  }
+  abortSessionScope();
   ++queryVersion;
   ++datasetVersion;
   ++statusVersion;
@@ -343,11 +293,9 @@ async function pollCollection(abortSignal: AbortSignal) {
     await waitWhileHidden(abortSignal);
     if (abortSignal.aborted) return;
     try {
-      const { progress, now } = await api<{ progress: CollectionProgress | null; now: number }>(
-        '/api/status',
-        new URLSearchParams({ progress: '1' }),
-        { signal: AbortSignal.timeout(8000) },
-      );
+      const { progress, now } = (await unwrap(
+        rpc.api.status.$get({ query: { progress: '1' } }, { init: { signal: AbortSignal.timeout(8000) } }),
+      )) as CollectionProgressResponse;
       if (abortSignal.aborted) return;
       collectionProgress.value = progress ? { progress, now, error: '' } : null;
       const finished = Boolean(progress && progress.status !== 'RUNNING');
@@ -368,7 +316,7 @@ async function pollCollection(abortSignal: AbortSignal) {
 }
 
 export function showExplorer(session: SessionStatus) {
-  explorerRequests = new AbortController();
+  const signalScope = startSessionScope();
   batch(() => {
     sessionStatus.value = session;
     sessionView.value = 'explorer';
@@ -376,14 +324,14 @@ export function showExplorer(session: SessionStatus) {
     collectionProgress.value = null;
     logoutStatusText.value = '';
   });
-  void refreshStatus().then(() => { if (explorerRequests) return loadDatasets(); });
-  if (session.required) void pollCollection(explorerRequests.signal);
+  void refreshStatus().then(() => { if (!signalScope.aborted) return loadDatasets(); });
+  if (session.required) void pollCollection(signalScope);
 }
 
 export async function loadSession() {
   sessionView.value = 'checking';
   try {
-    const session = await api<SessionStatus>('/api/session');
+    const session = await unwrap(rpc.api.session.$get());
     if (session.required && !session.username) showLogin();
     else showExplorer(session);
   } catch {
@@ -394,15 +342,16 @@ export async function loadSession() {
 export async function refreshStatus() {
   const version = ++statusVersion;
   try {
-    const [data, session] = await Promise.all([
-      api<StatusResponse>('/api/status'),
-      api<SessionStatus>('/api/session'),
+    const [statusPayload, session] = await Promise.all([
+      unwrap(rpc.api.status.$get()),
+      unwrap(rpc.api.session.$get()),
     ]);
     if (version !== statusVersion) return;
     if (session.required && !session.username) {
       showLogin(EXPIRED_SESSION);
       return;
     }
+    const data = statusPayload as StatusResponse;
     batch(() => {
       sessionStatus.value = session;
       profileEnabled.value = data.profileEnabled;
@@ -434,31 +383,31 @@ export async function refreshStatus() {
   }
 }
 
-export function buildQueryParams(): URLSearchParams {
-  const params = new URLSearchParams();
-  if (selectedDatasetId.value) params.set('dataset', selectedDatasetId.value);
+export function buildQueryRecord(): Record<string, string> {
+  const query: Record<string, string> = {};
+  if (selectedDatasetId.value) query.dataset = selectedDatasetId.value;
   const addSearch = (key: string, field: SearchFieldState) => {
     const value = field.mode === 'multi'
       ? [...field.tags, field.text].map(v => v.trim()).filter(Boolean).join(',')
       : field.text.trim();
-    if (value) params.set(key, value);
-    params.set(key + '_mode', field.mode);
+    if (value) query[key] = value;
+    query[key + '_mode'] = field.mode;
   };
   addSearch('member', memberField.value);
   addSearch('ps', psField.value);
   addSearch('group', groupField.value);
-  params.set('source', source.value);
+  query.source = source.value;
   if (source.value !== 'sdp') {
     for (const filter of SNAPSHOT_FILTERS) {
-      if (filter.signal.value) params.set(filter.param, filter.signal.value);
+      if (filter.signal.value) query[filter.param] = filter.signal.value;
     }
   }
-  params.set('page_size', pageSize.value);
-  if (includeItAdmin.value) params.set('include_it_admin', '1');
-  if (Object.keys(columnFilters.value).length) params.set('filters', JSON.stringify(columnFilters.value));
-  params.set('sort', 'member_name');
-  params.set('dir', sortDir.value);
-  return params;
+  query.page_size = pageSize.value;
+  if (includeItAdmin.value) query.include_it_admin = '1';
+  if (Object.keys(columnFilters.value).length) query.filters = JSON.stringify(columnFilters.value);
+  query.sort = 'member_name';
+  query.dir = sortDir.value;
+  return query;
 }
 
 export async function runQuery() {
@@ -468,11 +417,13 @@ export async function runQuery() {
     return;
   }
   queryStatusText.value = '正在查詢';
-  const params = buildQueryParams();
-  params.set('view', 'users');
-  params.set('page', String(page.value));
+  const query = {
+    ...buildQueryRecord(),
+    view: 'users',
+    page: String(page.value),
+  };
   try {
-    const data = await api<QueryUsersResponse>('/api/query', params);
+    const data = await unwrap(rpc.api.query.$get({ query }));
     if (version !== queryVersion) return;
     batch(() => {
       accountRows.value = data.rows;
@@ -495,7 +446,7 @@ export async function refreshSummary(version = datasetVersion) {
   summaryData.value = null;
   if (!id) return;
   try {
-    const data = await api<SummaryData>('/api/summary', new URLSearchParams({ dataset: id, source: currentSource }));
+    const data = await unwrap(rpc.api.summary.$get({ query: { dataset: id, source: currentSource } }));
     if (request !== summaryVersion || version !== datasetVersion || currentSource !== source.value) return;
     summaryData.value = data;
   } catch (error) {
@@ -518,7 +469,7 @@ export async function loadSDP() {
   }
   sdpStatusText.value = '載入申請…';
   try {
-    const { rows } = await api<{ rows: SdpRequestRow[] }>('/api/sdp/requests', new URLSearchParams({ dataset }));
+    const { rows } = await unwrap(rpc.api.sdp.requests.$get({ query: { dataset } }));
     if (version !== sdpVersion || dataset !== selectedDatasetId.value) return;
     batch(() => {
       sdpRows.value = rows;
@@ -528,10 +479,9 @@ export async function loadSDP() {
       const accounts = [...new Set(rows.map(row => row.user_key))];
       let missing = 0;
       for (let offset = 0; offset < accounts.length; offset += 100) {
-        const { users } = await postJson<{ users: Record<string, ProfileData | null> }>('/api/sdp/users', {
-          dataset,
-          accounts: accounts.slice(offset, offset + 100),
-        });
+        const { users } = await unwrap(rpc.api.sdp.users.$post({
+          json: { dataset, accounts: accounts.slice(offset, offset + 100) },
+        }));
         if (version !== sdpVersion || dataset !== selectedDatasetId.value) return;
         const merged = { ...sdpProfiles.value, ...users };
         for (const key of Object.keys(users)) if (!users[key]) missing++;
@@ -568,9 +518,9 @@ export async function changeDataset(id: string) {
 }
 
 export async function loadDatasets(preferredId = selectedDatasetId.value) {
-  const abortSignal = explorerRequests?.signal;
+  const abortSignal = getSessionSignal();
   try {
-    const { datasets: list } = await api<{ datasets: DatasetRow[] }>('/api/datasets');
+    const { datasets: list } = await unwrap(rpc.api.datasets.$get());
     let nextId = preferredId;
     if (!nextId) {
       try { nextId = localStorage.getItem('vmgs.dataset') ?? ''; } catch { /* ignore */ }
@@ -587,17 +537,20 @@ export async function loadDatasets(preferredId = selectedDatasetId.value) {
 
 export async function exportQuery(format: 'csv' | 'xlsx') {
   const snapshot = selectedDatasetId.value;
-  const sessionSignal = explorerRequests?.signal;
+  const sessionSignal = getSessionSignal();
   exportingFormat.value = format;
   try {
-    const { response, abortSignal } = await apiFetch(`/api/export.${format}`, buildQueryParams());
+    const query = buildQueryRecord();
+    const response = format === 'csv'
+      ? await rpc.api['export.csv'].$get({ query })
+      : await rpc.api['export.xlsx'].$get({ query });
     if (!response.ok) {
-      const message = await readErrorMessage(response, '匯出失敗');
-      abortSignal?.throwIfAborted();
+      const message = await readResponseError(response as unknown as Response, '匯出失敗');
+      sessionSignal?.throwIfAborted();
       throw new Error(message);
     }
     const blob = await response.blob();
-    abortSignal?.throwIfAborted();
+    sessionSignal?.throwIfAborted();
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;

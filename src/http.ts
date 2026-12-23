@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { PassThrough, Readable } from 'node:stream';
 import { Hono } from 'hono';
 import { compress } from 'hono/compress';
-import { defineMiddleware } from 'hono/handler';
+import { getCookie, setCookie } from 'hono/cookie';
+import { createFactory } from 'hono/factory';
 import { stream } from 'hono/streaming';
 import type { Context } from 'hono';
 import ExcelJS from 'exceljs';
@@ -81,6 +82,9 @@ type HttpEnv = {
 };
 type HttpContext = Context<HttpEnv>;
 
+const factory = createFactory<HttpEnv>();
+const { defineHandler, defineMiddleware } = factory;
+
 type ManualRun = { sessionId: string; result: SnapshotResult | { status: 'RUNNING' | 'FAILED' } };
 
 function httpsOrigin(value?: string) {
@@ -107,19 +111,19 @@ function localRequest(req: Request, peer?: string, requireHeader = true) {
     (!requireHeader || req.headers.get('x-sdp-request') === '1'));
 }
 
-function sessionId(req: Request, name: string) {
-  for (const cookie of req.headers.get('cookie')?.split(';') ?? []) {
-    const pair = cookie.trimStart();
-    if (pair.startsWith(name + '=')) {
-      const id = pair.slice(name.length + 1);
-      return /^[a-z0-9_-]{43}$/i.test(id) ? id : undefined;
-    }
-  }
+function sessionId(c: HttpContext, name: string) {
+  const id = getCookie(c, name);
+  return id && /^[a-z0-9_-]{43}$/i.test(id) ? id : undefined;
 }
 
 function setSessionCookie(c: HttpContext, name: string, secure: boolean, id?: string) {
-  const maxAge = id ? sessionTtlSeconds : 0;
-  c.header('Set-Cookie', `${name}=${id ?? ''}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
+  setCookie(c, name, id ?? '', {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'Strict',
+    maxAge: id ? sessionTtlSeconds : 0,
+    secure,
+  });
 }
 
 function bearer(req: Request, token?: string) {
@@ -251,9 +255,9 @@ export function createApp(pool: Pool, options: Options) {
     return item;
   }
 
-  const app = new Hono<HttpEnv>();
+  const base = new Hono<HttpEnv>();
 
-  app.use('*', defineMiddleware<HttpEnv>(async (c, next) => {
+  base.use('*', defineMiddleware(async (c, next) => {
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'same-origin');
     c.header('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
@@ -262,7 +266,7 @@ export function createApp(pool: Pool, options: Options) {
 
   // 壓縮 JSON 與 CSV 響應；略過已壓縮的 XLSX 匯出。
   const compressor = compress();
-  app.use('/api/*', defineMiddleware<HttpEnv>(async (c, next) => {
+  base.use('/api/*', defineMiddleware(async (c, next) => {
     c.header('Cache-Control', 'no-store');
     if (c.req.path === '/api/export.xlsx') {
       await next();
@@ -271,10 +275,10 @@ export function createApp(pool: Pool, options: Options) {
     return compressor(c, next);
   }));
 
-  app.route('/api/v1', createIntegrationApp(options.integration ?? { accounts: [], domain: '', dnsSuffix: '' }));
+  base.route('/api/v1', createIntegrationApp(options.integration ?? { accounts: [], domain: '', dnsSuffix: '' }));
 
   // GUI 與既有 API 錯誤處理。
-  app.onError((error, c) => {
+  base.onError((error, c) => {
     if (error instanceof InvalidRequest) return c.json({ error: error.message }, 400);
     if (error instanceof Conflict) return c.json({ error: error.message }, 409);
     console.error('HTTP 請求失敗', error instanceof Error ? error.name : 'UnknownError',
@@ -282,11 +286,13 @@ export function createApp(pool: Pool, options: Options) {
     return c.json({ error: '服務暫時無法完成請求' }, 500);
   });
 
+  base.notFound(c => c.json({ error: '找不到此功能' }, 404));
+
   // 拒絕 GUI 與舊 API 上非 GET／POST 的 HTTP 方法。
-  app.use('*', defineMiddleware<HttpEnv>(async (c, next) => {
+  base.use('*', defineMiddleware(async (c, next) => {
     if (c.req.path.startsWith('/api/v1')) return next();
     if (!['GET', 'POST'].includes(c.req.raw.method)) return c.json({ error: '不支援此方法' }, 405);
-    const id = sessions ? sessionId(c.req.raw, cookie) : undefined;
+    const id = sessions ? sessionId(c, cookie) : undefined;
     c.set('sessionId', id);
     c.set('session', sessions?.get(id));
     await next();
@@ -294,7 +300,7 @@ export function createApp(pool: Pool, options: Options) {
 
   // 靜態前端資源：啟動後快取於記憶體，透過 ETag 支援 304。
   for (const pathname of assets.keys()) {
-    app.get(pathname, async c => {
+    base.get(pathname, async c => {
       const asset = await loadAsset(pathname);
       if (!asset) return c.json({ error: '找不到此功能' }, 404);
       c.header('Cache-Control', 'no-cache');
@@ -305,32 +311,25 @@ export function createApp(pool: Pool, options: Options) {
     });
   }
 
-  // 公開狀態與健康檢查端點。
-  app.get('/api/session', c => c.json(sessionStatus(c.get('session')), 200));
-  app.get('/api/health', async c => {
-    await pool.query('SELECT 1');
-    return c.json({ ok: true }, 200);
-  });
-
   // 採集模式下的同源檢查（套用於所有非 v1 的 POST /api/*）。
-  const requireSameOrigin = defineMiddleware<HttpEnv>(async (c, next) => {
+  const requireSameOrigin = defineMiddleware(async (c, next) => {
     if (collection && !sameOrigin(c.req.raw, origin)) {
       return c.json({ error: '請透過設定的服務網址操作' }, 403);
     }
     await next();
   });
 
-  const requireSession = defineMiddleware<HttpEnv>(async (c, next) => {
+  const requireSession = defineMiddleware(async (c, next) => {
     if (collection && !c.get('session')) return c.json({ error: '請先登入 AD' }, 401);
     await next();
   });
 
-  const requireOperator = defineMiddleware<HttpEnv>(async (c, next) => {
+  const requireOperator = defineMiddleware(async (c, next) => {
     if (!bearer(c.req.raw, options.operatorToken)) return c.json({ error: '操作權杖無效' }, 403);
     await next();
   });
 
-  const requireLocalPost = defineMiddleware<HttpEnv>(async (c, next) => {
+  const requireLocalPost = defineMiddleware(async (c, next) => {
     if (!localRequest(c.req.raw, c.env?.peer) || !c.req.header('origin')) {
       return c.json({ error: '請透過本機服務網址操作' }, 403);
     }
@@ -338,7 +337,7 @@ export function createApp(pool: Pool, options: Options) {
   });
 
   // 採集模式下已通過同源與 AD 工作階段驗證即可修改帳號狀態；純查詢模式維持僅限本機 loopback。
-  const requireStatusEdit = defineMiddleware<HttpEnv>(async (c, next) => {
+  const requireStatusEdit = defineMiddleware(async (c, next) => {
     if (collection) {
       if (!c.get('session')) return c.json({ error: '請先登入 AD' }, 401);
       await next();
@@ -350,46 +349,8 @@ export function createApp(pool: Pool, options: Options) {
     await next();
   });
 
-  // 登入與登出端點（僅於啟用採集時存在）。
-  app.post('/api/session/login', requireSameOrigin, async c => {
-    if (!collection) return c.json({ error: '找不到此功能' }, 404);
-    const credentials = await readCredentials(c.req.raw);
-    const account = credentials.username.toLowerCase();
-    const now = Date.now();
-    if (now >= windowEnds) {
-      windowEnds = now + 60_000;
-      attempts = 0;
-      attemptsByAccount.clear();
-    }
-    const accountAttempts = attemptsByAccount.get(account) ?? 0;
-    if (attempts >= 60 || accountAttempts >= 5 || pendingLogins >= 4) {
-      return c.json({ error: '登入嘗試過於頻繁，請稍後再試' }, 429);
-    }
-    attempts++;
-    attemptsByAccount.set(account, accountAttempts + 1);
-    pendingLogins++;
-    try {
-      await collection.verify(credentials);
-    } catch {
-      return c.json({ error: '無法驗證 AD 登入，請確認帳密或聯絡管理員' }, 401);
-    } finally {
-      pendingLogins--;
-    }
-    const authenticated = collection.sessions.create(credentials, c.get('sessionId'));
-    if (!authenticated) return c.json({ error: '工作階段已達上限，請稍後再試' }, 503);
-    setSessionCookie(c, cookie, secure, authenticated.id);
-    return c.json(sessionStatus(authenticated), 200);
-  });
-
-  app.post('/api/session/logout', requireSameOrigin, c => {
-    if (!collection) return c.json({ error: '找不到此功能' }, 404);
-    collection.sessions.remove(c.get('sessionId'));
-    setSessionCookie(c, cookie, secure);
-    return c.json({ ok: true }, 200);
-  });
-
   // 其餘所有 /api/* 端點均須驗證工作階段（採集模式下）及 POST 同源檢查。
-  app.use('/api/*', defineMiddleware<HttpEnv>(async (c, next) => {
+  base.use('/api/*', defineMiddleware(async (c, next) => {
     if (c.req.path.startsWith('/api/v1') || PUBLIC_API_PATHS.has(c.req.path)) {
       return next();
     }
@@ -399,49 +360,9 @@ export function createApp(pool: Pool, options: Options) {
     return requireSession(c, next);
   }));
 
-  // 排程授權、手動採集與唯讀 SQL。
-  app.post('/api/session/schedule', requireOperator, c => {
-    const session = c.get('session');
-    if (!collection || !session) return c.json({ error: '找不到此功能' }, 404);
-    if (!collection.sessions.assignSchedule(session.id)) return c.json({ error: '排程已由其他工作階段授權' }, 409);
-    options.adGroups?.onScheduleAssigned?.();
-    return c.json(sessionStatus(session), 200);
-  });
-
-  app.post('/api/snapshot/collect', requireOperator, c => {
-    const session = c.get('session');
-    if (!collection || !session) return c.json({ error: '找不到此功能' }, 404);
-    const run = collection.start(session.credentials);
-    if (!run) return c.json({ error: '正在採集快照' }, 409);
-    const jobId = randomUUID();
-    const job: ManualRun = { sessionId: session.id, result: { status: 'RUNNING' } };
-    manualRuns.set(jobId, job);
-    if (manualRuns.size > 25) {
-      const oldest = manualRuns.keys().next().value;
-      if (oldest) manualRuns.delete(oldest);
-    }
-    void run.then(result => { job.result = result; }).catch(() => {
-      console.error('無法儲存手動採集快照');
-      job.result = { status: 'FAILED' };
-    });
-    return c.json({ accepted: true, jobId }, 202);
-  });
-
-  app.get('/api/snapshot/collect/:jobId', c => {
-    const job = manualRuns.get(c.req.param('jobId'));
-    return job && job.sessionId === c.get('session')?.id
-      ? c.json(job.result, 200)
-      : c.json({ error: '找不到這次手動採集，請查看採集紀錄' }, 404);
-  });
-
-  app.post('/api/sql', requireOperator, async c => {
-    if (!options.sqlReader) return c.json({ error: '找不到此功能' }, 404);
-    return c.json(await runSql(options.sqlReader, await readSql(c.req.raw)), 200);
-  });
-
-  // 本機專用 POST 操作（帳號狀態、人員補全、SDP 編輯）。
-  const withSnapshotPost = (
-    handler: (c: HttpContext, snapshot: string, body: Record<string, unknown>) => Promise<Response>,
+  // 共用快照 POST／GET 解析輔助（保留回傳型別供 Hono RPC 推導）。
+  const withSnapshotPost = <R extends Response>(
+    handler: (c: HttpContext, snapshot: string, body: Record<string, unknown>) => Promise<R>,
   ) => async (c: HttpContext) => {
     const body = await readJson(c.req.raw);
     if (typeof body.dataset !== 'string') throw new InvalidRequest('請指定快照');
@@ -450,37 +371,21 @@ export function createApp(pool: Pool, options: Options) {
     return handler(c, snapshot, body);
   };
 
-  app.post('/api/snapshot/user-status', requireStatusEdit, withSnapshotPost(async (c, snapshot, body) => {
-    const session = c.get('session');
-    const adGroups = options.adGroups;
-    const onDeactivate = adGroups && session
-      ? (userKey: string) => adGroups.removeUser(session.credentials, userKey)
-      : async (userKey: string): Promise<AdGroupSyncResult> =>
-        syncResult('remove', 'skipped', userKey, '目前未啟用 AD 連線，已儲存狀態並略過 AD 群組移除');
-    const onActivate = adGroups?.addUser && session
-      ? (userKey: string, groups: readonly string[]) => adGroups.addUser!(session.credentials, userKey, groups)
-      : async (userKey: string): Promise<AdGroupSyncResult> =>
-        syncResult('add', 'skipped', userKey, '目前未啟用 AD 連線，已儲存狀態並略過 AD 群組恢復');
-    return c.json(await updateUserStatus(
-      pool, snapshot, body.account, body.status, body.expected_status, body.loa_end_date,
-      {
-        loaStartDate: body.loa_start_date,
-        onDeactivate,
-        onActivate,
-        defaultGroups: adGroups?.defaultGroups,
-      },
-    ), 200);
-  }));
-
-  app.post('/api/sdp/requests/edit', requireLocalPost, withSnapshotPost(async (c, snapshot, body) =>
-    c.json(await editRequest(
-      pool, snapshot,
-      body.edit,
-      body.fields,
-      options.domain || options.profile?.domain || '',
-      options.dnsSuffix || '',
-    ), 200),
-  ));
+  type GetContext = { params: URLSearchParams; source: 'snapshot' | 'all' | 'sdp'; local: boolean; snapshot: string };
+  const withSnapshotGet = <R extends Response>(
+    handler: (c: HttpContext, ctx: GetContext) => Promise<R>,
+    requireLocalPath = false,
+  ) => async (c: HttpContext) => {
+    const params = new URL(c.req.url).searchParams;
+    const source = parseOrThrow(dataSourceSchema, params.get('source') || 'snapshot', '無效的資料來源');
+    const local = localRequest(c.req.raw, c.env?.peer);
+    if ((source !== 'snapshot' || requireLocalPath) && !local) {
+      return c.json({ error: '請透過本機服務網址操作' }, 403);
+    }
+    const snapshot = await selectedSnapshot(pool, params.get('dataset'));
+    if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
+    return handler(c, { params, source, local, snapshot });
+  };
 
   const handleDirectoryBatch = (source: 'snapshot' | 'sdp') => withSnapshotPost(async (c, snapshot, body) => {
     const accounts = parseOrThrow(directoryAccountsSchema, body.accounts, '無效的人員查詢帳號');
@@ -496,155 +401,237 @@ export function createApp(pool: Pool, options: Options) {
     }
     return c.json({ users: Object.fromEntries(profiles), ttlSeconds: 300 }, 200);
   });
-  app.post('/api/snapshot/users', requireLocalPost, handleDirectoryBatch('snapshot'));
-  app.post('/api/sdp/users', requireLocalPost, handleDirectoryBatch('sdp'));
-
-  // 資料集清單與採集狀態。
-  app.get('/api/datasets', async c => {
-    const { rows } = await pool.query(`SELECT id, scheduled_for, started_at, finished_at, status, diagnostics
-      FROM snapshots WHERE status IN ('SUCCESS', 'PARTIAL') ORDER BY id DESC LIMIT 500`);
-    return c.json({ datasets: rows }, 200);
-  });
-
-  app.get('/api/status', async c => {
-    if (c.req.query('progress') === '1') {
-      return c.json({ progress: options.collectionProgress?.() ?? null, now: Date.now() }, 200);
-    }
-    const { rows } = await pool.query(`SELECT id, scheduled_for, started_at, finished_at, status, diagnostics
-      FROM snapshots ORDER BY id DESC LIMIT 25`);
-    return c.json({
-      runs: rows, collecting: options.isCollecting(), scheduleEnabled: Boolean(collection),
-      scheduleReady: Boolean(sessions?.schedule()), manualEnabled: Boolean(collection && options.operatorToken),
-      scheduleCrons: [...(options.schedule?.crons ?? DEFAULT_SCHEDULE_CRONS)],
-      scheduleTimezone: options.schedule?.timezone ?? DEFAULT_SCHEDULE_TIMEZONE,
-      sqlEnabled: Boolean(options.sqlReader && options.operatorToken), profileEnabled: Boolean(options.profile),
-      localOperations: localRequest(c.req.raw, c.env?.peer, false),
-      canEditStatus: Boolean(collection ? c.get('session') : localRequest(c.req.raw, c.env?.peer, false)),
-    }, 200);
-  });
-
-  // 共用快照 GET 查詢解析輔助。
-  type GetContext = { params: URLSearchParams; source: 'snapshot' | 'all' | 'sdp'; local: boolean; snapshot: string };
-  const withSnapshotGet = (
-    handler: (c: HttpContext, ctx: GetContext) => Promise<Response>,
-    requireLocalPath = false,
-  ) => async (c: HttpContext) => {
-    const params = new URL(c.req.url).searchParams;
-    const source = parseOrThrow(dataSourceSchema, params.get('source') || 'snapshot', '無效的資料來源');
-    const local = localRequest(c.req.raw, c.env?.peer);
-    if ((source !== 'snapshot' || requireLocalPath) && !local) {
-      return c.json({ error: '請透過本機服務網址操作' }, 403);
-    }
-    const snapshot = await selectedSnapshot(pool, params.get('dataset'));
-    if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
-    return handler(c, { params, source, local, snapshot });
-  };
-
-  app.get('/api/query', withSnapshotGet(async (c, ctx) => {
-    const filters = searchFilters(ctx.params);
-    return c.json(await (ctx.params.get('view') === 'users'
-      ? queryUsers(pool, ctx.snapshot, filters, ctx.local)
-      : queryGrants(pool, ctx.snapshot, filters)), 200);
-  }));
-
-  app.get('/api/query/values', withSnapshotGet(async (c, ctx) =>
-    c.json(await queryValues(pool, ctx.snapshot, ctx.params), 200),
-  ));
-
-  app.get('/api/query/name-list', withSnapshotGet(async (c, ctx) =>
-    c.json(await memberNames(pool, ctx.snapshot, ctx.params.get('vm_id') || '', ctx.params.get('rdp_id') || ''), 200),
-  ));
-
-  app.get('/api/summary', withSnapshotGet(async (c, ctx) =>
-    c.json(await summary(pool, ctx.snapshot, ctx.source !== 'snapshot'), 200),
-  ));
-
-  app.get('/api/sdp/requests', withSnapshotGet(async (c, ctx) =>
-    c.json(await listRequests(pool, ctx.snapshot), 200),
-  true));
-
-  for (const name of ['orphans', 'no_target', 'multi_server_members'] as const) {
-    app.get('/api/reports/' + name, withSnapshotGet(async (c, ctx) =>
-      c.json({ rows: await report(pool, ctx.snapshot, name) }, 200),
-    ));
-  }
-
-  // CSV 串流匯出：透過 PostgreSQL cursor 分批讀取並於客戶端中斷時立即釋放連線。
-  app.get('/api/export.csv', withSnapshotGet(async (c, ctx) => {
-    const filters = searchFilters(ctx.params);
-    const exporter = await openGrantExport(pool, ctx.snapshot, filters);
-    c.header('Content-Type', 'text/csv; charset=utf-8');
-    c.header('Content-Disposition', 'attachment; filename="access_grant.csv"');
-    return stream(c, async s => {
-      s.onAbort(() => { void exporter.close(); });
-      try {
-        await s.write('\ufeff' + columns.map(csv).join(',') + '\r\n');
-        for (;;) {
-          const batch = await exporter.nextBatch(2000);
-          if (!batch.length) break;
-          await s.write(batch.map(row => columns.map(key => csv(row[key])).join(',')).join('\r\n') + '\r\n');
-        }
-      } finally {
-        await exporter.close();
-      }
-    });
-  }));
-
-  app.get('/api/export.xlsx', withSnapshotGet(async (c, ctx) => {
-    const filters = searchFilters(ctx.params);
-    const exporter = await openGrantExport(pool, ctx.snapshot, filters);
-    c.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    c.header('Content-Disposition', 'attachment; filename="access_grant.xlsx"');
-    const pass = new PassThrough();
-    const signal = c.req.raw.signal;
-    const onDisconnect = () => {
-      pass.destroy();
-      void exporter.close();
-    };
-    pass.once('close', () => { void exporter.close(); });
-    signal.addEventListener('abort', onDisconnect, { once: true });
-    const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: pass });
-    const sheet = workbook.addWorksheet('access_grant');
-    sheet.columns = columns.map(key => ({ header: key, width: Math.max(18, key.length + 2) }));
-    void (async () => {
-      try {
-        for (;;) {
-          if (pass.destroyed || signal.aborted) break;
-          const batch = await exporter.nextBatch(2000);
-          if (!batch.length || pass.destroyed || signal.aborted) break;
-          for (const row of batch) sheet.addRow(columns.map(key => row[key] ?? '')).commit();
-        }
-        if (!pass.destroyed && !signal.aborted) await workbook.commit();
-      } catch (error) {
-        if (!pass.destroyed) pass.destroy(error instanceof Error ? error : new Error('匯出失敗'));
-      } finally {
-        signal.removeEventListener('abort', onDisconnect);
-        await exporter.close();
-      }
-    })();
-    return c.body(Readable.toWeb(pass) as unknown as ReadableStream<Uint8Array>);
-  }));
 
   const requireLookupKey = (params: URLSearchParams) =>
     parseOrThrow(lookupKeySchema, params.get('key'), '請輸入有效的主機名稱或使用者帳號');
 
-  app.get('/api/server', withSnapshotGet(async (c, ctx) =>
-    c.json(await serverDetail(pool, ctx.snapshot, requireLookupKey(ctx.params)), 200),
-  ));
+  // 鏈式註冊 GUI API 路由，保留完整 Hono v5 RPC 型別推導。
+  const app = base
+    .get('/api/session', defineHandler(c => c.json(sessionStatus(c.get('session')), 200)))
+    .get('/api/health', defineHandler(async c => {
+      await pool.query('SELECT 1');
+      return c.json({ ok: true as const }, 200);
+    }))
+    .post('/api/session/login', defineHandler(requireSameOrigin, async c => {
+      if (!collection) return c.json({ error: '找不到此功能' }, 404);
+      const credentials = await readCredentials(c.req.raw);
+      const account = credentials.username.toLowerCase();
+      const now = Date.now();
+      if (now >= windowEnds) {
+        windowEnds = now + 60_000;
+        attempts = 0;
+        attemptsByAccount.clear();
+      }
+      const accountAttempts = attemptsByAccount.get(account) ?? 0;
+      if (attempts >= 60 || accountAttempts >= 5 || pendingLogins >= 4) {
+        return c.json({ error: '登入嘗試過於頻繁，請稍後再試' }, 429);
+      }
+      attempts++;
+      attemptsByAccount.set(account, accountAttempts + 1);
+      pendingLogins++;
+      try {
+        await collection.verify(credentials);
+      } catch {
+        return c.json({ error: '無法驗證 AD 登入，請確認帳密或聯絡管理員' }, 401);
+      } finally {
+        pendingLogins--;
+      }
+      const authenticated = collection.sessions.create(credentials, c.get('sessionId'));
+      if (!authenticated) return c.json({ error: '工作階段已達上限，請稍後再試' }, 503);
+      setSessionCookie(c, cookie, secure, authenticated.id);
+      return c.json(sessionStatus(authenticated), 200);
+    }))
+    .post('/api/session/logout', defineHandler(requireSameOrigin, c => {
+      if (!collection) return c.json({ error: '找不到此功能' }, 404);
+      collection.sessions.remove(c.get('sessionId'));
+      setSessionCookie(c, cookie, secure);
+      return c.json({ ok: true as const }, 200);
+    }))
+    .post('/api/session/schedule', defineHandler(requireOperator, c => {
+      const session = c.get('session');
+      if (!collection || !session) return c.json({ error: '找不到此功能' }, 404);
+      if (!collection.sessions.assignSchedule(session.id)) return c.json({ error: '排程已由其他工作階段授權' }, 409);
+      options.adGroups?.onScheduleAssigned?.();
+      return c.json(sessionStatus(session), 200);
+    }))
+    .post('/api/snapshot/collect', defineHandler(requireOperator, c => {
+      const session = c.get('session');
+      if (!collection || !session) return c.json({ error: '找不到此功能' }, 404);
+      const run = collection.start(session.credentials);
+      if (!run) return c.json({ error: '正在採集快照' }, 409);
+      const jobId = randomUUID();
+      const job: ManualRun = { sessionId: session.id, result: { status: 'RUNNING' } };
+      manualRuns.set(jobId, job);
+      if (manualRuns.size > 25) {
+        const oldest = manualRuns.keys().next().value;
+        if (oldest) manualRuns.delete(oldest);
+      }
+      void run.then(result => { job.result = result; }).catch(() => {
+        console.error('無法儲存手動採集快照');
+        job.result = { status: 'FAILED' };
+      });
+      return c.json({ accepted: true as const, jobId }, 202);
+    }))
+    .get('/api/snapshot/collect/:jobId', c => {
+      const job = manualRuns.get(c.req.param('jobId'));
+      return job && job.sessionId === c.get('session')?.id
+        ? c.json(job.result, 200)
+        : c.json({ error: '找不到這次手動採集，請查看採集紀錄' }, 404);
+    })
+    .post('/api/sql', defineHandler(requireOperator, async c => {
+      if (!options.sqlReader) return c.json({ error: '找不到此功能' }, 404);
+      return c.json(await runSql(options.sqlReader, await readSql(c.req.raw)), 200);
+    }))
+    .post('/api/snapshot/user-status', requireStatusEdit, withSnapshotPost(async (c, snapshot, body) => {
+      const session = c.get('session');
+      const adGroups = options.adGroups;
+      const onDeactivate = adGroups && session
+        ? (userKey: string) => adGroups.removeUser(session.credentials, userKey)
+        : async (userKey: string): Promise<AdGroupSyncResult> =>
+          syncResult('remove', 'skipped', userKey, '目前未啟用 AD 連線，已儲存狀態並略過 AD 群組移除');
+      const onActivate = adGroups?.addUser && session
+        ? (userKey: string, groups: readonly string[]) => adGroups.addUser!(session.credentials, userKey, groups)
+        : async (userKey: string): Promise<AdGroupSyncResult> =>
+          syncResult('add', 'skipped', userKey, '目前未啟用 AD 連線，已儲存狀態並略過 AD 群組恢復');
+      return c.json(await updateUserStatus(
+        pool, snapshot, body.account, body.status, body.expected_status, body.loa_end_date,
+        {
+          loaStartDate: body.loa_start_date,
+          onDeactivate,
+          onActivate,
+          defaultGroups: adGroups?.defaultGroups,
+        },
+      ), 200);
+    }))
+    .post('/api/sdp/requests/edit', requireLocalPost, withSnapshotPost(async (c, snapshot, body) =>
+      c.json(await editRequest(
+        pool, snapshot,
+        body.edit,
+        body.fields,
+        options.domain || options.profile?.domain || '',
+        options.dnsSuffix || '',
+      ), 200),
+    ))
+    .post('/api/snapshot/users', requireLocalPost, handleDirectoryBatch('snapshot'))
+    .post('/api/sdp/users', requireLocalPost, handleDirectoryBatch('sdp'))
+    .get('/api/datasets', defineHandler(async c => {
+      const { rows } = await pool.query(`SELECT id, scheduled_for, started_at, finished_at, status, diagnostics
+        FROM snapshots WHERE status IN ('SUCCESS', 'PARTIAL') ORDER BY id DESC LIMIT 500`);
+      return c.json({ datasets: rows }, 200);
+    }))
+    .get('/api/status', defineHandler(async c => {
+      if (c.req.query('progress') === '1') {
+        return c.json({ progress: options.collectionProgress?.() ?? null, now: Date.now() }, 200);
+      }
+      const { rows } = await pool.query(`SELECT id, scheduled_for, started_at, finished_at, status, diagnostics
+        FROM snapshots ORDER BY id DESC LIMIT 25`);
+      return c.json({
+        runs: rows, collecting: options.isCollecting(), scheduleEnabled: Boolean(collection),
+        scheduleReady: Boolean(sessions?.schedule()), manualEnabled: Boolean(collection && options.operatorToken),
+        scheduleCrons: [...(options.schedule?.crons ?? DEFAULT_SCHEDULE_CRONS)],
+        scheduleTimezone: options.schedule?.timezone ?? DEFAULT_SCHEDULE_TIMEZONE,
+        sqlEnabled: Boolean(options.sqlReader && options.operatorToken), profileEnabled: Boolean(options.profile),
+        localOperations: localRequest(c.req.raw, c.env?.peer, false),
+        canEditStatus: Boolean(collection ? c.get('session') : localRequest(c.req.raw, c.env?.peer, false)),
+      }, 200);
+    }))
+    .get('/api/query', withSnapshotGet(async (c, ctx) => {
+      const filters = searchFilters(ctx.params);
+      return c.json(await (ctx.params.get('view') === 'users'
+        ? queryUsers(pool, ctx.snapshot, filters, ctx.local)
+        : queryGrants(pool, ctx.snapshot, filters)), 200);
+    }))
+    .get('/api/query/values', withSnapshotGet(async (c, ctx) =>
+      c.json(await queryValues(pool, ctx.snapshot, ctx.params), 200),
+    ))
+    .get('/api/query/name-list', withSnapshotGet(async (c, ctx) =>
+      c.json(await memberNames(pool, ctx.snapshot, ctx.params.get('vm_id') || '', ctx.params.get('rdp_id') || ''), 200),
+    ))
+    .get('/api/summary', withSnapshotGet(async (c, ctx) =>
+      c.json(await summary(pool, ctx.snapshot, ctx.source !== 'snapshot'), 200),
+    ))
+    .get('/api/sdp/requests', withSnapshotGet(async (c, ctx) =>
+      c.json(await listRequests(pool, ctx.snapshot), 200),
+    true))
+    .get('/api/reports/orphans', withSnapshotGet(async (c, ctx) =>
+      c.json({ rows: await report(pool, ctx.snapshot, 'orphans') }, 200),
+    ))
+    .get('/api/reports/no_target', withSnapshotGet(async (c, ctx) =>
+      c.json({ rows: await report(pool, ctx.snapshot, 'no_target') }, 200),
+    ))
+    .get('/api/reports/multi_server_members', withSnapshotGet(async (c, ctx) =>
+      c.json({ rows: await report(pool, ctx.snapshot, 'multi_server_members') }, 200),
+    ))
+    // CSV 串流匯出：透過 PostgreSQL cursor 分批讀取並於客戶端中斷時立即釋放連線。
+    .get('/api/export.csv', withSnapshotGet(async (c, ctx) => {
+      const filters = searchFilters(ctx.params);
+      const exporter = await openGrantExport(pool, ctx.snapshot, filters);
+      c.header('Content-Type', 'text/csv; charset=utf-8');
+      c.header('Content-Disposition', 'attachment; filename="access_grant.csv"');
+      return stream(c, async s => {
+        s.onAbort(() => { void exporter.close(); });
+        try {
+          await s.write('\ufeff' + columns.map(csv).join(',') + '\r\n');
+          for (;;) {
+            const batch = await exporter.nextBatch(2000);
+            if (!batch.length) break;
+            await s.write(batch.map(row => columns.map(key => csv(row[key])).join(',')).join('\r\n') + '\r\n');
+          }
+        } finally {
+          await exporter.close();
+        }
+      });
+    }))
+    .get('/api/export.xlsx', withSnapshotGet(async (c, ctx) => {
+      const filters = searchFilters(ctx.params);
+      const exporter = await openGrantExport(pool, ctx.snapshot, filters);
+      c.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      c.header('Content-Disposition', 'attachment; filename="access_grant.xlsx"');
+      const pass = new PassThrough();
+      const signal = c.req.raw.signal;
+      const onDisconnect = () => {
+        pass.destroy();
+        void exporter.close();
+      };
+      pass.once('close', () => { void exporter.close(); });
+      signal.addEventListener('abort', onDisconnect, { once: true });
+      const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: pass });
+      const sheet = workbook.addWorksheet('access_grant');
+      sheet.columns = columns.map(key => ({ header: key, width: Math.max(18, key.length + 2) }));
+      void (async () => {
+        try {
+          for (;;) {
+            if (pass.destroyed || signal.aborted) break;
+            const batch = await exporter.nextBatch(2000);
+            if (!batch.length || pass.destroyed || signal.aborted) break;
+            for (const row of batch) sheet.addRow(columns.map(key => row[key] ?? '')).commit();
+          }
+          if (!pass.destroyed && !signal.aborted) await workbook.commit();
+        } catch (error) {
+          if (!pass.destroyed) pass.destroy(error instanceof Error ? error : new Error('匯出失敗'));
+        } finally {
+          signal.removeEventListener('abort', onDisconnect);
+          await exporter.close();
+        }
+      })();
+      return c.body(Readable.toWeb(pass) as unknown as ReadableStream<Uint8Array>);
+    }))
+    .get('/api/server', withSnapshotGet(async (c, ctx) =>
+      c.json(await serverDetail(pool, ctx.snapshot, requireLookupKey(ctx.params)), 200),
+    ))
+    .get('/api/member', withSnapshotGet(async (c, ctx) =>
+      c.json(await memberDetail(pool, ctx.snapshot, requireLookupKey(ctx.params)), 200),
+    ))
+    .get('/api/member-profile', withSnapshotGet(async (c, ctx) => {
+      const key = requireLookupKey(ctx.params);
+      const profile = options.profile ? await directoryProfile(pool, ctx.snapshot, key, options.profile.domain, options.profile.url, 'snapshot', c.req.raw.signal) : null;
+      // 舊反查 API 維持既有欄位契約，新增的人員欄位由本機專用 API 提供。
+      if (!profile) return c.json({ profile: null }, 200);
+      const { firstName: _firstName, lastName: _lastName, ...legacyProfile } = profile;
+      return c.json({ profile: legacyProfile }, 200);
+    }));
 
-  app.get('/api/member', withSnapshotGet(async (c, ctx) =>
-    c.json(await memberDetail(pool, ctx.snapshot, requireLookupKey(ctx.params)), 200),
-  ));
-
-  app.get('/api/member-profile', withSnapshotGet(async (c, ctx) => {
-    const key = requireLookupKey(ctx.params);
-    const profile = options.profile ? await directoryProfile(pool, ctx.snapshot, key, options.profile.domain, options.profile.url, 'snapshot', c.req.raw.signal) : null;
-    // 舊反查 API 維持既有欄位契約，新增的人員欄位由本機專用 API 提供。
-    if (!profile) return c.json({ profile: null }, 200);
-    const { firstName: _firstName, lastName: _lastName, ...legacyProfile } = profile;
-    return c.json({ profile: legacyProfile }, 200);
-  }));
-
-  app.all('*', c => c.json({ error: '找不到此功能' }, 404));
   return app;
 }
+
+export type AppType = ReturnType<typeof createApp>;

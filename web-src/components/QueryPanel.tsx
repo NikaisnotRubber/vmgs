@@ -1,5 +1,6 @@
-import { batch, signal } from 'hono/jsx/signal';
+import { batch, computed, signal } from 'hono/jsx/signal';
 import type { Signal } from 'hono/jsx/signal';
+import { bindCheck, bindSelect } from '../signals.ts';
 import { bindTableSelection } from '../table-selection.ts';
 import {
   accountKeys,
@@ -28,13 +29,13 @@ import {
   page,
   pageCount,
   pageSize,
-  postJson,
   profileEnabled,
   psField,
   queryStatusText,
   refreshSummary,
   resetQueryForm,
   roleDialogState,
+  rpc,
   runQuery,
   selectedDatasetId,
   SNAPSHOT_FILTERS,
@@ -43,6 +44,7 @@ import {
   statusDialogAccount,
   toggleOptionalColumn,
   totalAccounts,
+  unwrap,
   visibleCols,
   visibleOptionalCols,
 } from '../store.ts';
@@ -196,8 +198,11 @@ function ProfileDisclosure({ account }: { account: AccountGroupRow }) {
       }
       state.value = 'loading';
       try {
-        const path = account.relations.some(row => row.record_source === 'snapshot') ? '/api/snapshot/users' : '/api/sdp/users';
-        const { users } = await postJson<{ users: Record<string, ProfileData | null> }>(path, { dataset, accounts: [account.user_key] });
+        const isSnapshot = account.relations.some(row => row.record_source === 'snapshot');
+        const payload = { json: { dataset, accounts: [account.user_key] } };
+        const { users } = await unwrap(
+          isSnapshot ? rpc.api.snapshot.users.$post(payload) : rpc.api.sdp.users.$post(payload),
+        );
         if (dataset !== selectedDatasetId.peek()) return;
         const found = users[account.user_key];
         if (!found) throw new Error('人員資料暫不可用。');
@@ -315,8 +320,9 @@ function singleRawValue(relations: GrantRelation[], key: 'policy_match_status' |
 }
 
 function QueryForm() {
+  const sdpOnly = computed(() => source.value === 'sdp');
+  const optionsExpanded = computed(() => String(optionsOpen.value));
   const total = totalAccounts.value;
-  const sdpOnly = source.value === 'sdp';
   const showOptions = optionsOpen.value;
   const activeCount = activeFilterCount.value;
   const exporting = exportingFormat.value;
@@ -353,7 +359,7 @@ function QueryForm() {
               <button
                 type="button"
                 class="btn btn-secondary btn-sm"
-                aria-expanded={String(showOptions)}
+                aria-expanded={optionsExpanded}
                 onClick={() => { optionsOpen.value = !optionsOpen.peek(); }}
               >
                 <ChevronIcon open={showOptions} />
@@ -389,7 +395,7 @@ function QueryForm() {
                     <label for="source">資料來源</label>
                     <select
                       id="source"
-                      value={source.value}
+                      value={source}
                       onChange={(event: Event) => {
                         const next = (event.currentTarget as HTMLSelectElement).value as SourceKind;
                         batch(() => {
@@ -410,12 +416,7 @@ function QueryForm() {
                 {SNAPSHOT_FILTERS.map(filter => (
                   <div key={filter.id} class="field">
                     <label for={filter.id}>{filter.label}</label>
-                    <select
-                      id={filter.id}
-                      disabled={sdpOnly}
-                      value={filter.signal.value}
-                      onChange={(e: Event) => { filter.signal.value = (e.currentTarget as HTMLSelectElement).value; }}
-                    >
+                    <select id={filter.id} disabled={sdpOnly} {...bindSelect(filter.signal)}>
                       {filter.options.map(([value, label]) => (
                         <option key={value} value={value}>{label}</option>
                       ))}
@@ -426,7 +427,7 @@ function QueryForm() {
                   <label for="page-size">每頁帳號數</label>
                   <select
                     id="page-size"
-                    value={pageSize.value}
+                    value={pageSize}
                     onChange={(e: Event) => {
                       batch(() => {
                         pageSize.value = (e.currentTarget as HTMLSelectElement).value;
@@ -443,11 +444,7 @@ function QueryForm() {
               </div>
 
               <label class="check admin-check">
-                <input
-                  type="checkbox"
-                  checked={includeItAdmin.value}
-                  onChange={(e: Event) => { includeItAdmin.value = (e.currentTarget as HTMLInputElement).checked; }}
-                />
+                <input type="checkbox" {...bindCheck(includeItAdmin)} />
                 <span>包含 DDP-IT-ADMIN 與 TRA 開頭的 Role</span>
               </label>
 

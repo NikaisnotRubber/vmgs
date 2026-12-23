@@ -1,28 +1,30 @@
+import { ErrorBoundary } from 'hono/jsx/dom';
 import { computed, signal } from 'hono/jsx/signal';
 import type { Signal } from 'hono/jsx/signal';
 import type { PropsWithChildren } from 'hono/jsx';
+import { bindInput } from './signals.ts';
 import {
   activePanel,
   errorMessage,
   loadSession,
   loginStatusText,
   logoutStatusText,
-  postJson,
+  rpc,
   sessionView,
   showExplorer,
   snapshotMessage,
+  unwrap,
 } from './store.ts';
-import type { PanelId, SessionStatus } from './types.ts';
+import type { PanelId } from './types.ts';
 import { Header } from './components/Header.tsx';
 import { QueryPanel } from './components/QueryPanel.tsx';
 import { MemberPanel, ReportsPanel, SdpPanel, ServerPanel, SqlPanel, StatusPanel } from './components/AdminPanels.tsx';
 import { FilterDialog, MemberNamesDialog, RoleDialog, SdpEditDialog, StatusDialog } from './components/Dialogs.tsx';
 
-const loginUsername = signal('');
-const loginPassword = signal('');
-const loginBusy = signal(false);
-
 function LoginGate() {
+  const loginUsername = signal('');
+  const loginPassword = signal('');
+  const loginBusy = signal(false);
   const view = sessionView.value;
 
   const onSubmit = async (event: Event) => {
@@ -33,7 +35,10 @@ function LoginGate() {
     loginBusy.value = true;
     loginStatusText.value = '正在驗證 AD 登入';
     try {
-      const session = await postJson<SessionStatus>('/api/session/login', { username, password });
+      const session = await unwrap(
+        rpc.api.session.login.$post({ json: { username, password } }),
+        '登入失敗',
+      );
       loginUsername.value = '';
       showExplorer(session);
     } catch (error) {
@@ -69,8 +74,7 @@ function LoginGate() {
                 spellCheck={false}
                 enterKeyHint="next"
                 required
-                value={loginUsername.value}
-                onInput={(e: Event) => { loginUsername.value = (e.currentTarget as HTMLInputElement).value; }}
+                {...bindInput(loginUsername)}
               />
             </div>
             <div class="field">
@@ -82,8 +86,7 @@ function LoginGate() {
                 autoComplete="current-password"
                 enterKeyHint="go"
                 required
-                value={loginPassword.value}
-                onInput={(e: Event) => { loginPassword.value = (e.currentTarget as HTMLInputElement).value; }}
+                {...bindInput(loginPassword)}
               />
             </div>
             <button type="submit" class="btn btn-primary" disabled={loginBusy}>登入</button>
@@ -106,34 +109,51 @@ function PanelSlot({ panel, children }: PropsWithChildren<{ panel: PanelId }>) {
   return <div hidden={hidden}>{children}</div>;
 }
 
-export function App() {
+function ExplorerWorkspace() {
   const view = sessionView.value;
 
+  if (view !== 'explorer') return <LoginGate />;
+  return (
+    <>
+      <main class="shell main-content" id="explorer">
+        <NoticeBanner id="logout-status" message={logoutStatusText} />
+        <NoticeBanner id="snapshot-message" message={snapshotMessage} />
+        <PanelSlot panel="query"><QueryPanel /></PanelSlot>
+        <PanelSlot panel="server"><ServerPanel /></PanelSlot>
+        <PanelSlot panel="member"><MemberPanel /></PanelSlot>
+        <PanelSlot panel="reports"><ReportsPanel /></PanelSlot>
+        <PanelSlot panel="sql"><SqlPanel /></PanelSlot>
+        <PanelSlot panel="status"><StatusPanel /></PanelSlot>
+        <PanelSlot panel="sdp"><SdpPanel /></PanelSlot>
+      </main>
+      <RoleDialog />
+      <FilterDialog />
+      <MemberNamesDialog />
+      <StatusDialog />
+      <SdpEditDialog />
+    </>
+  );
+}
+
+export function App() {
   return (
     <div class="app-shell">
       <Header />
-      {view !== 'explorer' ? (
-        <LoginGate />
-      ) : (
-        <>
-          <main class="shell main-content" id="explorer">
-            <NoticeBanner id="logout-status" message={logoutStatusText} />
-            <NoticeBanner id="snapshot-message" message={snapshotMessage} />
-            <PanelSlot panel="query"><QueryPanel /></PanelSlot>
-            <PanelSlot panel="server"><ServerPanel /></PanelSlot>
-            <PanelSlot panel="member"><MemberPanel /></PanelSlot>
-            <PanelSlot panel="reports"><ReportsPanel /></PanelSlot>
-            <PanelSlot panel="sql"><SqlPanel /></PanelSlot>
-            <PanelSlot panel="status"><StatusPanel /></PanelSlot>
-            <PanelSlot panel="sdp"><SdpPanel /></PanelSlot>
+      <ErrorBoundary
+        fallbackRender={error => (
+          <main class="shell main-content">
+            <section class="card" role="alert">
+              <h2>介面發生未預期錯誤</h2>
+              <p class="muted-text">{errorMessage(error, '請重新整理頁面')}</p>
+              <button type="button" class="btn btn-primary" onClick={() => window.location.reload()}>
+                重新載入頁面
+              </button>
+            </section>
           </main>
-          <RoleDialog />
-          <FilterDialog />
-          <MemberNamesDialog />
-          <StatusDialog />
-          <SdpEditDialog />
-        </>
-      )}
+        )}
+      >
+        <ExplorerWorkspace />
+      </ErrorBoundary>
     </div>
   );
 }

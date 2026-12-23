@@ -1,8 +1,8 @@
-import { batch, effect, signal } from 'hono/jsx/signal';
+import { batch, computed, effect, signal } from 'hono/jsx/signal';
 import type { PropsWithChildren } from 'hono/jsx';
+import { bindInput, bindSelect, useDialogController, useIndeterminate } from '../signals.ts';
 import {
-  api,
-  buildQueryParams,
+  buildQueryRecord,
   cellValue,
   columnFilters,
   displayValues,
@@ -13,28 +13,18 @@ import {
   loadSDP,
   memberNamesDialogState,
   page,
-  postJson,
   refreshSummary,
   roleDialogState,
+  rpc,
   runQuery,
   sdpEditRow,
   selectedDatasetId,
   snapshotMessage,
   statusDialogAccount,
+  unwrap,
 } from '../store.ts';
-import type { AccountStatus, UpdateUserStatusResponse } from '../types.ts';
+import type { AccountStatus } from '../types.ts';
 import { DataTable } from './DataTable.tsx';
-
-function useModalRef(isOpen: boolean, onClosed: () => void) {
-  return (dialog: HTMLDialogElement | null) => {
-    if (!dialog) return;
-    if (isOpen && !dialog.open) dialog.showModal();
-    else if (!isOpen && dialog.open) dialog.close();
-    const handleClose = () => onClosed();
-    dialog.addEventListener('close', handleClose);
-    return () => dialog.removeEventListener('close', handleClose);
-  };
-}
 
 function ModalDialog({
   id,
@@ -54,12 +44,15 @@ function ModalDialog({
   closedby?: 'any' | 'closerequest';
   isBusy?: () => boolean;
 }>) {
+  const openSig = computed(() => open);
+  const dialogRef = useDialogController(openSig, onClose, closedby);
+
   return (
     <dialog
       id={id}
       closedby={closedby}
       aria-labelledby={titleId}
-      ref={useModalRef(open, onClose)}
+      ref={dialogRef}
       onCancel={isBusy ? (event: Event) => { if (isBusy()) event.preventDefault(); } : undefined}
     >
       <h2 id={titleId}>{title}</h2>
@@ -109,21 +102,26 @@ export function RoleDialog() {
   );
 }
 
-const filterSearch = signal('');
-const filterStatus = signal('');
-const filterLoading = signal(false);
-const filterCandidates = signal<(string | number | null)[]>([]);
-const filterSelected = signal<Set<string | number | null>>(new Set());
-const filterMode = signal<'include' | 'exclude'>('exclude');
-let filterReqSeq = 0;
-
 export function FilterDialog() {
-  const col = filterDialogColumn.value;
+  const filterSearch = signal('');
+  const filterStatus = signal('');
+  const filterLoading = signal(false);
+  const filterCandidates = signal<(string | number | null)[]>([]);
+  const filterSelected = signal<Set<string | number | null>>(new Set());
+  const filterMode = signal<'include' | 'exclude'>('exclude');
+  const reqSeq = signal(0);
+
+  const indeterminateSig = computed(() => {
+    const size = filterSelected.value.size;
+    return size > 0 && size < filterCandidates.value.length;
+  });
+  const selectAllRef = useIndeterminate(indeterminateSig);
 
   effect(() => {
     const activeCol = filterDialogColumn.value;
     if (!activeCol) return;
-    const req = ++filterReqSeq;
+    const req = reqSeq.peek() + 1;
+    reqSeq.value = req;
     batch(() => {
       filterSearch.value = '';
       filterCandidates.value = [];
@@ -132,11 +130,10 @@ export function FilterDialog() {
       filterLoading.value = true;
       filterMode.value = columnFilters.peek()[activeCol] && 'include' in columnFilters.peek()[activeCol] ? 'include' : 'exclude';
     });
-    const params = buildQueryParams();
-    params.set('column', activeCol);
-    void api<{ values: (string | number | null)[] }>('/api/query/values', params)
+    const query = { ...buildQueryRecord(), column: activeCol };
+    void unwrap(rpc.api.query.values.$get({ query }), '載入失敗')
       .then(data => {
-        if (req !== filterReqSeq || filterDialogColumn.peek() !== activeCol) return;
+        if (req !== reqSeq.peek() || filterDialogColumn.peek() !== activeCol) return;
         const prev = columnFilters.peek()[activeCol];
         const selected = new Set(data.values.filter(v =>
           prev && 'include' in prev ? prev.include.includes(v) : !(prev && 'exclude' in prev && prev.exclude.includes(v)),
@@ -149,7 +146,7 @@ export function FilterDialog() {
         });
       })
       .catch(error => {
-        if (req === filterReqSeq && filterDialogColumn.peek() === activeCol) {
+        if (req === reqSeq.peek() && filterDialogColumn.peek() === activeCol) {
           batch(() => {
             filterStatus.value = errorMessage(error, '載入失敗');
             filterLoading.value = false;
@@ -158,12 +155,11 @@ export function FilterDialog() {
       });
   });
 
+  const col = filterDialogColumn.value;
   const candidates = filterCandidates.value;
   const selected = filterSelected.value;
   const needle = filterSearch.value.toLowerCase();
-  const loading = filterLoading.value;
   const allChecked = candidates.length > 0 && selected.size === candidates.length;
-  const indeterminate = selected.size > 0 && selected.size < candidates.length;
 
   const formatOption = (value: string | number | null) =>
     value === null ? '（無資料）' : value === '' ? '（空字串）' : String(value);
@@ -181,6 +177,8 @@ export function FilterDialog() {
     else next.delete(value);
     filterSelected.value = next;
   };
+
+  const close = () => { filterDialogColumn.value = null; };
 
   const apply = (action: 'apply' | 'clear') => {
     if (!col) return;
@@ -209,16 +207,15 @@ export function FilterDialog() {
       titleId="filter-dialog-title"
       title={col ? `篩選 ${labels[col] ?? col}` : ''}
       open={Boolean(col)}
-      onClose={() => { filterDialogColumn.value = null; }}
+      onClose={close}
     >
       <div class="field">
         <label for="filter-values-search">搜尋欄位值</label>
         <input
           id="filter-values-search"
           type="search"
-          value={filterSearch.value}
-          onInput={(e: Event) => { filterSearch.value = (e.currentTarget as HTMLInputElement).value; }}
           autofocus
+          {...bindInput(filterSearch)}
         />
       </div>
       <p id="filter-status" role="status">{filterStatus}</p>
@@ -226,9 +223,9 @@ export function FilterDialog() {
         <input
           id="filter-all"
           type="checkbox"
-          disabled={loading}
+          disabled={filterLoading}
           checked={allChecked}
-          ref={(el: HTMLInputElement | null) => { if (el) el.indeterminate = indeterminate; }}
+          ref={selectAllRef}
           onChange={(e: Event) => toggleAll((e.currentTarget as HTMLInputElement).checked)}
         />
         <span>全選</span>
@@ -253,32 +250,35 @@ export function FilterDialog() {
         {col && Object.hasOwn(columnFilters.value, col) && (
           <button type="button" class="btn btn-secondary" onClick={() => apply('clear')}>清除篩選</button>
         )}
-        <button type="button" class="btn btn-secondary" commandfor="filter-dialog" command="close">取消</button>
-        <button type="button" class="btn btn-primary" disabled={loading} onClick={() => apply('apply')}>套用</button>
+        <button type="button" class="btn btn-secondary" onClick={close}>取消</button>
+        <button type="button" class="btn btn-primary" disabled={filterLoading} onClick={() => apply('apply')}>套用</button>
       </div>
     </ModalDialog>
   );
 }
 
-const memberNamesStatus = signal('');
-const memberNamesText = signal('');
-let memberNamesSeq = 0;
-
 export function MemberNamesDialog() {
-  const req = memberNamesDialogState.value;
+  const memberNamesStatus = signal('');
+  const memberNamesText = signal('');
+  const reqSeq = signal(0);
 
   effect(() => {
     const current = memberNamesDialogState.value;
     if (!current) return;
-    const seq = ++memberNamesSeq;
+    const seq = reqSeq.peek() + 1;
+    reqSeq.value = seq;
     batch(() => {
       memberNamesStatus.value = '載入中…';
       memberNamesText.value = '';
     });
-    const params = new URLSearchParams({ dataset: selectedDatasetId.peek(), vm_id: current.vmId, rdp_id: current.rdpId });
-    void api<{ value: string }>('/api/query/name-list', params)
+    void unwrap(
+      rpc.api.query['name-list'].$get({
+        query: { dataset: selectedDatasetId.peek(), vm_id: current.vmId, rdp_id: current.rdpId },
+      }),
+      '載入失敗',
+    )
       .then(result => {
-        if (seq === memberNamesSeq && memberNamesDialogState.peek()) {
+        if (seq === reqSeq.peek() && memberNamesDialogState.peek()) {
           batch(() => {
             memberNamesText.value = result.value;
             memberNamesStatus.value = '';
@@ -286,11 +286,13 @@ export function MemberNamesDialog() {
         }
       })
       .catch(error => {
-        if (seq === memberNamesSeq && memberNamesDialogState.peek()) {
+        if (seq === reqSeq.peek() && memberNamesDialogState.peek()) {
           memberNamesStatus.value = errorMessage(error, '載入失敗');
         }
       });
   });
+
+  const req = memberNamesDialogState.value;
 
   return (
     <ModalDialog
@@ -301,20 +303,18 @@ export function MemberNamesDialog() {
       onClose={() => { memberNamesDialogState.value = null; }}
     >
       <p id="member-names-status" role="status">{memberNamesStatus}</p>
-      <textarea id="member-names-value" class="mono" aria-label="RPC 展開成員名單" rows={8} readOnly value={memberNamesText.value} />
+      <textarea id="member-names-value" class="mono" aria-label="RPC 展開成員名單" rows={8} readOnly value={memberNamesText} />
       <CloseDialogFooter />
     </ModalDialog>
   );
 }
 
-const statusDraftValue = signal<AccountStatus>('Active');
-const statusDraftStartDate = signal('');
-const statusDraftEndDate = signal('');
-const statusMessage = signal('');
-const statusSaving = signal(false);
-
 export function StatusDialog() {
-  const account = statusDialogAccount.value;
+  const statusDraftValue = signal<AccountStatus>('Active');
+  const statusDraftStartDate = signal('');
+  const statusDraftEndDate = signal('');
+  const statusMessage = signal('');
+  const statusSaving = signal(false);
 
   effect(() => {
     const target = statusDialogAccount.value;
@@ -328,15 +328,21 @@ export function StatusDialog() {
     });
   });
 
+  const account = statusDialogAccount.value;
   const val = statusDraftValue.value;
-  const draftStart = statusDraftStartDate.value;
-  const draftEnd = statusDraftEndDate.value;
-  const saving = statusSaving.value;
   const expected = account?.status ?? 'Active';
   const initStart = account?.loa_start_date ?? '';
   const initEnd = account?.loa_end_date ?? '';
-  const unchanged = expected === val &&
-    (val === 'Active' || (draftStart === initStart && draftEnd === initEnd));
+  const saveDisabled = computed(() => {
+    if (statusSaving.value) return true;
+    const cur = statusDraftValue.value;
+    return expected === cur &&
+      (cur === 'Active' || (statusDraftStartDate.value === initStart && statusDraftEndDate.value === initEnd));
+  });
+
+  const close = () => {
+    if (!statusSaving.peek()) statusDialogAccount.value = null;
+  };
 
   const onSubmit = async (event: Event) => {
     event.preventDefault();
@@ -353,14 +359,19 @@ export function StatusDialog() {
       statusMessage.value = '儲存中…';
     });
     try {
-      const result = await postJson<UpdateUserStatusResponse>('/api/snapshot/user-status', {
-        dataset: selectedDatasetId.peek(),
-        account: account.user_key,
-        expected_status: expected,
-        status: nextStatus,
-        loa_start_date: nextStatus === 'Active' ? '' : startDate,
-        loa_end_date: nextStatus === 'Active' ? '' : endDate,
-      });
+      const result = await unwrap(
+        rpc.api.snapshot['user-status'].$post({
+          json: {
+            dataset: selectedDatasetId.peek(),
+            account: account.user_key,
+            expected_status: expected,
+            status: nextStatus,
+            loa_start_date: nextStatus === 'Active' ? '' : startDate,
+            loa_end_date: nextStatus === 'Active' ? '' : endDate,
+          },
+        }),
+        '儲存失敗',
+      );
       if (result.ad_sync?.message) {
         snapshotMessage.value = `${account.member_name ?? account.user_key}：${result.ad_sync.message}`;
       }
@@ -380,18 +391,13 @@ export function StatusDialog() {
       title={account ? `變更 ${account.member_name ?? account.user_key} 狀態` : ''}
       open={Boolean(account)}
       closedby="closerequest"
-      onClose={() => { statusDialogAccount.value = null; }}
+      onClose={close}
       isBusy={() => statusSaving.peek()}
     >
       <form id="user-status-form" onSubmit={onSubmit}>
         <div class="field">
           <label for="user-status-value">Status</label>
-          <select
-            id="user-status-value"
-            disabled={saving}
-            value={val}
-            onChange={(e: Event) => { statusDraftValue.value = (e.currentTarget as HTMLSelectElement).value as AccountStatus; }}
-          >
+          <select id="user-status-value" disabled={statusSaving} {...bindSelect(statusDraftValue)}>
             <option value="Active">Active</option>
             <option value="Inactive">Inactive</option>
             <option value="Pending">Pending</option>
@@ -404,9 +410,8 @@ export function StatusDialog() {
               <input
                 type="date"
                 id="user-loa-start-date"
-                disabled={saving}
-                value={draftStart}
-                onInput={(e: Event) => { statusDraftStartDate.value = (e.currentTarget as HTMLInputElement).value; }}
+                disabled={statusSaving}
+                {...bindInput(statusDraftStartDate)}
               />
               <small class="hint">未設定或日期 ≤ 今天時將立即移除 AD 群組；未來日期於每日 00:00 與服務重啟時觸發。</small>
             </div>
@@ -415,10 +420,9 @@ export function StatusDialog() {
               <input
                 type="date"
                 id="user-loa-end-date"
-                disabled={saving}
+                disabled={statusSaving}
                 required={expected === 'Active' && val === 'Pending'}
-                value={draftEnd}
-                onInput={(e: Event) => { statusDraftEndDate.value = (e.currentTarget as HTMLInputElement).value; }}
+                {...bindInput(statusDraftEndDate)}
               />
               <small class="hint">到期當日 00:00 或服務重啟時自動加回 AD 群組並切回 Active。</small>
             </div>
@@ -430,8 +434,8 @@ export function StatusDialog() {
         )}
         <p id="user-status-message" role="status">{statusMessage}</p>
         <div class="actions dialog-actions">
-          <button type="button" id="user-status-cancel" class="btn btn-secondary" disabled={saving} commandfor="status-dialog" command="close">取消</button>
-          <button type="submit" id="user-status-save" class="btn btn-primary" disabled={saving || unchanged}>儲存</button>
+          <button type="button" id="user-status-cancel" class="btn btn-secondary" disabled={statusSaving} onClick={close}>取消</button>
+          <button type="submit" id="user-status-save" class="btn btn-primary" disabled={saveDisabled}>儲存</button>
         </div>
       </form>
     </ModalDialog>
@@ -467,12 +471,14 @@ const SDP_FIELD_GROUPS: readonly { legend: string; fields: readonly SdpFieldSpec
   },
 ];
 
-const sdpForm = signal<SdpFormState>({ account: '', bg: '', bu: '', nb_hostnames: '', vm: '', group_name: '', policy_name: '' });
-const sdpEditMsg = signal('');
-const sdpEditSaving = signal(false);
+const EMPTY_SDP_FORM: SdpFormState = {
+  account: '', bg: '', bu: '', nb_hostnames: '', vm: '', group_name: '', policy_name: '',
+};
 
 export function SdpEditDialog() {
-  const row = sdpEditRow.value;
+  const sdpForm = signal<SdpFormState>(EMPTY_SDP_FORM);
+  const sdpEditMsg = signal('');
+  const sdpEditSaving = signal(false);
 
   effect(() => {
     const target = sdpEditRow.value;
@@ -492,10 +498,13 @@ export function SdpEditDialog() {
     });
   });
 
+  const row = sdpEditRow.value;
   const form = sdpForm.value;
-  const saving = sdpEditSaving.value;
   const patch = (key: keyof SdpFormState, value: string) => {
     sdpForm.value = { ...sdpForm.peek(), [key]: value };
+  };
+  const close = () => {
+    if (!sdpEditSaving.peek()) sdpEditRow.value = null;
   };
 
   const onSubmit = async (event: Event) => {
@@ -505,19 +514,24 @@ export function SdpEditDialog() {
     sdpEditMsg.value = '儲存中…';
     try {
       const cur = sdpForm.peek();
-      await postJson('/api/sdp/requests/edit', {
-        dataset: selectedDatasetId.peek(),
-        edit: row.edit,
-        fields: {
-          account: cur.account,
-          bg: cur.bg,
-          bu: cur.bu,
-          vm: cur.vm,
-          group_name: cur.group_name,
-          policy_name: cur.policy_name,
-          nb_hostnames: cur.nb_hostnames.split('/').map(v => v.trim()).filter(Boolean),
-        },
-      });
+      await unwrap(
+        rpc.api.sdp.requests.edit.$post({
+          json: {
+            dataset: selectedDatasetId.peek(),
+            edit: row.edit,
+            fields: {
+              account: cur.account,
+              bg: cur.bg,
+              bu: cur.bu,
+              vm: cur.vm,
+              group_name: cur.group_name,
+              policy_name: cur.policy_name,
+              nb_hostnames: cur.nb_hostnames.split('/').map(v => v.trim()).filter(Boolean),
+            },
+          },
+        }),
+        '儲存失敗',
+      );
       sdpEditRow.value = null;
       await Promise.all([loadSDP(), runQuery(), refreshSummary()]);
     } catch (error) {
@@ -534,7 +548,7 @@ export function SdpEditDialog() {
       title="編輯 SDP 申請"
       open={Boolean(row)}
       closedby="closerequest"
-      onClose={() => { sdpEditRow.value = null; }}
+      onClose={close}
       isBusy={() => sdpEditSaving.peek()}
     >
       <p id="sdp-edit-info" class="mono muted-text">
@@ -553,7 +567,7 @@ export function SdpEditDialog() {
                     class="mono"
                     required={spec.required}
                     maxLength={spec.maxLength}
-                    disabled={saving}
+                    disabled={sdpEditSaving}
                     value={form[spec.key]}
                     onInput={(e: Event) => patch(spec.key, (e.currentTarget as HTMLInputElement).value)}
                   />
@@ -564,8 +578,8 @@ export function SdpEditDialog() {
         </div>
         <p id="sdp-edit-message" role="status">{sdpEditMsg}</p>
         <div class="actions dialog-actions">
-          <button type="button" id="sdp-edit-cancel" class="btn btn-secondary" disabled={saving} commandfor="sdp-edit-dialog" command="close">取消</button>
-          <button type="submit" id="sdp-edit-save" class="btn btn-primary" disabled={saving}>儲存</button>
+          <button type="button" id="sdp-edit-cancel" class="btn btn-secondary" disabled={sdpEditSaving} onClick={close}>取消</button>
+          <button type="submit" id="sdp-edit-save" class="btn btn-primary" disabled={sdpEditSaving}>儲存</button>
         </div>
       </form>
     </ModalDialog>

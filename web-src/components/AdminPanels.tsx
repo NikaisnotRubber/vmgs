@@ -1,7 +1,7 @@
 import { batch, effect, signal } from 'hono/jsx/signal';
 import type { Signal } from 'hono/jsx/signal';
+import { bindInput, bindSelect } from '../signals.ts';
 import {
-  api,
   cellValue,
   collectionProgress,
   datasetResetSeq,
@@ -17,9 +17,9 @@ import {
   localOperations,
   manualEnabled,
   phaseLabels,
-  postJson,
   profileEnabled,
   refreshStatus,
+  rpc,
   scheduleEnabled,
   scheduleReady,
   scheduleStatusText,
@@ -31,8 +31,9 @@ import {
   statusRuns,
   summaryData,
   summaryLabels,
+  unwrap,
 } from '../store.ts';
-import type { MemberDetailResponse, ProfileData, ServerDetailResponse } from '../types.ts';
+import type { MemberDetailResponse, ReportType, ServerDetailResponse } from '../types.ts';
 import { DataTable, DetailTable } from './DataTable.tsx';
 import { ReloadIcon } from './Icons.tsx';
 
@@ -61,12 +62,12 @@ async function runDatasetQuery<T>(
 }
 
 // --- Server Panel ---
-const serverKey = signal('');
-const serverStatus = signal('');
-const serverBusy = signal(false);
-const serverData = signal<ServerDetailResponse | null>(null);
-
 export function ServerPanel() {
+  const serverKey = signal('');
+  const serverStatus = signal('');
+  const serverBusy = signal(false);
+  const serverData = signal<ServerDetailResponse | null>(null);
+
   effect(() => {
     void datasetResetSeq.value;
     batch(() => {
@@ -83,7 +84,7 @@ export function ServerPanel() {
       { busy: serverBusy, status: serverStatus, data: serverData },
       '查詢失敗',
       async (dataset, isCurrent) => {
-        const data = await api<ServerDetailResponse>('/api/server', new URLSearchParams({ dataset, key }));
+        const data = await unwrap(rpc.api.server.$get({ query: { dataset, key } }), '查詢失敗');
         if (!isCurrent()) return;
         if (!data.vm) {
           serverStatus.value = '找不到 VM';
@@ -111,8 +112,7 @@ export function ServerPanel() {
               type="search"
               required
               maxLength={256}
-              value={serverKey}
-              onInput={(e: Event) => { serverKey.value = (e.currentTarget as HTMLInputElement).value; }}
+              {...bindInput(serverKey)}
             />
           </div>
           <button type="submit" class="btn btn-primary" disabled={serverBusy}>查詢伺服器</button>
@@ -132,13 +132,13 @@ export function ServerPanel() {
 }
 
 // --- Member Panel ---
-const memberKey = signal('');
-const memberStatus = signal('');
-const memberProfileStatus = signal('');
-const memberBusy = signal(false);
-const memberData = signal<MemberDetailResponse | null>(null);
-
 export function MemberPanel() {
+  const memberKey = signal('');
+  const memberStatus = signal('');
+  const memberProfileStatus = signal('');
+  const memberBusy = signal(false);
+  const memberData = signal<MemberDetailResponse | null>(null);
+
   effect(() => {
     void datasetResetSeq.value;
     batch(() => {
@@ -156,14 +156,17 @@ export function MemberPanel() {
       { busy: memberBusy, status: memberStatus, data: memberData },
       '查詢失敗',
       async (dataset, isCurrent) => {
-        const data = await api<MemberDetailResponse>('/api/member', new URLSearchParams({ dataset, key }));
+        const data = await unwrap(rpc.api.member.$get({ query: { dataset, key } }), '查詢失敗');
         if (!isCurrent()) return;
         const vmCount = new Set(data.windows_memberships.map(row => row.host_key)).size;
         memberStatus.value = `Windows RDP 成員關聯共 ${vmCount} 台 VM；吻合授權證據 ${data.server_count} 台`;
         memberData.value = data;
         if (profileEnabled.peek() && localOperations.peek()) {
           memberProfileStatus.value = '正在查詢人員目錄';
-          const { users } = await postJson<{ users: Record<string, ProfileData | null> }>('/api/snapshot/users', { dataset, accounts: [key] });
+          const { users } = await unwrap(
+            rpc.api.snapshot.users.$post({ json: { dataset, accounts: [key] } }),
+            '查詢失敗',
+          );
           if (!isCurrent()) return;
           const profile = users[key];
           memberProfileStatus.value = profile
@@ -191,8 +194,7 @@ export function MemberPanel() {
               type="search"
               required
               maxLength={256}
-              value={memberKey}
-              onInput={(e: Event) => { memberKey.value = (e.currentTarget as HTMLInputElement).value; }}
+              {...bindInput(memberKey)}
             />
           </div>
           <button type="submit" class="btn btn-primary" disabled={memberBusy}>查詢使用者</button>
@@ -211,19 +213,29 @@ export function MemberPanel() {
 }
 
 // --- Reports Panel ---
-type ReportType = 'orphans' | 'no_target' | 'multi_server_members';
 const REPORT_META: Record<ReportType, { title: string; cols: string[] }> = {
   orphans: { title: '未對應的 Policy 目標', cols: ['server_key', 'target_server_raw', 'target_count', 'policy_count'] },
   no_target: { title: '無目標 Policy', cols: ['policy_name', 'role_name', 'policy_status'] },
   multi_server_members: { title: '多台 VM 的 Windows RDP 成員', cols: ['member_name', 'user_key', 'server_count', 'group_count', 'servers'] },
 };
 
-const reportType = signal<ReportType>('orphans');
-const reportStatus = signal('');
-const reportBusy = signal(false);
-const reportResult = signal<{ type: ReportType; rows: Record<string, unknown>[] } | null>(null);
+function fetchReport(type: ReportType, dataset: string) {
+  switch (type) {
+    case 'orphans':
+      return unwrap(rpc.api.reports.orphans.$get({ query: { dataset } }), '產生報表失敗');
+    case 'no_target':
+      return unwrap(rpc.api.reports.no_target.$get({ query: { dataset } }), '產生報表失敗');
+    case 'multi_server_members':
+      return unwrap(rpc.api.reports.multi_server_members.$get({ query: { dataset } }), '產生報表失敗');
+  }
+}
 
 export function ReportsPanel() {
+  const reportType = signal<ReportType>('orphans');
+  const reportStatus = signal('');
+  const reportBusy = signal(false);
+  const reportResult = signal<{ type: ReportType; rows: Record<string, unknown>[] } | null>(null);
+
   effect(() => {
     void datasetResetSeq.value;
     batch(() => {
@@ -239,7 +251,7 @@ export function ReportsPanel() {
       { busy: reportBusy, status: reportStatus, data: reportResult },
       '產生報表失敗',
       async (dataset, isCurrent) => {
-        const data = await api<{ rows: Record<string, unknown>[] }>(`/api/reports/${type}`, new URLSearchParams({ dataset }));
+        const data = await fetchReport(type, dataset);
         if (!isCurrent()) return;
         reportStatus.value = `共 ${data.rows.length} 筆`;
         reportResult.value = { type, rows: data.rows };
@@ -255,11 +267,7 @@ export function ReportsPanel() {
       <form class="actions form-end" id="reports-form" aria-labelledby="reports-title" onSubmit={onSubmit}>
         <div class="field field-wide">
           <label for="report-type">報表類型</label>
-          <select
-            id="report-type"
-            value={reportType.value}
-            onChange={(e: Event) => { reportType.value = (e.currentTarget as HTMLSelectElement).value as ReportType; }}
-          >
+          <select id="report-type" {...bindSelect(reportType)}>
             {(Object.entries(REPORT_META) as [ReportType, { title: string }][]).map(([value, meta]) => (
               <option key={value} value={value}>{meta.title}</option>
             ))}
@@ -278,10 +286,6 @@ export function ReportsPanel() {
 }
 
 // --- Status Panel ---
-const collectToken = signal('');
-const collectStatus = signal('');
-const collectBusy = signal(false);
-
 function CollectionProgressCard() {
   const progressInfo = collectionProgress.value;
   if (!progressInfo) return null;
@@ -327,6 +331,10 @@ function CollectionProgressCard() {
 }
 
 export function StatusPanel() {
+  const collectToken = signal('');
+  const collectStatus = signal('');
+  const collectBusy = signal(false);
+
   const runs = statusRuns.value;
   const summary = summaryData.value;
   const canManual = manualEnabled.value;
@@ -340,21 +348,21 @@ export function StatusPanel() {
     collectBusy.value = true;
     const signalAbort = getExplorerSignal();
     try {
-      const authHeader = { Authorization: 'Bearer ' + token };
+      const headers = { Authorization: 'Bearer ' + token };
       if (mode === 'schedule') {
-        await postJson('/api/session/schedule', {}, authHeader);
+        await unwrap(rpc.api.session.schedule.$post({ json: {} }, { headers }), '操作失敗');
         collectStatus.value = '已授權目前登入供排程採集';
         await refreshStatus();
         return;
       }
-      const { jobId } = await postJson<{ jobId: string }>('/api/snapshot/collect', {}, authHeader);
+      const { jobId } = await unwrap(rpc.api.snapshot.collect.$post({ json: {} }, { headers }), '操作失敗');
       collectStatus.value = '採集已啟動';
       void refreshStatus();
       let run: { status: string; id?: string };
       do {
         await new Promise(resolve => setTimeout(resolve, 2000));
         signalAbort?.throwIfAborted();
-        run = await api<{ status: string; id?: string }>('/api/snapshot/collect/' + encodeURIComponent(jobId));
+        run = await unwrap(rpc.api.snapshot.collect[':jobId'].$get({ param: { jobId } }), '操作失敗');
       } while (run.status === 'RUNNING');
       if (run.status === 'SUCCESS' || run.status === 'PARTIAL') {
         collectStatus.value = '';
@@ -395,8 +403,7 @@ export function StatusPanel() {
               type="password"
               autoComplete="off"
               required
-              value={collectToken}
-              onInput={(e: Event) => { collectToken.value = (e.currentTarget as HTMLInputElement).value; }}
+              {...bindInput(collectToken)}
             />
           </div>
           <button type="submit" class="btn btn-primary" disabled={collectBusy}>立即採集快照</button>
@@ -458,33 +465,36 @@ export function StatusPanel() {
 
 // --- SQL Panel ---
 const DEFAULT_SQL = 'SELECT * FROM v_access_grant LIMIT 100';
-let lastAutoSql = DEFAULT_SQL;
-const sqlStatement = signal(DEFAULT_SQL);
-const sqlToken = signal('');
-const sqlLimit = signal('200');
-const sqlStatus = signal('');
-const sqlBusy = signal(false);
-const sqlResult = signal<{ columns: string[]; rows: string[][] } | null>(null);
 
 export function SqlPanel() {
+  const lastAutoSql = signal(DEFAULT_SQL);
+  const sqlStatement = signal(DEFAULT_SQL);
+  const sqlToken = signal('');
+  const sqlLimit = signal('200');
+  const sqlStatus = signal('');
+  const sqlBusy = signal(false);
+  const sqlResult = signal<{ columns: string[]; rows: string[][] } | null>(null);
+
   effect(() => {
     const id = selectedDatasetId.value;
     if (!/^\d+$/.test(id)) return;
     const next = `SELECT * FROM v_access_grant WHERE snapshot_id = ${id} LIMIT 20`;
-    if (sqlStatement.peek() === lastAutoSql) {
+    if (sqlStatement.peek() === lastAutoSql.peek()) {
       sqlStatement.value = next;
     }
-    lastAutoSql = next;
+    lastAutoSql.value = next;
   });
 
   const run = async (event?: Event) => {
     event?.preventDefault();
     sqlBusy.value = true;
     try {
-      const data = await postJson<{ columns: string[]; rows: unknown[][]; row_count: number; limit: number; truncated: boolean }>(
-        '/api/sql',
-        { sql: sqlStatement.peek(), limit: Number(sqlLimit.peek()) },
-        { Authorization: 'Bearer ' + sqlToken.peek() },
+      const data = await unwrap(
+        rpc.api.sql.$post(
+          { json: { sql: sqlStatement.peek(), limit: Number(sqlLimit.peek()) } },
+          { headers: { Authorization: 'Bearer ' + sqlToken.peek() } },
+        ),
+        '查詢失敗',
       );
       sqlResult.value = { columns: data.columns, rows: data.rows.map(row => row.map(cellValue)) };
       sqlStatus.value = `回傳 ${data.row_count} 列（上限 ${data.limit}）${data.truncated ? '，尚有更多結果' : ''}`;
@@ -509,8 +519,7 @@ export function SqlPanel() {
             rows={4}
             maxLength={16000}
             required
-            value={sqlStatement}
-            onInput={(e: Event) => { sqlStatement.value = (e.currentTarget as HTMLTextAreaElement).value; }}
+            {...bindInput(sqlStatement)}
             onKeyDown={(e: KeyboardEvent) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !sqlBusy.peek()) {
                 e.preventDefault();
@@ -526,8 +535,7 @@ export function SqlPanel() {
               id="sql-token"
               type="password"
               required
-              value={sqlToken}
-              onInput={(e: Event) => { sqlToken.value = (e.currentTarget as HTMLInputElement).value; }}
+              {...bindInput(sqlToken)}
             />
           </div>
           <div class="field">
@@ -538,8 +546,7 @@ export function SqlPanel() {
               min={1}
               max={5000}
               required
-              value={sqlLimit}
-              onInput={(e: Event) => { sqlLimit.value = (e.currentTarget as HTMLInputElement).value; }}
+              {...bindInput(sqlLimit)}
             />
           </div>
           <button type="submit" class="btn btn-primary" disabled={sqlBusy}>執行查詢</button>
