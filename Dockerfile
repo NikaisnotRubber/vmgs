@@ -8,6 +8,7 @@ FROM oven/bun:1.5.0 AS web-builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json tsconfig.web.json ./
+COPY src/api-contract.ts src/search-shared.ts ./src/
 COPY web-src ./web-src
 RUN bun run build:web
 
