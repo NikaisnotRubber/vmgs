@@ -4,8 +4,10 @@
  */
 import type { HonoBase } from 'hono/hono-base';
 import type { BlankEnv } from 'hono/types';
+import type { BgOption } from './search-shared.ts';
 
-export type MatchMode = 'like' | 'exact' | 'multi';
+export type { BgOption };
+export type MatchMode = 'like' | 'exact';
 export type SourceKind = 'all' | 'snapshot' | 'sdp';
 export type AccountStatus = 'Active' | 'Inactive' | 'Pending';
 export type ReportType = 'orphans' | 'no_target' | 'multi_server_members';

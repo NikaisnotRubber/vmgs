@@ -1,5 +1,6 @@
 import { batch, computed, signal } from 'hono/jsx/signal';
 import type { Signal } from 'hono/jsx/signal';
+import { SEARCH_TERM_DELIMITER } from '../../src/search-shared.ts';
 import { bindCheck, bindSelect } from '../signals.ts';
 import { bindTableSelection } from '../table-selection.ts';
 import {
@@ -7,6 +8,8 @@ import {
   accountRows,
   activeFilterCount,
   badgeTone,
+  BG_OPTIONS,
+  bgFilter,
   canEditStatus,
   cellValue,
   columnFilters,
@@ -23,6 +26,7 @@ import {
   localOperations,
   memberField,
   memberNamesDialogState,
+  mergeSearchTerms,
   monoKeys,
   optionalKeys,
   optionsOpen,
@@ -41,6 +45,7 @@ import {
   SNAPSHOT_FILTERS,
   sortDir,
   source,
+  splitSearchTerms,
   statusDialogAccount,
   toggleOptionalColumn,
   totalAccounts,
@@ -49,7 +54,7 @@ import {
   visibleOptionalCols,
 } from '../store.ts';
 import type { SearchFieldState } from '../store.ts';
-import type { AccountGroupRow, GrantRelation, MatchMode, ProfileData, SourceKind } from '../types.ts';
+import type { AccountGroupRow, BgOption, GrantRelation, MatchMode, ProfileData, SourceKind } from '../types.ts';
 import { StatusBadge } from './DataTable.tsx';
 import { ChevronIcon, DownloadIcon } from './Icons.tsx';
 
@@ -59,27 +64,15 @@ const EXPORT_FORMATS: readonly { format: 'csv' | 'xlsx'; label: string }[] = [
 ];
 let memberNamesKey = 0;
 
-function splitTerms(value: string): string[] {
-  return value.split(/[,，\n]/).map(part => part.trim()).filter(Boolean);
-}
-
-function mergeTags(existing: string[], additions: string[]): string[] {
-  const next = [...existing];
-  for (const val of additions) {
-    if (!next.some(item => item.toLowerCase() === val.toLowerCase())) next.push(val);
-  }
-  return next;
-}
-
 function splitInputToTags(cur: SearchFieldState, rawText: string, all = false): SearchFieldState {
-  const parts = rawText.split(/[,，\n]/);
+  const parts = rawText.split(SEARCH_TERM_DELIMITER);
   const tail = all ? '' : (parts.pop() ?? '');
-  return { ...cur, text: tail, tags: mergeTags(cur.tags, splitTerms(parts.join(','))) };
+  return { ...cur, text: tail, tags: mergeSearchTerms(cur.tags, splitSearchTerms(parts.join(','))) };
 }
 
 function commitField(fieldSignal: Signal<SearchFieldState>, all = false) {
   const cur = fieldSignal.peek();
-  if (cur.mode !== 'multi') return;
+  if (!cur.text.trim() && !SEARCH_TERM_DELIMITER.test(cur.text)) return;
   fieldSignal.value = splitInputToTags(cur, cur.text, all);
 }
 
@@ -98,27 +91,14 @@ function SearchField({
 
   const onModeChange = (event: Event) => {
     const nextMode = (event.currentTarget as HTMLSelectElement).value as MatchMode;
-    const prev = fieldSignal.peek();
-    if (nextMode === 'multi') {
-      fieldSignal.value = {
-        mode: 'multi',
-        tags: mergeTags(prev.tags, splitTerms(prev.text)),
-        text: '',
-      };
-    } else {
-      fieldSignal.value = {
-        mode: nextMode,
-        tags: [],
-        text: [...prev.tags, prev.text].filter(Boolean).join(','),
-      };
-    }
+    fieldSignal.value = { ...fieldSignal.peek(), mode: nextMode };
   };
 
   const onInput = (event: Event) => {
     const input = event.currentTarget as HTMLInputElement;
     const prev = fieldSignal.peek();
     const isComposing = (event as InputEvent).isComposing;
-    fieldSignal.value = prev.mode === 'multi' && !isComposing && /[,，\n]/.test(input.value)
+    fieldSignal.value = !isComposing && SEARCH_TERM_DELIMITER.test(input.value)
       ? splitInputToTags(prev, input.value)
       : { ...prev, text: input.value };
   };
@@ -126,13 +106,34 @@ function SearchField({
   const onPaste = (event: ClipboardEvent) => {
     const prev = fieldSignal.peek();
     const text = event.clipboardData?.getData('text');
-    if (prev.mode !== 'multi' || !text || !/[,，\n]/.test(text)) return;
+    if (!text || !SEARCH_TERM_DELIMITER.test(text)) return;
     event.preventDefault();
     const input = event.currentTarget as HTMLInputElement;
     const start = input.selectionStart ?? prev.text.length;
     const end = input.selectionEnd ?? prev.text.length;
     const combined = prev.text.slice(0, start) + text + prev.text.slice(end);
-    fieldSignal.value = { ...prev, text: '', tags: mergeTags(prev.tags, splitTerms(combined)) };
+    fieldSignal.value = { ...prev, text: '', tags: mergeSearchTerms(prev.tags, splitSearchTerms(combined)) };
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Enter') {
+      if (event.isComposing) {
+        event.preventDefault();
+        return;
+      }
+      const prev = fieldSignal.peek();
+      if (prev.text.trim()) {
+        event.preventDefault();
+        fieldSignal.value = splitInputToTags(prev, prev.text, true);
+      }
+      return;
+    }
+    if (event.key === 'Backspace') {
+      const prev = fieldSignal.peek();
+      if (!prev.text && prev.tags.length) {
+        fieldSignal.value = { ...prev, tags: prev.tags.slice(0, -1) };
+      }
+    }
   };
 
   const removeTag = (target: string) => {
@@ -145,14 +146,13 @@ function SearchField({
       <label for={id}>{label}</label>
       <div class="input-combo">
         <select
-          class={`mode-select${cur.mode === 'multi' ? ' mode-select-active' : ''}`}
+          class={`mode-select${cur.mode === 'exact' ? ' mode-select-active' : ''}`}
           aria-label={`${label}比對模式`}
           value={cur.mode}
           onChange={onModeChange}
         >
           <option value="like">模糊</option>
           <option value="exact">精確</option>
-          <option value="multi">多值</option>
         </select>
         {cur.tags.map(tag => (
           <span key={tag} class="chip mono">
@@ -168,13 +168,11 @@ function SearchField({
           class="combo-input mono"
           maxLength={8000}
           spellCheck={false}
-          placeholder={cur.mode === 'multi' ? '逗號分隔，可貼上多筆' : placeholder}
+          placeholder={cur.tags.length ? '按 Enter 或逗號繼續新增…' : placeholder}
           value={cur.text}
           onInput={onInput}
           onCompositionEnd={() => commitField(fieldSignal)}
-          onKeyDown={(event: KeyboardEvent) => {
-            if (event.key === 'Enter' && event.isComposing) event.preventDefault();
-          }}
+          onKeyDown={onKeyDown}
           onPaste={onPaste}
         />
       </div>
@@ -345,9 +343,31 @@ function QueryForm() {
       <search>
         <form id="query-form" aria-labelledby="query-title" onSubmit={onSubmit}>
           <div class="search-grid">
-            <SearchField id="filter-member" label={labels.member_name} placeholder="輸入帳號…" fieldSignal={memberField} />
-            <SearchField id="filter-ps" label={labels.ps_computer_name} placeholder="例如 VM-APP-" fieldSignal={psField} />
-            <SearchField id="filter-group" label={labels.group_name} placeholder="例如 G-APP-RDP" fieldSignal={groupField} />
+            <SearchField id="filter-member" label={labels.member_name} placeholder="輸入帳號（Enter／逗號新增多筆）" fieldSignal={memberField} />
+            <SearchField id="filter-ps" label={labels.ps_computer_name} placeholder="例如 VM-APP-（Enter／逗號新增）" fieldSignal={psField} />
+            <SearchField id="filter-group" label={labels.group_name} placeholder="例如 G-APP-RDP（Enter／逗號新增）" fieldSignal={groupField} />
+            <div class="field">
+              <label for="filter-bg">BG</label>
+              <select
+                id="filter-bg"
+                class="mono"
+                aria-label="依 BG 模糊查詢 Zentera Role"
+                value={bgFilter}
+                onChange={(event: Event) => {
+                  const next = (event.currentTarget as HTMLSelectElement).value as BgOption | '';
+                  batch(() => {
+                    bgFilter.value = next;
+                    page.value = 1;
+                  });
+                  void runQuery();
+                }}
+              >
+                <option value="">全部</option>
+                {BG_OPTIONS.map(option => (
+                  <option key={option} value={option}>{option}</option>
+                ))}
+              </select>
+            </div>
             <div class="search-actions">
               <button type="submit" class="btn btn-primary">查詢</button>
               <button type="button" class="btn btn-secondary" onClick={resetQueryForm}>重設</button>

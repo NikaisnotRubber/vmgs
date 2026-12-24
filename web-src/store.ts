@@ -17,8 +17,10 @@ import {
   formatExportTimestamp,
   optionalKeys,
 } from './format.ts';
+import { BG_OPTIONS, mergeSearchTerms, splitSearchTerms } from '../src/search-shared.ts';
 import type {
   AccountGroupRow,
+  BgOption,
   CollectionProgress,
   CollectionProgressResponse,
   ColumnFilter,
@@ -35,6 +37,7 @@ import type {
 } from './types.ts';
 
 export * from './format.ts';
+export { BG_OPTIONS, mergeSearchTerms, splitSearchTerms } from '../src/search-shared.ts';
 export { EXPIRED_SESSION, getSessionSignal as getExplorerSignal, rpc, unwrap } from './api.ts';
 
 // --- Core Session & Navigation Signals ---
@@ -78,6 +81,7 @@ const emptySearchField = (): SearchFieldState => ({ text: '', mode: 'like', tags
 export const memberField = signal<SearchFieldState>(emptySearchField());
 export const psField = signal<SearchFieldState>(emptySearchField());
 export const groupField = signal<SearchFieldState>(emptySearchField());
+export const bgFilter = signal<BgOption | ''>('');
 
 export const source = signal<SourceKind>('snapshot');
 export const objectClass = signal('');
@@ -171,6 +175,7 @@ export const activeFilterCount = computed(() => {
   for (const field of [memberField, psField, groupField]) {
     if (field.value.text.trim() || field.value.tags.length) count++;
   }
+  if (bgFilter.value) count++;
   if (source.value !== 'sdp') {
     for (const filter of SNAPSHOT_FILTERS) {
       if (filter.signal.value) count++;
@@ -226,6 +231,7 @@ function resetSearchFields() {
   memberField.value = emptySearchField();
   psField.value = emptySearchField();
   groupField.value = emptySearchField();
+  bgFilter.value = '';
 }
 
 function clearQueryResults(message: string) {
@@ -387,15 +393,14 @@ export function buildQueryRecord(): Record<string, string> {
   const query: Record<string, string> = {};
   if (selectedDatasetId.value) query.dataset = selectedDatasetId.value;
   const addSearch = (key: string, field: SearchFieldState) => {
-    const value = field.mode === 'multi'
-      ? [...field.tags, field.text].map(v => v.trim()).filter(Boolean).join(',')
-      : field.text.trim();
-    if (value) query[key] = value;
+    const terms = mergeSearchTerms(field.tags, splitSearchTerms(field.text));
+    if (terms.length) query[key] = terms.join(',');
     query[key + '_mode'] = field.mode;
   };
   addSearch('member', memberField.value);
   addSearch('ps', psField.value);
   addSearch('group', groupField.value);
+  if (bgFilter.value) query.bg = bgFilter.value;
   query.source = source.value;
   if (source.value !== 'sdp') {
     for (const filter of SNAPSHOT_FILTERS) {

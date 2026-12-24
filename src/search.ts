@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
 import {
+  bgOptionSchema,
   columnFiltersSchema,
   dataSourceSchema,
   excludeAdminPolicySql,
@@ -11,6 +12,7 @@ import {
   positiveIntParamSchema,
 } from './schemas.ts';
 import type { FilterColumn } from './schemas.ts';
+import { splitSearchTerms } from './search-shared.ts';
 import { compileSql, sql } from './sql.ts';
 import type { SqlFragment } from './sql.ts';
 
@@ -52,37 +54,54 @@ export function searchFilters(params: URLSearchParams, omitColumn?: string) {
     if (!value) continue;
     if (value.length > 8000 || value.includes('\0')) throw new InvalidRequest('搜尋條件過長或格式無效');
     const mode = parseOrThrow(matchModeSchema, params.get(key + '_mode') || 'like', '無效的比對模式');
+    const terms = splitSearchTerms(value);
+    if (terms.length > 200) throw new InvalidRequest('每個欄位最多比對 200 個值');
+    if (!terms.length) continue;
+
     if (mode === 'like') {
-      const term = sql.param('%' + literal(value) + '%');
-      const name = sql`${sql.raw(column)} ILIKE ${term}`;
+      const patterns = terms.map(term => '%' + literal(term) + '%');
+      const condition = patterns.length === 1
+        ? (() => {
+            const term = sql.param(patterns[0]);
+            const name = sql`${sql.raw(column)} ILIKE ${term}`;
+            return key === 'member'
+              ? sql`(${name} OR user_key ILIKE ${term})`
+              : key === 'group'
+                ? sql`(${name} OR principal_name ILIKE ${term})`
+                : name;
+          })()
+        : (() => {
+            const arg = sql.param(patterns);
+            const name = sql`${sql.raw(column)} ILIKE ANY(${arg}::text[])`;
+            return key === 'member'
+              ? sql`(${name} OR user_key ILIKE ANY(${arg}::text[]))`
+              : key === 'group'
+                ? sql`(${name} OR principal_name ILIKE ANY(${arg}::text[]))`
+                : name;
+          })();
+      clauses.push(condition);
+    } else {
+      const lowered = terms.map(term => term.toLowerCase());
+      const arg = sql.param(lowered);
+      const condition = sql`lower(${sql.raw(column)}) = ANY(${arg}::text[])`;
       clauses.push(
         key === 'member'
-          ? sql`(${name} OR user_key ILIKE ${term})`
+          ? sql`(${condition} OR user_key = ANY(${arg}::text[]))`
           : key === 'group'
-            ? sql`(${name} OR principal_name ILIKE ${term})`
-            : name,
+            ? sql`(${condition} OR lower(principal_name) = ANY(${arg}::text[]))`
+            : condition,
       );
-    } else {
-      const terms = mode === 'exact'
-        ? [value.toLowerCase()]
-        : [...new Set(value.split(/[,，\n]/).map(term => term.trim().toLowerCase()).filter(Boolean))];
-      if (terms.length > 200) throw new InvalidRequest('每個欄位最多比對 200 個值');
-      if (terms.length) {
-        const arg = sql.param(terms);
-        const condition = sql`lower(${sql.raw(column)}) = ANY(${arg}::text[])`;
-        clauses.push(
-          key === 'member'
-            ? sql`(${condition} OR user_key = ANY(${arg}::text[]))`
-            : key === 'group'
-              ? sql`(${condition} OR lower(principal_name) = ANY(${arg}::text[]))`
-              : condition,
-        );
-      }
     }
-    if (key === 'member' && (mode !== 'multi' || /[^,，\s]/.test(value))) {
+    if (key === 'member') {
       memberSearch = true;
       scopeClauses.push(clauses.at(-1)!);
     }
+  }
+
+  const rawBg = params.get('bg')?.trim();
+  if (rawBg) {
+    const bg = parseOrThrow(bgOptionSchema, rawBg, '無效的 BG 選項');
+    clauses.push(sql`policy_name ILIKE ${sql.param('%' + literal(bg) + '%')}`);
   }
 
   const q = params.get('q')?.trim();

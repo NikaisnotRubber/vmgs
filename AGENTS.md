@@ -9,3 +9,11 @@
 - 業務名稱、必要註解及文件採繁體中文，穩定 API／DB 代碼可保留英文。共用 UI、驗證及查詢規則優先沿用既有元件。
 - 保留與業務相符的 API 契約、資料一致性及測試。程式修改後執行 `pnpm check`、`pnpm test`、`git diff --check`、`git status --short`。整合測試只使用隔離 PostgreSQL，設定 `DDP_TEST_POSTGRES=1`。
 - 未經授權不得 commit、push、清除資料庫、刪除 Docker volume 或修改真實環境設定。測試限制與真實環境待驗證事項須據實回報。
+
+## Hono v5 與迭代開發策略
+
+- **前後端單一事實來源與型別安全 RPC**：GUI API DTO 與路由契約集中定義於純型別、零 Node/DB 相依的 `src/api-contract.ts`（`web-src/types.ts` 僅重匯出，維持 `tsconfig.web.json` 的 `"types": []`）。後端 `src/http.ts` 以 `createFactory<HttpEnv>()`（`defineHandler`／`defineMiddleware`）、`hono/cookie` 與鏈式路由註冊並匯出 `AppType`；前端統一透過 `web-src/api.ts`（`hc<GuiApiApp>` + `parseResponse` + `DetailedError`）存取 API，不得散落手寫 `fetch` 或任意 `as T` 轉型。新／改 GUI 路由須由 `test/rpc-contract.test.ts` 的編譯期型別檢查與 `testClient` 驗證覆蓋。
+- **Hono v5 `/jsx/signal` 與 `/jsx/dom` 去樣板化**：優先復用 `web-src/signals.ts` 的 `useStableRef`、`bindInput`、`bindSelect`、`bindCheck`、`useIndeterminate` 與 `useDialogController`；善用 Hono v5 原生接受 `SignalLike` 屬性與元件作用域 `signal()`／`effect()`（登出卸載自動清理敏感草稿與操作權杖），避免新增全域 `document.getElementById`、`document.addEventListener` 或重複的事件轉型樣板。頂層介面維持以 `ErrorBoundary` 保護。
+- **穩定 ref 與 DOM 副作用**：傳給 `effect`／`bindTableSelection` 的 ref 回呼須以 `useStableRef` 固定參考；清理函式須完整還原所寫入的 DOM 屬性與樣式，避免重繪時殘留狀態。
+- **主題與可讀性**：全站預設光明模式（`<meta name="color-scheme" content="light">`），色票統一於 `web/style.css` 的 `:root` 定義光明預設值，並於 `:root[data-theme="dark"]` 與 `:root:has(> head > meta[name="color-scheme"][content="dark"])` 直接覆寫黑暗色票（避免在嵌合 WebView 中依賴 `light-dark()` 間接解析）；主題狀態與跨分頁同步由 `web-src/theme.ts` 集中維護。
+- **窄欄排版與最小化迭代**：變更採最小化可行修改（先減去冗餘複雜度再新增）；修 UI 問題時同時更新獨立預覽檔並驗證語法、`pnpm check`、`pnpm test`、`git diff --check`。若使用者要求「先報告不修改」，僅輸出根因與修正建議，未確認前不得直接更動程式。

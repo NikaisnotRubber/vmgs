@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 import { rpcPasswordMaxBytes } from './rpc.ts';
+import { BG_OPTIONS } from './search-shared.ts';
 import type { Credentials } from './session.ts';
 
 export const MAX_BIGINT = 9223372036854775807n;
@@ -134,6 +135,8 @@ export const lookupKeySchema = v.pipe(
 export const dataSourceSchema = v.picklist(dataSources, '無效的資料來源');
 
 export const matchModeSchema = v.picklist(matchModes, '無效的比對模式');
+
+export const bgOptionSchema = v.picklist(BG_OPTIONS, '無效的 BG 選項');
 
 export const memberNamesParamsSchema = v.object({
   vm: v.pipe(

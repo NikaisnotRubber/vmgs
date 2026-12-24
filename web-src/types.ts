@@ -4,6 +4,7 @@ export type {
   AccountGroupRow,
   AccountStatus,
   AdGroupSyncResult,
+  BgOption,
   CollectionProgress,
   CollectionProgressResponse,
   ColumnFilter,
