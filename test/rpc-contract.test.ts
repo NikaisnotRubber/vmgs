@@ -108,3 +108,81 @@ test('Hono v5 signal binding helpers update signals reactively and batch cleanly
   dispose();
   assert.deepEqual(snapshots, [':a:false', 'alice:b:true']);
 });
+
+test('CSV export formats 12 columns with on-demand zCenter Chinese name, Role, and V markers', async () => {
+  let fetched = false;
+  let zenteraCalls = 0;
+  const mockClient = {
+    query: async (sql: string) => {
+      if (sql.startsWith('FETCH ')) {
+        if (fetched) return { rows: [] };
+        fetched = true;
+        return {
+          rows: [
+            {
+              policy_name: 'EVSBG_TWPJ_APABU_EE',
+              ps_computer_name: 'TWPJRDEVAPAEE01',
+              group_name: 'L-TW-EVSAPAEE01',
+              member_name: 'RT.LO',
+              user_key: 'acme\\rt.lo',
+              from_role: 'EVSBG_TWPJ_APABU_EE',
+              target_server_raw: 'TWPJRDEVAPAEE01',
+              is_leader: false,
+              is_deputy: true,
+              is_admin: false,
+            },
+            {
+              policy_name: 'EVSBG_TWPJ_APABU_EE',
+              ps_computer_name: 'TWPJRDEVAPAEE01',
+              group_name: 'L-TW-EVSAPAEE01',
+              member_name: 'SCOTT.CHUANG',
+              user_key: 'acme\\scott.chuang',
+              from_role: 'EVSBG_TWPJ_APABU_EE',
+              target_server_raw: 'TWPJRDEVAPAEE01',
+              is_leader: true,
+              is_deputy: false,
+              is_admin: true,
+            },
+          ],
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    release: () => {},
+  };
+  const pool = {
+    query: async (sql: string) => {
+      if (sql.includes('FROM snapshots')) return { rows: [{ id: '1' }] };
+      return { rows: [] };
+    },
+    connect: async () => mockClient,
+  } as unknown as Pool;
+
+  const app = createApp(pool, {
+    isCollecting: () => false,
+    zenteraUsers: async () => {
+      zenteraCalls++;
+      return new Map([
+        ['acme\\scott.chuang', { accountKey: 'acme\\scott.chuang', username: 'SCOTT.CHUANG', firstName: '小明', lastName: '莊', email: 'scott@example.test', status: 'active' }],
+      ]);
+    },
+  });
+
+  const res = await app.request('http://localhost/api/export.csv?dataset=1', undefined, { peer: '127.0.0.1' });
+  assert.equal(res.status, 200);
+  const text = (await res.text()).replace(/^\ufeff/, '');
+  const lines = text.trim().split('\r\n');
+  assert.equal(zenteraCalls, 1);
+  assert.equal(
+    lines[0],
+    '"AD Account","AD Name (Chinese Name)","BU","Role","NAS Folder Name","policy_name","ps_computer_name","from_role","target_server_raw","班長","副班長","Administrator"',
+  );
+  assert.equal(
+    lines[1],
+    '"RT.LO","","","EE","L-TW-EVSAPAEE01","EVSBG_TWPJ_APABU_EE","TWPJRDEVAPAEE01","EVSBG_TWPJ_APABU_EE","TWPJRDEVAPAEE01","","V",""',
+  );
+  assert.equal(
+    lines[2],
+    '"SCOTT.CHUANG","莊小明","","EE","L-TW-EVSAPAEE01","EVSBG_TWPJ_APABU_EE","TWPJRDEVAPAEE01","EVSBG_TWPJ_APABU_EE","TWPJRDEVAPAEE01","V","","V"',
+  );
+});

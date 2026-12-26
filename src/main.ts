@@ -13,7 +13,7 @@ import { Sessions } from './session.ts';
 import type { Credentials } from './session.ts';
 import { collectSources, runSnapshot } from './snapshot.ts';
 import type { CollectionProgress, CollectionState } from './snapshot.ts';
-import { loadPolicies, readInventory, zenteraClient } from './zentera.ts';
+import { createZenteraUserLoader, loadPolicies, readInventory, zenteraClient } from './zentera.ts';
 
 const env = process.env;
 const config = loadAppConfig(env);
@@ -198,6 +198,11 @@ async function main() {
     operatorToken: env.DDP_OPERATOR_TOKEN, sqlReader, publicOrigin: env.DDP_PUBLIC_ORIGIN,
     ...normalization,
     profile: profileUrl && domain ? { url: profileUrl, domain } : undefined,
+    zenteraUsers: createZenteraUserLoader(
+      () => zenteraClient(config.zentera.caBundle, config.zentera.insecureTls),
+      normalization.dnsSuffix,
+      normalization.domain,
+    ),
     schedule: {
       crons: config.collection.schedule.crons,
       timezone: config.collection.schedule.timezone,

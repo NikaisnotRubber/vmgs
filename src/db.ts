@@ -43,12 +43,15 @@ const MIGRATIONS = [
   { version: 4, file: '../db/004_performance_indexes.sql' },
   { version: 5, file: '../db/005_ad_group_sync.sql' },
   { version: 6, file: '../db/006_loa_dates.sql' },
+  { version: 7, file: '../db/007_vm_roles_and_admins.sql' },
 ] as const;
 
 const INTEGRATION_READER_RELATIONS = `schema_migrations, snapshots, vms, users, rdp_principals, rdp_group_users,
+  vm_admin_principals, vm_admin_group_users, v_vm_admin, vm_role_assignments,
   policies, policy_targets, user_policies, v_vm_user, v_policy_status, snapshot_user_sdp, explorer_user, v_sdp_request`;
 
 const SQL_READER_RELATIONS = `snapshots, vms, users, rdp_principals, rdp_group_users,
+  vm_admin_principals, vm_admin_group_users, v_vm_admin, vm_role_assignments,
   policies, policy_targets, user_policies, v_vm_user, v_policy_status, v_access_grant`;
 
 async function provisionReadOnlyRole(

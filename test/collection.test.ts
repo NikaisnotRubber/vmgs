@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { signRequest, readInventory, loadPolicies } from '../src/zentera.ts';
+import { createZenteraUserLoader, loadPolicies, loadZenteraUserDirectory, readInventory, signRequest } from '../src/zentera.ts';
 import { RdpCollector } from '../src/rpc.ts';
 import { classifyPrincipalSource } from '../src/snapshot.ts';
 import { dueSlot } from '../src/schedule.ts';
@@ -111,4 +111,75 @@ test('uses the current Taipei slot and includes its UTC offset', () => {
   assert.equal(dueSlot(new Date('2026-11-25T23:30:00Z')), '2026-11-26T07:30:00+08:00');
   assert.equal(dueSlot(new Date('2026-11-26T04:30:00Z')), '2026-11-26T12:30:00+08:00');
   assert.equal(dueSlot(new Date('2026-11-26T16:00:00Z')), null);
+});
+
+test('collects BUILTIN\\Administrators (0x220) direct users and expands nested groups', async () => {
+  const rpc = new RdpCollector(dc, async (_address, command) => {
+    if (command === 'lsaquery') return 'Domain Sid: ' + ad;
+    if (command === 'lookupdomain vm1') return 'Name: VM1 Domain: VM1 Sid: ' + local;
+    if (command === 'queryaliasmem builtin 0x22b') return `sid:[${ad}-1]`;
+    if (command === 'queryaliasmem builtin 0x220') return `sid:[${ad}-1]\nsid:[${ad}-20]\nsid:[${local}-500]`;
+    if (command === 'querygroupmem 20') return 'rid:[0x15] attr:[0x7]';
+    const names = new Map([
+      [ad + '-1', 'ACME\\Scott.Chuang (1)'],
+      [ad + '-20', 'ACME\\Domain Admins (2)'],
+      [ad + '-21', 'ACME\\RT.Lo (1)'],
+      [local + '-500', 'VM1\\Administrator (1)'],
+    ]);
+    return command.split(' ').slice(1).map(sid => sid + ' ' + names.get(sid)).join('\n');
+  });
+  const server = await rpc.scan('vm1', host, await rpc.getDomainSid());
+  assert.deepEqual(server.issues, []);
+  assert.deepEqual((server.adminPrincipals ?? []).map(p => [p.name, p.kind]), [
+    ['ACME\\Scott.Chuang', 'USER'],
+    ['ACME\\Domain Admins', 'GROUP'],
+    ['VM1\\Administrator', 'USER'],
+  ]);
+  const adminGroups = (server.adminPrincipals ?? []).filter(p => p.kind === 'GROUP');
+  const expanded = await Promise.all(adminGroups.map(g => rpc.expand(server, g)));
+  assert.deepEqual(expanded.map(r => r.users.map(u => u.accountKey)), [['acme\\rt.lo']]);
+});
+
+test('records ADMIN_RPC_FAILED and preserves RDP scan when 0x220 query fails', async () => {
+  const rpc = new RdpCollector(dc, async (_address, command) => {
+    if (command === 'lsaquery') return 'Domain Sid: ' + ad;
+    if (command === 'lookupdomain vm1') return 'Name: VM1 Domain: VM1 Sid: ' + local;
+    if (command === 'queryaliasmem builtin 0x22b') return `sid:[${ad}-1]`;
+    if (command === 'queryaliasmem builtin 0x220') throw new Error('RPC_STATUS_ERROR');
+    return `${ad}-1 ACME\\Alice (1)`;
+  });
+  const server = await rpc.scan('vm1', host, await rpc.getDomainSid());
+  assert.equal(server.principals.length, 1);
+  assert.deepEqual(server.adminPrincipals, []);
+  assert.deepEqual(server.issues, ['ADMIN_RPC_FAILED']);
+});
+
+test('loads zCenter user firstName/lastName/email in one batch call with TTL cache', async () => {
+  let calls = 0;
+  const loader = createZenteraUserLoader(
+    async () => async cmd => {
+      calls++;
+      assert.equal(cmd, '$Customer.listUsers');
+      return [
+        { account: 'ACME\\SCOTT.CHUANG', status: 'active', firstName: '小明', lastName: '莊', email: 'scott@example.test' },
+        { account: 'RT.LO', status: 'active', firstName: '大華', lastName: '羅', email: 'rt@example.test' },
+      ];
+    },
+    'example.test',
+    'ACME',
+    60_000,
+  );
+  const first = await loader();
+  const second = await loader();
+  assert.equal(calls, 1);
+  assert.equal(first, second);
+  assert.equal(first.get('acme\\scott.chuang')?.lastName, '莊');
+  assert.equal(first.get('acme\\scott.chuang')?.firstName, '小明');
+  assert.equal(first.get('rt.lo')?.email, 'rt@example.test');
+
+  const direct = await loadZenteraUserDirectory(async () => [
+    { account: 'ACME\\ALICE', status: 'inactive', email: 'alice@example.test' },
+  ], 'example.test', 'ACME');
+  assert.equal(direct.get('acme\\alice')?.firstName, '');
+  assert.equal(direct.get('acme\\alice')?.status, 'inactive');
 });

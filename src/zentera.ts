@@ -11,6 +11,12 @@ export type Target = { endServerId: string | null; hostname: string; hostKey: st
 export type Policy = { policyId: string; name: string; roleId: string; roleName: string; status: string; targets: Target[] };
 export type Account = { accountKey: string; username: string };
 export type ZenteraUser = Account & { roleIds: string[] };
+export type ZenteraUserDirectoryEntry = Account & {
+  firstName: string;
+  lastName: string;
+  email: string;
+  status: string;
+};
 
 function row(value: unknown): Row {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('zCenter 資料格式無效');
@@ -149,6 +155,17 @@ export function accountKey(domain: string, username: string): string {
   return (domain + '\\' + username).toLowerCase();
 }
 
+function parseZenteraAccount(u: Row, suffix: string, domain: string): Account {
+  const account = required(u.account, 'account');
+  const slash = account.indexOf('\\');
+  const at = account.lastIndexOf('@');
+  const username = slash >= 0 ? account.slice(slash + 1) : at >= 0 ? account.slice(0, at) : account;
+  const rawDomain = slash >= 0 ? account.slice(0, slash) : at >= 0 ? account.slice(at + 1) : domain;
+  const userDomain = rawDomain.toLowerCase() === suffix ? domain : rawDomain;
+  if (!/^[a-z0-9_.-]+$/i.test(userDomain)) throw new Error('zCenter 使用者網域格式無效');
+  return { accountKey: accountKey(userDomain, username), username };
+}
+
 export async function loadPolicies(call: ZenteraCall, suffix: string, domain: string,
   report?: (processed: number, total: number) => void) {
   const [policyRows, users, roles] = await Promise.all([
@@ -180,16 +197,71 @@ export async function loadPolicies(call: ZenteraCall, suffix: string, domain: st
     });
   }
   const accounts: ZenteraUser[] = users.map(u => {
-    const account = required(u.account, 'account');
-    const slash = account.indexOf('\\');
-    const at = account.lastIndexOf('@');
-    const username = slash >= 0 ? account.slice(slash + 1) : at >= 0 ? account.slice(0, at) : account;
-    const rawDomain = slash >= 0 ? account.slice(0, slash) : at >= 0 ? account.slice(at + 1) : domain;
-    const userDomain = rawDomain.toLowerCase() === suffix ? domain : rawDomain;
-    if (!/^[a-z0-9_.-]+$/i.test(userDomain)) throw new Error('zCenter 使用者網域格式無效');
+    const parsed = parseZenteraAccount(u, suffix, domain);
     const roleIds = u.userRoleIds ?? [];
     if (!Array.isArray(roleIds)) throw new Error('zCenter 使用者角色格式無效');
-    return { accountKey: accountKey(userDomain, username), username, roleIds: roleIds.map(role => required(role, 'userRoleId')) };
+    return { ...parsed, roleIds: roleIds.map(role => required(role, 'userRoleId')) };
   });
   return { policies, users: accounts };
+}
+
+/** 單次呼叫 $Customer.listUsers 批次取得使用者姓名與信箱（僅記憶體使用，不存入資料庫）。 */
+export async function loadZenteraUserDirectory(
+  call: ZenteraCall,
+  suffix: string,
+  domain: string,
+): Promise<Map<string, ZenteraUserDirectoryEntry>> {
+  const rows = await call('$Customer.listUsers', { status: 'all' });
+  const map = new Map<string, ZenteraUserDirectoryEntry>();
+  const byShort = new Map<string, ZenteraUserDirectoryEntry | null>();
+  for (const u of rows) {
+    let parsed: Account;
+    try {
+      parsed = parseZenteraAccount(u, suffix, domain);
+    } catch {
+      continue;
+    }
+    const entry: ZenteraUserDirectoryEntry = {
+      ...parsed,
+      firstName: field(u.firstName),
+      lastName: field(u.lastName),
+      email: field(u.email),
+      status: field(u.status),
+    };
+    map.set(entry.accountKey, entry);
+    const shortKey = entry.username.toLowerCase();
+    byShort.set(shortKey, byShort.has(shortKey) ? null : entry);
+  }
+  for (const [shortKey, entry] of byShort) {
+    if (entry && !map.has(shortKey)) map.set(shortKey, entry);
+  }
+  return map;
+}
+
+/** 建立具短時記憶體快取與併發合併的 zCenter 人員按需載入器；憑證缺失或查詢失敗時靜默回傳空表。 */
+export function createZenteraUserLoader(
+  loadClient: () => Promise<ZenteraCall>,
+  suffix: string,
+  domain: string,
+  ttlMs = 300_000,
+): () => Promise<ReadonlyMap<string, ZenteraUserDirectoryEntry>> {
+  let cached: { expires: number; map: ReadonlyMap<string, ZenteraUserDirectoryEntry> } | null = null;
+  let inflight: Promise<ReadonlyMap<string, ZenteraUserDirectoryEntry>> | null = null;
+  return async () => {
+    if (cached && cached.expires > Date.now()) return cached.map;
+    if (inflight) return inflight;
+    inflight = (async () => {
+      try {
+        const call = await loadClient();
+        const map = await loadZenteraUserDirectory(call, suffix, domain);
+        cached = { expires: Date.now() + ttlMs, map };
+        return map;
+      } catch {
+        return new Map<string, ZenteraUserDirectoryEntry>();
+      } finally {
+        inflight = null;
+      }
+    })();
+    return inflight;
+  };
 }

@@ -1,5 +1,8 @@
 import type { Pool } from 'pg';
+import type { VmAdminMember, VmRoleAssignment } from './api-contract.ts';
 import {
+  AD_NAME_PATTERN,
+  AD_SHORT_ACCOUNT_PATTERN,
   bgOptionSchema,
   columnFiltersSchema,
   dataSourceSchema,
@@ -10,11 +13,13 @@ import {
   memberNamesParamsSchema,
   parseOrThrow,
   positiveIntParamSchema,
+  serverRoleUpdateSchema,
 } from './schemas.ts';
 import type { FilterColumn } from './schemas.ts';
 import { splitSearchTerms } from './search-shared.ts';
 import { compileSql, sql } from './sql.ts';
 import type { SqlFragment } from './sql.ts';
+import { accountKey } from './zentera.ts';
 
 export { filterColumns, InvalidRequest };
 
@@ -22,9 +27,33 @@ export const columns = [
   'policy_name', 'ps_computer_name', 'group_name', 'member_name', 'user_key', 'object_class', 'from_role',
   'policy_status', 'target_server_raw', 'target_match_status', 'policy_match_status', 'target_server_key', 'record_source', 'request_id', 'imported_at',
   'principal_source', 'access_policy_type', 'target_count', 'member_count', 'policy_id', 'rdp_id', 'vm_id', 'resolved_vm_key',
+  'is_leader', 'is_deputy', 'is_admin',
 ] as const;
 type Column = (typeof columns)[number];
-type Grant = Record<Column, string | number | Date | null>;
+export type Grant = Record<Column, string | number | boolean | Date | null>;
+
+export const EXPORT_HEADERS = [
+  'AD Account',
+  'AD Name (Chinese Name)',
+  'BU',
+  'Role',
+  'NAS Folder Name',
+  'policy_name',
+  'ps_computer_name',
+  'from_role',
+  'target_server_raw',
+  '班長',
+  '副班長',
+  'Administrator',
+] as const;
+
+/** 由 policy_name 依底線拆段取第 4 段作為 Role（例如 EVSBG_TWPJ_APABU_EE -> EE）。 */
+export function parsePolicyRole(policyName: string | null | undefined): string {
+  if (!policyName) return '';
+  const parts = policyName.split('_');
+  return parts.length >= 4 ? parts[3].trim() : '';
+}
+
 const sortKeys = new Set<string>(columns);
 const filterKeys = new Set<string>(filterColumns);
 const pageParamSchema = positiveIntParamSchema(1, 1_000_000);
@@ -148,13 +177,15 @@ export function searchFilters(params: URLSearchParams, omitColumn?: string) {
     for (const [key, filter] of Object.entries(parsedFilters) as [FilterColumn, (typeof parsedFilters)[FilterColumn]][]) {
       if (!filter || key === omitColumn) continue;
       const mode = 'include' in filter ? 'include' : 'exclude';
-      const selected: readonly (string | number | null)[] = 'include' in filter ? filter.include : filter.exclude;
+      const selected: readonly (string | number | boolean | null)[] = 'include' in filter ? filter.include : filter.exclude;
       const column = key === 'ps_computer_name' ? matchedColumns.ps : key;
       const strings = selected.filter((value): value is string => typeof value === 'string');
       const numbers = selected.filter((value): value is number => typeof value === 'number');
+      const booleans = selected.filter((value): value is boolean => typeof value === 'boolean');
       const conditions: SqlFragment[] = [];
       if (strings.length) conditions.push(sql`COALESCE(${sql.raw(column)} = ANY(${strings}::text[]), false)`);
       if (numbers.length) conditions.push(sql`COALESCE(${sql.raw(column)} = ANY(${numbers}::int[]), false)`);
+      if (booleans.length) conditions.push(sql`COALESCE(${sql.raw(column)} = ANY(${booleans}::boolean[]), false)`);
       if (selected.includes(null)) conditions.push(sql`${sql.raw(column)} IS NULL`);
       const condition = conditions.length ? sql`(${sql.join(conditions, ' OR ')})` : sql.raw('false');
       clauses.push(mode === 'include' ? condition : sql`NOT ${condition}`);
@@ -239,7 +270,7 @@ export async function queryValues(pool: Pool, id: string, params: URLSearchParam
   const { whereFrag } = searchFilters(params, column);
   const expression = column === 'ps_computer_name' ? 'COALESCE(ps_computer_name, target_server_raw)' : column;
   const query = compileSql(sql`SELECT DISTINCT ${sql.raw(expression)} AS value FROM v_explorer_grant WHERE ${whereFrag(id)} ORDER BY value NULLS FIRST`);
-  const result = await pool.query<{ value: string | number | null }>(query.text, query.values);
+  const result = await pool.query<{ value: string | number | boolean | null }>(query.text, query.values);
   return { column, values: result.rows.map(row => row.value) };
 }
 
@@ -258,24 +289,132 @@ export async function queryGrants(pool: Pool, id: string, filters: Filters, expo
   return { rows: result.rows, total: totals?.rows[0].total ?? result.rows.length, page, page_size: pageSize };
 }
 
+async function listVmRoles(pool: Pool | import('pg').PoolClient, snapshot: string, hostKey: string): Promise<VmRoleAssignment[]> {
+  const { rows } = await pool.query<{
+    user_key: string;
+    username: string;
+    role: 'leader' | 'deputy';
+    updated_at: Date | string;
+  }>(
+    `SELECT r.user_key,
+            COALESCE(u.username, substring(r.user_key from '[^\\\\]+$')) AS username,
+            r.role,
+            r.updated_at
+     FROM vm_role_assignments r
+     LEFT JOIN users u ON u.snapshot_id = $1 AND u.account_key = r.user_key
+     WHERE r.host_key = $2
+     ORDER BY CASE r.role WHEN 'leader' THEN 0 ELSE 1 END, lower(COALESCE(u.username, r.user_key)), r.user_key`,
+    [snapshot, hostKey],
+  );
+  return rows.map(row => ({
+    user_key: row.user_key,
+    username: row.username,
+    role: row.role,
+    updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+  }));
+}
+
 export async function serverDetail(pool: Pool, id: string, host: string) {
   const vm = (await pool.query(`SELECT vm_id, hostname, host_key, scan_status, issues FROM vms
     WHERE snapshot_id=$1 AND (host_key=lower($2) OR lower(hostname)=lower($2))`, [id, host])).rows[0];
-  if (!vm) return { key: host, vm: null, entries: [], grants: [], members: [], targets: [] };
+  if (!vm) return { key: host, vm: null, entries: [], grants: [], members: [], admins: [], roles: [], targets: [] };
   const args = [id, vm.vm_id];
-  const [entries, grants, members, targets] = await Promise.all([
+  const [entries, grants, members, admins, roles, targets] = await Promise.all([
     pool.query(`SELECT p.principal_name, p.principal_kind, p.principal_source, p.sid, count(m.user_key)::int AS member_count
       FROM rdp_principals p LEFT JOIN v_vm_user m USING (snapshot_id, vm_id, sid)
       WHERE p.snapshot_id=$1 AND p.vm_id=$2 GROUP BY p.snapshot_id, p.vm_id, p.sid ORDER BY p.principal_name`, args),
-    pool.query(`SELECT * FROM v_access_grant WHERE snapshot_id=$1 AND vm_id=$2 AND user_key IS NOT NULL
+    pool.query(`SELECT * FROM v_explorer_grant WHERE snapshot_id=$1 AND vm_id=$2 AND record_source='snapshot' AND user_key IS NOT NULL
       ORDER BY policy_name, principal_name, member_name, user_key`, args),
     pool.query(`SELECT principal_name, principal_kind, username, user_key FROM v_vm_user
       WHERE snapshot_id=$1 AND vm_id=$2 ORDER BY principal_name, username, user_key`, args),
+    pool.query<VmAdminMember>(`SELECT principal_name, principal_kind, principal_source, username, user_key FROM v_vm_admin
+      WHERE snapshot_id=$1 AND vm_id=$2 ORDER BY principal_name, username, user_key`, args),
+    listVmRoles(pool, id, vm.host_key),
     pool.query(`SELECT p.policy_id, p.policy_name, p.role_name, t.target_server_raw, t.target_match_status FROM policy_targets t JOIN policies p USING (snapshot_id, policy_id)
       WHERE t.snapshot_id=$1 AND t.vm_id=$2 ORDER BY p.policy_name, p.policy_id`, args),
   ]);
-  return { key: vm.host_key, vm, entries: entries.rows, grants: grants.rows, members: members.rows, targets: targets.rows,
-    member_count: new Set(members.rows.map(row => row.user_key)).size, policy_count: new Set(targets.rows.map(row => row.policy_id)).size };
+  return {
+    key: vm.host_key,
+    vm,
+    entries: entries.rows,
+    grants: grants.rows,
+    members: members.rows,
+    admins: admins.rows,
+    roles,
+    targets: targets.rows,
+    member_count: new Set(members.rows.map(row => row.user_key)).size,
+    admin_count: new Set(admins.rows.map(row => row.user_key)).size,
+    policy_count: new Set(targets.rows.map(row => row.policy_id)).size,
+  };
+}
+
+function normalizeVmRoleUserKey(rawUserKey: string, domain: string): string {
+  const trimmed = rawUserKey.trim();
+  const slash = trimmed.indexOf('\\');
+  if (slash >= 0) {
+    const ns = trimmed.slice(0, slash).trim();
+    const user = trimmed.slice(slash + 1).trim();
+    if (!ns || !AD_SHORT_ACCOUNT_PATTERN.test(user)) throw new InvalidRequest('無效的使用者帳號');
+    return accountKey(ns, user);
+  }
+  if (!AD_SHORT_ACCOUNT_PATTERN.test(trimmed)) throw new InvalidRequest('無效的使用者帳號');
+  if (!AD_NAME_PATTERN.test(domain)) throw new InvalidRequest('請輸入完整網域帳號（例如 DOMAIN\\account）');
+  return accountKey(domain, trimmed);
+}
+
+/** 新增、切換或移除指定 VM（host_key）的班長／副班長（跨快照保留且同 VM 同人互斥）。 */
+export async function updateServerRole(pool: Pool, snapshot: string, raw: unknown, domain: string) {
+  const parsed = parseOrThrow(serverRoleUpdateSchema, raw, '無效的 VM 幹部設定資料');
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const vmRes = await db.query<{ host_key: string }>(
+      'SELECT host_key FROM vms WHERE snapshot_id=$1 AND host_key=$2',
+      [snapshot, parsed.host_key],
+    );
+    if (!vmRes.rowCount) throw new InvalidRequest('所選快照找不到此 VM');
+
+    let normalizedKey: string;
+    if (parsed.user_key.includes('\\')) {
+      normalizedKey = normalizeVmRoleUserKey(parsed.user_key, domain);
+    } else {
+      // 若輸入為短帳號，優先比對快照內既有單一帳號鍵，否則以設定的 AD 網域組裝。
+      const matched = await db.query<{ account_key: string }>(
+        'SELECT account_key FROM users WHERE snapshot_id=$1 AND lower(username)=lower($2) LIMIT 2',
+        [snapshot, parsed.user_key],
+      );
+      normalizedKey = matched.rows.length === 1
+        ? matched.rows[0].account_key
+        : normalizeVmRoleUserKey(parsed.user_key, domain);
+    }
+
+    if (parsed.role === null) {
+      await db.query(
+        'DELETE FROM vm_role_assignments WHERE host_key=$1 AND user_key=$2',
+        [parsed.host_key, normalizedKey],
+      );
+    } else {
+      await db.query(
+        'INSERT INTO explorer_user (user_key) VALUES ($1) ON CONFLICT DO NOTHING',
+        [normalizedKey],
+      );
+      await db.query(
+        `INSERT INTO vm_role_assignments (host_key, user_key, role, updated_at)
+         VALUES ($1, $2, $3, clock_timestamp())
+         ON CONFLICT (host_key, user_key)
+         DO UPDATE SET role = excluded.role, updated_at = clock_timestamp()`,
+        [parsed.host_key, normalizedKey, parsed.role],
+      );
+    }
+    const roles = await listVmRoles(db, snapshot, parsed.host_key);
+    await db.query('COMMIT');
+    return { ok: true as const, host_key: parsed.host_key, roles };
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  } finally {
+    db.release();
+  }
 }
 
 /** RPC 只保存展開成員，按 VM 與 SID 讀取成員清單。 */

@@ -72,6 +72,9 @@ export const filterColumns = [
   'target_match_status',
   'record_source',
   'target_count',
+  'is_leader',
+  'is_deputy',
+  'is_admin',
 ] as const;
 export type FilterColumn = (typeof filterColumns)[number];
 
@@ -188,6 +191,11 @@ const columnFilterEntry = <T extends v.BaseSchema<unknown, unknown, v.BaseIssue<
     '無效的欄位篩選',
   );
 
+const booleanFilterValuesSchema = v.pipe(
+  v.array(v.boolean('無效的欄位篩選'), '無效的欄位篩選'),
+  v.maxLength(4, '無效的欄位篩選'),
+);
+
 export const columnFiltersSchema = plainStrictObject(
   {
     member_name: v.optional(columnFilterEntry(stringFilterValuesSchema)),
@@ -198,6 +206,9 @@ export const columnFiltersSchema = plainStrictObject(
     target_match_status: v.optional(columnFilterEntry(stringFilterValuesSchema)),
     record_source: v.optional(columnFilterEntry(stringFilterValuesSchema)),
     target_count: v.optional(columnFilterEntry(targetCountFilterValuesSchema)),
+    is_leader: v.optional(columnFilterEntry(booleanFilterValuesSchema)),
+    is_deputy: v.optional(columnFilterEntry(booleanFilterValuesSchema)),
+    is_admin: v.optional(columnFilterEntry(booleanFilterValuesSchema)),
   },
   '無效的欄位篩選',
 );
@@ -309,8 +320,29 @@ export const userStatusInputSchema = v.object({
   loaEndDate: loaDateInputSchema('LOA End Date'),
 });
 
+export const vmRoles = ['leader', 'deputy'] as const;
+export type VmRole = (typeof vmRoles)[number];
+
+export const vmRoleSchema = v.picklist(vmRoles, '無效的幹部角色');
+
+export const serverRoleUpdateSchema = plainObject({
+  dataset: snapshotIdSchema,
+  host_key: v.pipe(
+    v.string('無效的 VM 主機識別碼'),
+    v.trim(),
+    v.check(
+      value => value.length > 0 && value.length <= 63 && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(value),
+      '無效的 VM 主機識別碼',
+    ),
+    v.transform(value => value.toLowerCase()),
+  ),
+  user_key: sdpTextField('使用者帳號'),
+  role: v.nullable(vmRoleSchema),
+}, '無效的 VM 幹部設定資料');
+
 export type SqlConsoleBody = v.InferOutput<typeof sqlConsoleBodySchema>;
 export type ColumnFilters = v.InferOutput<typeof columnFiltersSchema>;
 export type SdpEditMeta = v.InferOutput<typeof sdpEditMetaSchema>;
 export type SdpEditFields = v.InferOutput<typeof sdpEditFieldsSchema>;
 export type UserStatusInput = v.InferOutput<typeof userStatusInputSchema>;
+export type ServerRoleUpdateInput = v.InferOutput<typeof serverRoleUpdateSchema>;

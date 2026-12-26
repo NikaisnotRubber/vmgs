@@ -12,6 +12,9 @@ export const grantLabels: Record<string, string> = {
   target_server_raw: 'Policy 目標',
   target_match_status: '目標比對',
   policy_match_status: 'Policy 全部目標比對',
+  is_leader: '班長',
+  is_deputy: '副班長',
+  is_admin: 'Administrator',
 };
 
 export const labels: Record<string, string> = {
@@ -98,8 +101,9 @@ export const phaseLabels: Record<CollectionProgress['phase'], string> = {
 };
 
 export const grantKeys = Object.keys(grantLabels);
+export const booleanFlagKeys = new Set(['is_leader', 'is_deputy', 'is_admin']);
 export const accountKeys = ['member_name', 'sdp_request_ids', 'sdp_updated_at', 'nb_hostnames', 'status', 'loa_start_date', 'loa_end_date'] as const;
-export const fixedKeys = ['member_name', 'ps_computer_name', 'group_name', 'policy_name', ...accountKeys.slice(1)] as const;
+export const fixedKeys = ['member_name', 'ps_computer_name', 'group_name', 'policy_name', 'is_leader', 'is_deputy', 'is_admin', ...accountKeys.slice(1)] as const;
 export const optionalKeys = [
   ...grantKeys.filter(key => !(fixedKeys as readonly string[]).includes(key)),
   'target_server_key', 'member_names', 'principal_source', 'target_count',
@@ -108,6 +112,7 @@ export const optionalKeys = [
 export const filterableKeys = new Set([
   'member_name', 'ps_computer_name', 'group_name', 'policy_name',
   'policy_match_status', 'target_match_status', 'target_count',
+  'is_leader', 'is_deputy', 'is_admin',
 ]);
 export const monoKeys = new Set([
   'ps_computer_name', 'group_name', 'policy_name', 'user_key',

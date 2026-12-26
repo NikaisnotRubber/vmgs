@@ -1,5 +1,5 @@
 import { bindTableSelection } from '../table-selection.ts';
-import { badgeTone, cellValue, displayValues, labels } from '../store.ts';
+import { badgeTone, booleanFlagKeys, cellValue, displayValues, labels } from '../store.ts';
 
 const BADGE_KEYS = new Set(['target_match_status', 'policy_match_status', 'status']);
 const TRANSLATED_DETAIL_KEYS = new Set(['object_class', 'principal_kind', 'target_match_status', 'policy_match_status']);
@@ -57,6 +57,13 @@ export function DataTable({ caption, headers, rows, rawKeys, rawRows, actionRend
                     return <td key={cIdx}>{actionRender(rIdx)}</td>;
                   }
                   const key = rawKeys?.[cIdx];
+                  if (key && booleanFlagKeys.has(key)) {
+                    return (
+                      <td key={cIdx} class="flag-cell" aria-label={val ? '是' : '否'}>
+                        {val ? <span class="flag-check" aria-hidden="true">✓</span> : ''}
+                      </td>
+                    );
+                  }
                   const raw = rawRows?.[rIdx]?.[cIdx] ?? val;
                   return (
                     <td key={cIdx} title={val || undefined}>
@@ -83,6 +90,7 @@ export function DetailTable({ caption, keys, records }: { caption: string; keys:
     const displayRow = keys.map(key => {
       const raw = row[key];
       rawRow.push(typeof raw === 'string' ? raw : undefined);
+      if (booleanFlagKeys.has(key)) return raw === true ? '✓' : '';
       if (TRANSLATED_DETAIL_KEYS.has(key) && typeof raw === 'string') return displayValues[raw] ?? raw;
       return cellValue(raw);
     });

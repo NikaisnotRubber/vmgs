@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BG_OPTIONS, mergeSearchTerms, splitSearchTerms } from '../src/search-shared.ts';
-import { InvalidRequest, searchFilters } from '../src/search.ts';
+import { InvalidRequest, parsePolicyRole, searchFilters } from '../src/search.ts';
 
 test('splitSearchTerms and mergeSearchTerms split commas/newlines and deduplicate case-insensitively', () => {
   assert.deepEqual(splitSearchTerms('Alice，BOB\r\n alice, bob , '), ['Alice', 'BOB']);
@@ -52,4 +52,24 @@ test('searchFilters rejects more than 200 terms in a single field', () => {
     () => searchFilters(new URLSearchParams({ member: tooMany, member_mode: 'like' })),
     InvalidRequest,
   );
+});
+
+test('parsePolicyRole extracts 4th underscore-delimited segment', () => {
+  assert.equal(parsePolicyRole('EVSBG_TWPJ_APABU_EE'), 'EE');
+  assert.equal(parsePolicyRole('EVSBG_TWPJ_APABU_ME_EXTRA'), 'ME');
+  assert.equal(parsePolicyRole('SHORT_POLICY'), '');
+  assert.equal(parsePolicyRole(null), '');
+});
+
+test('searchFilters supports boolean filters for is_leader, is_deputy, and is_admin', () => {
+  const filters = JSON.stringify({
+    is_leader: { include: [true] },
+    is_deputy: { exclude: [true] },
+    is_admin: { include: [true, false] },
+  });
+  const compiled = searchFilters(new URLSearchParams({ filters }));
+  assert.match(compiled.where, /COALESCE\(is_leader = ANY\(\$2::boolean\[\]\), false\)/);
+  assert.match(compiled.where, /NOT \(COALESCE\(is_deputy = ANY\(\$3::boolean\[\]\), false\)\)/);
+  assert.match(compiled.where, /COALESCE\(is_admin = ANY\(\$4::boolean\[\]\), false\)/);
+  assert.deepEqual(compiled.values, [[true], [true], [true, false]]);
 });

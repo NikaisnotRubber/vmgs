@@ -66,6 +66,9 @@ export async function runSnapshot(pool: Pool, scheduledFor: string | null,
                AND e.removed_ad_groups = '{}'::text[]
                AND NOT EXISTS (
                  SELECT 1 FROM users u WHERE u.snapshot_id=$1 AND u.account_key=e.user_key
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM vm_role_assignments r WHERE r.user_key=e.user_key
                )`,
             [id],
           );
@@ -135,13 +138,23 @@ export function classifyPrincipalSource(
 }
 
 async function savePrincipals(db: PoolClient, snapshot: string, vm: VM, scan: ServerScan) {
-  await insertUsers(db, snapshot, scan.principals.flatMap(p => p.kind === 'USER' ? [p.user] : []));
+  const adminPrincipals = scan.adminPrincipals ?? [];
+  const directUsers = [...scan.principals, ...adminPrincipals].flatMap(p => p.kind === 'USER' ? [p.user] : []);
+  await insertUsers(db, snapshot, [...new Map(directUsers.map(u => [u.accountKey, u])).values()]);
   await db.query(`INSERT INTO rdp_principals (snapshot_id, vm_id, sid, principal_name, principal_kind, user_key, principal_source)
     SELECT $1, $2, sid, name, kind, user_key, source FROM jsonb_to_recordset($3) AS r(sid text, name text, kind text, user_key text, source text)`,
   [snapshot, vm.vmId, JSON.stringify(scan.principals.map(p => ({
     sid: p.sid, name: p.name, kind: p.kind, user_key: p.kind === 'USER' ? p.user.accountKey : null,
     source: classifyPrincipalSource(p, scan),
   })))]);
+  if (adminPrincipals.length) {
+    await db.query(`INSERT INTO vm_admin_principals (snapshot_id, vm_id, sid, principal_name, principal_kind, user_key, principal_source)
+      SELECT $1, $2, sid, name, kind, user_key, source FROM jsonb_to_recordset($3) AS r(sid text, name text, kind text, user_key text, source text)`,
+    [snapshot, vm.vmId, JSON.stringify(adminPrincipals.map(p => ({
+      sid: p.sid, name: p.name, kind: p.kind, user_key: p.kind === 'USER' ? p.user.accountKey : null,
+      source: classifyPrincipalSource(p, scan),
+    })))]);
+  }
 }
 
 type GroupMember = Account & { groupSid: string };
@@ -150,6 +163,14 @@ async function saveGroupMembers(db: PoolClient, snapshot: string, vm: VM, member
   if (!members.length) return;
   await insertUsers(db, snapshot, [...new Map(members.map(member => [member.accountKey, member])).values()]);
   await db.query(`INSERT INTO rdp_group_users (snapshot_id, vm_id, group_sid, user_key)
+    SELECT $1, $2, "groupSid", "accountKey" FROM jsonb_to_recordset($3) AS r("groupSid" text, "accountKey" text)
+    ON CONFLICT DO NOTHING`, [snapshot, vm.vmId, JSON.stringify(members)]);
+}
+
+async function saveAdminGroupMembers(db: PoolClient, snapshot: string, vm: VM, members: GroupMember[]) {
+  if (!members.length) return;
+  await insertUsers(db, snapshot, [...new Map(members.map(member => [member.accountKey, member])).values()]);
+  await db.query(`INSERT INTO vm_admin_group_users (snapshot_id, vm_id, group_sid, user_key)
     SELECT $1, $2, "groupSid", "accountKey" FROM jsonb_to_recordset($3) AS r("groupSid" text, "accountKey" text)
     ON CONFLICT DO NOTHING`, [snapshot, vm.vmId, JSON.stringify(members)]);
 }
@@ -242,7 +263,9 @@ export async function collectInto(db: PoolClient, id: string, sources: Sources,
       let groups = 0;
       let groupProblems = 0;
       const total = [...results.values()].reduce((sum, scan) =>
-        sum + scan.principals.filter(principal => principal.kind === 'GROUP').length, 0);
+        sum +
+        scan.principals.filter(principal => principal.kind === 'GROUP').length +
+        (scan.adminPrincipals ?? []).filter(principal => principal.kind === 'GROUP').length, 0);
       progress('GROUPS', { processed: 0, total, problems: 0 });
       for (const vm of vms) {
         const scan = results.get(vm);
@@ -262,8 +285,23 @@ export async function collectInto(db: PoolClient, id: string, sources: Sources,
           }
           scan.issues.push(...issues);
         }
+        let adminMembers: GroupMember[] = [];
+        for (const group of scan.adminPrincipals ?? []) {
+          if (group.kind !== 'GROUP') continue;
+          const { users, issues } = await windows.expand(scan, group);
+          if (issues.length) groupProblems++;
+          progress('GROUPS', { processed: ++groups, total, problems: groupProblems });
+          for (const user of users) adminMembers.push({ ...user, groupSid: group.sid });
+          if (adminMembers.length >= 5000) {
+            const batch = adminMembers;
+            adminMembers = [];
+            await withShortTx(db, () => saveAdminGroupMembers(db, id, vm, batch));
+          }
+          scan.issues.push(...issues);
+        }
         await withShortTx(db, async () => {
           await saveGroupMembers(db, id, vm, members);
+          await saveAdminGroupMembers(db, id, vm, adminMembers);
           await updateVM(db, id, vm, scan.issues);
         });
         if (scan.issues.length) incomplete++;

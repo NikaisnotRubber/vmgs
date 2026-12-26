@@ -24,8 +24,10 @@ import {
   snapshotIdSchema,
   sqlConsoleBodySchema,
 } from './schemas.ts';
-import { columns, memberDetail, memberNames, openGrantExport, queryGrants, queryUsers, queryValues, report, searchFilters, serverDetail, summary } from './search.ts';
-import { directoryProfile } from './profile.ts';
+import { EXPORT_HEADERS, memberDetail, memberNames, openGrantExport, parsePolicyRole, queryGrants, queryUsers, queryValues, report, searchFilters, serverDetail, summary, updateServerRole } from './search.ts';
+import type { Grant } from './search.ts';
+import { directoryProfile, lookupDirectory } from './profile.ts';
+import type { Profile } from './profile.ts';
 import { Conflict, editRequest, listRequests, updateUserStatus } from './sdp.ts';
 import { syncResult } from './ad-group.ts';
 import type { AdGroupSyncResult } from './ad-group.ts';
@@ -33,6 +35,7 @@ import { DEFAULT_SCHEDULE_CRONS, DEFAULT_SCHEDULE_TIMEZONE } from './schedule.ts
 import { sessionTtlSeconds } from './session.ts';
 import type { Credentials, Session, Sessions } from './session.ts';
 import type { CollectionState, SnapshotResult } from './snapshot.ts';
+import type { ZenteraUserDirectoryEntry } from './zentera.ts';
 
 const PUBLIC_API_PATHS: ReadonlySet<string> = new Set([
   '/api/health',
@@ -54,6 +57,7 @@ type Options = {
   integration?: IntegrationOptions;
   sqlReader?: Pool;
   profile?: { domain: string; url: URL };
+  zenteraUsers?: () => Promise<ReadonlyMap<string, ZenteraUserDirectoryEntry>>;
   publicOrigin?: string;
   domain?: string;
   dnsSuffix?: string;
@@ -217,6 +221,74 @@ function csv(value: unknown) {
   const text = value instanceof Date ? value.toISOString() : String(value ?? '');
   const safe = /^\s*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
   return '"' + safe.replaceAll('"', '""') + '"';
+}
+
+function formatChineseName(firstName: string | undefined, lastName: string | undefined): string {
+  const last = (lastName ?? '').trim();
+  const first = (firstName ?? '').trim();
+  return last || first ? `${last}${first}` : '';
+}
+
+function createExportBatchFormatter(options: Options, signal: AbortSignal) {
+  let zenteraPromise: Promise<ReadonlyMap<string, ZenteraUserDirectoryEntry>> | null = null;
+  const profileCache = new Map<string, Profile | null>();
+  const profileDomain = options.profile?.domain.toLowerCase() ?? '';
+
+  return async (batch: Grant[]): Promise<string[][]> => {
+    if (!zenteraPromise) {
+      zenteraPromise = options.zenteraUsers
+        ? options.zenteraUsers().catch(() => new Map<string, ZenteraUserDirectoryEntry>())
+        : Promise.resolve(new Map<string, ZenteraUserDirectoryEntry>());
+    }
+    const zenteraMap = await zenteraPromise;
+
+    if (options.profile && !signal.aborted) {
+      const missing = new Set<string>();
+      for (const row of batch) {
+        const account = typeof row.member_name === 'string' ? row.member_name.trim() : '';
+        const userKey = typeof row.user_key === 'string' ? row.user_key.toLowerCase() : '';
+        if (!account || userKey.startsWith('local:')) continue;
+        if (userKey.includes('\\') && profileDomain && !userKey.startsWith(profileDomain + '\\')) continue;
+        const cacheKey = account.toLowerCase();
+        if (!profileCache.has(cacheKey)) missing.add(account);
+      }
+      const pending = [...missing];
+      for (let offset = 0; offset < pending.length && !signal.aborted; offset += 4) {
+        const chunk = pending.slice(offset, offset + 4);
+        const results = await Promise.all(chunk.map(async account => {
+          const result = await lookupDirectory(account, options.profile!.domain, options.profile!.url, signal);
+          return [account.toLowerCase(), result.status === 'ok' ? result.data : null] as const;
+        }));
+        for (const [key, data] of results) profileCache.set(key, data);
+      }
+    }
+
+    return batch.map(row => {
+      const account = typeof row.member_name === 'string' ? row.member_name : '';
+      const userKey = typeof row.user_key === 'string' ? row.user_key.toLowerCase() : '';
+      const zentera = (userKey ? zenteraMap.get(userKey) : undefined) ?? (account ? zenteraMap.get(account.toLowerCase()) : undefined);
+      const profile = account ? profileCache.get(account.toLowerCase()) ?? null : null;
+      const chineseName = formatChineseName(zentera?.firstName, zentera?.lastName)
+        || formatChineseName(profile?.firstName, profile?.lastName);
+      const bu = profile?.bu ?? '';
+      const policyName = typeof row.policy_name === 'string' ? row.policy_name : '';
+      const role = parsePolicyRole(policyName);
+      return [
+        account,
+        chineseName,
+        bu,
+        role,
+        typeof row.group_name === 'string' ? row.group_name : '',
+        policyName,
+        typeof row.ps_computer_name === 'string' ? row.ps_computer_name : '',
+        typeof row.from_role === 'string' ? row.from_role : '',
+        typeof row.target_server_raw === 'string' ? row.target_server_raw : '',
+        row.is_leader === true ? 'V' : '',
+        row.is_deputy === true ? 'V' : '',
+        row.is_admin === true ? 'V' : '',
+      ];
+    });
+  };
 }
 
 export function createApp(pool: Pool, options: Options) {
@@ -566,16 +638,18 @@ export function createApp(pool: Pool, options: Options) {
     .get('/api/export.csv', withSnapshotGet(async (c, ctx) => {
       const filters = searchFilters(ctx.params);
       const exporter = await openGrantExport(pool, ctx.snapshot, filters);
+      const formatBatch = createExportBatchFormatter(options, c.req.raw.signal);
       c.header('Content-Type', 'text/csv; charset=utf-8');
       c.header('Content-Disposition', 'attachment; filename="access_grant.csv"');
       return stream(c, async s => {
         s.onAbort(() => { void exporter.close(); });
         try {
-          await s.write('\ufeff' + columns.map(csv).join(',') + '\r\n');
+          await s.write('\ufeff' + EXPORT_HEADERS.map(csv).join(',') + '\r\n');
           for (;;) {
             const batch = await exporter.nextBatch(2000);
             if (!batch.length) break;
-            await s.write(batch.map(row => columns.map(key => csv(row[key])).join(',')).join('\r\n') + '\r\n');
+            const formatted = await formatBatch(batch);
+            await s.write(formatted.map(row => row.map(csv).join(',')).join('\r\n') + '\r\n');
           }
         } finally {
           await exporter.close();
@@ -585,6 +659,7 @@ export function createApp(pool: Pool, options: Options) {
     .get('/api/export.xlsx', withSnapshotGet(async (c, ctx) => {
       const filters = searchFilters(ctx.params);
       const exporter = await openGrantExport(pool, ctx.snapshot, filters);
+      const formatBatch = createExportBatchFormatter(options, c.req.raw.signal);
       c.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       c.header('Content-Disposition', 'attachment; filename="access_grant.xlsx"');
       const pass = new PassThrough();
@@ -597,14 +672,15 @@ export function createApp(pool: Pool, options: Options) {
       signal.addEventListener('abort', onDisconnect, { once: true });
       const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: pass });
       const sheet = workbook.addWorksheet('access_grant');
-      sheet.columns = columns.map(key => ({ header: key, width: Math.max(18, key.length + 2) }));
+      sheet.columns = EXPORT_HEADERS.map(header => ({ header, width: Math.max(18, header.length + 4) }));
       void (async () => {
         try {
           for (;;) {
             if (pass.destroyed || signal.aborted) break;
             const batch = await exporter.nextBatch(2000);
             if (!batch.length || pass.destroyed || signal.aborted) break;
-            for (const row of batch) sheet.addRow(columns.map(key => row[key] ?? '')).commit();
+            const formatted = await formatBatch(batch);
+            for (const row of formatted) sheet.addRow(row).commit();
           }
           if (!pass.destroyed && !signal.aborted) await workbook.commit();
         } catch (error) {
@@ -618,6 +694,9 @@ export function createApp(pool: Pool, options: Options) {
     }))
     .get('/api/server', withSnapshotGet(async (c, ctx) =>
       c.json(await serverDetail(pool, ctx.snapshot, requireLookupKey(ctx.params)), 200),
+    ))
+    .post('/api/server/roles', requireStatusEdit, withSnapshotPost(async (c, snapshot, body) =>
+      c.json(await updateServerRole(pool, snapshot, body, options.domain || options.profile?.domain || ''), 200),
     ))
     .get('/api/member', withSnapshotGet(async (c, ctx) =>
       c.json(await memberDetail(pool, ctx.snapshot, requireLookupKey(ctx.params)), 200),

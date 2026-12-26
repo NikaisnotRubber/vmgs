@@ -10,6 +10,7 @@ import {
   badgeTone,
   BG_OPTIONS,
   bgFilter,
+  booleanFlagKeys,
   canEditStatus,
   cellValue,
   columnFilters,
@@ -294,6 +295,7 @@ function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: 
         }
         if (k === 'ps_computer_name') return vmDisplay;
         if (k === 'imported_at') return [...new Set(rels.map(item => fmt(item.imported_at)).filter(Boolean))].join(', ');
+        if (booleanFlagKeys.has(k)) return rels.some(r => readField(r, k) === true) ? '✓' : '';
         return combined(k);
       });
       copyRows.push(cellTexts);
@@ -665,6 +667,15 @@ function QueryResultsTable() {
                             >
                               {distinctRoles > 1 ? `${distinctRoles} 項 Role` : `${text} · 明細`}
                             </button>
+                          </td>
+                        );
+                      }
+
+                      if (booleanFlagKeys.has(key)) {
+                        const flagClasses = ['flag-cell', item.unmatched ? 'unmatched' : ''].filter(Boolean).join(' ');
+                        return (
+                          <td key={key} class={flagClasses} aria-label={text ? '是' : '否'}>
+                            {text ? <span class="flag-check" aria-hidden="true">✓</span> : ''}
                           </td>
                         );
                       }

@@ -122,6 +122,9 @@ export interface GrantRelation {
   rdp_id: string | null;
   vm_id: string | null;
   resolved_vm_key: string | null;
+  is_leader: boolean;
+  is_deputy: boolean;
+  is_admin: boolean;
   matched: boolean;
 }
 
@@ -169,11 +172,43 @@ export interface DirectoryBatchResponse {
   ttlSeconds: number;
 }
 
+export type FilterValue = string | number | boolean | null;
+
 export type ColumnFilter =
-  | { include: (string | number | null)[] }
-  | { exclude: (string | number | null)[] };
+  | { include: FilterValue[] }
+  | { exclude: FilterValue[] };
 
 export type SummaryData = Record<string, string | number | null | Record<string, number>>;
+
+export type VmRole = 'leader' | 'deputy';
+
+export interface VmRoleAssignment {
+  user_key: string;
+  username: string;
+  role: VmRole;
+  updated_at: string;
+}
+
+export interface VmAdminMember {
+  principal_name: string;
+  principal_kind: string;
+  principal_source: string | null;
+  username: string;
+  user_key: string;
+}
+
+export interface UpdateServerRoleRequest {
+  dataset: string;
+  host_key: string;
+  user_key: string;
+  role: VmRole | null;
+}
+
+export interface UpdateServerRoleResponse {
+  ok: true;
+  host_key: string;
+  roles: VmRoleAssignment[];
+}
 
 export interface ServerDetailResponse {
   key: string;
@@ -181,8 +216,11 @@ export interface ServerDetailResponse {
   entries: Record<string, unknown>[];
   grants: Record<string, unknown>[];
   members: Record<string, unknown>[];
+  admins: VmAdminMember[];
+  roles: VmRoleAssignment[];
   targets: Record<string, unknown>[];
   member_count?: number;
+  admin_count?: number;
   policy_count?: number;
 }
 
@@ -318,7 +356,7 @@ export type GuiApiSchema = {
     $get: JsonEndpoint<{ query: Record<string, string> }, QueryUsersResponse>;
   };
   '/api/query/values': {
-    $get: JsonEndpoint<{ query: Record<string, string> }, { values: (string | number | null)[] }>;
+    $get: JsonEndpoint<{ query: Record<string, string> }, { values: FilterValue[] }>;
   };
   '/api/query/name-list': {
     $get: JsonEndpoint<{ query: { dataset: string; vm_id: string; rdp_id: string } }, { value: string }>;
@@ -343,6 +381,9 @@ export type GuiApiSchema = {
   };
   '/api/server': {
     $get: JsonEndpoint<{ query: { dataset: string; key: string } }, ServerDetailResponse>;
+  };
+  '/api/server/roles': {
+    $post: JsonEndpoint<{ json: UpdateServerRoleRequest }, UpdateServerRoleResponse>;
   };
   '/api/member': {
     $get: JsonEndpoint<{ query: { dataset: string; key: string } }, MemberDetailResponse>;

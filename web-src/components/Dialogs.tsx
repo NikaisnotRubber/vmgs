@@ -23,7 +23,7 @@ import {
   statusDialogAccount,
   unwrap,
 } from '../store.ts';
-import type { AccountStatus } from '../types.ts';
+import type { AccountStatus, FilterValue } from '../types.ts';
 import { DataTable } from './DataTable.tsx';
 
 function ModalDialog({
@@ -106,8 +106,8 @@ export function FilterDialog() {
   const filterSearch = signal('');
   const filterStatus = signal('');
   const filterLoading = signal(false);
-  const filterCandidates = signal<(string | number | null)[]>([]);
-  const filterSelected = signal<Set<string | number | null>>(new Set());
+  const filterCandidates = signal<FilterValue[]>([]);
+  const filterSelected = signal<Set<FilterValue>>(new Set());
   const filterMode = signal<'include' | 'exclude'>('exclude');
   const reqSeq = signal(0);
 
@@ -161,8 +161,8 @@ export function FilterDialog() {
   const needle = filterSearch.value.toLowerCase();
   const allChecked = candidates.length > 0 && selected.size === candidates.length;
 
-  const formatOption = (value: string | number | null) =>
-    value === null ? '（無資料）' : value === '' ? '（空字串）' : String(value);
+  const formatOption = (value: FilterValue) =>
+    value === null ? '（無資料）' : value === '' ? '（空字串）' : typeof value === 'boolean' ? (value ? '✓（是）' : '（否）') : String(value);
 
   const toggleAll = (checked: boolean) => {
     batch(() => {
@@ -171,7 +171,7 @@ export function FilterDialog() {
     });
   };
 
-  const toggleItem = (value: string | number | null, checked: boolean) => {
+  const toggleItem = (value: FilterValue, checked: boolean) => {
     const next = new Set(filterSelected.peek());
     if (checked) next.add(value);
     else next.delete(value);

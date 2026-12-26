@@ -22,7 +22,7 @@ export type Group = { sid: string; name: string; kind: 'GROUP'; type: number };
 export type Principal = DirectUser | Group;
 export type ServerScan = {
   hostKey: string; address: string; localSid: string; adSid: string;
-  principals: Principal[]; issues: string[]; names: Map<string, Resolved>; timeout: number;
+  principals: Principal[]; adminPrincipals?: Principal[]; issues: string[]; names: Map<string, Resolved>; timeout: number;
 };
 type Expansion = { users: Account[]; issues: string[] };
 type RPC = (address: string, command: string, timeout?: number) => Promise<string>;
@@ -155,27 +155,39 @@ export class RdpCollector {
     }
   }
 
-  async scan(hostKey: string, address: string, adSid: string): Promise<ServerScan> {
-    const server: ServerScan = {
-      hostKey, address, localSid: '', adSid, principals: [], issues: [], names: new Map(),
-      timeout: Date.now() + 90_000,
-    };
-    server.localSid = await this.#getLocalSid(server);
-    const sids = aliasMembers(await this.#run(server, address, 'queryaliasmem builtin 0x22b'));
+  async #resolveDirectPrincipals(server: ServerScan, sids: string[], issuePrefix: string): Promise<Principal[]> {
+    const principals: Principal[] = [];
     const resolved = await this.#lookUp(server, sids, false);
     for (const [i, member] of resolved.entries()) {
       if (!member) {
-        server.issues.push('UNRESOLVED_DIRECT_SID ' + sids[i]);
+        server.issues.push(issuePrefix + 'UNRESOLVED_DIRECT_SID ' + sids[i]);
         continue;
       }
       const { sid, name, type } = member;
       try {
-        server.principals.push(type === 1
+        principals.push(type === 1
           ? { sid, name, kind: 'USER', user: scopedUser(server, member) }
           : { sid, name, type, kind: 'GROUP' });
       } catch {
-        server.issues.push('INVALID_DIRECT_ACCOUNT ' + sid);
+        server.issues.push(issuePrefix + 'INVALID_DIRECT_ACCOUNT ' + sid);
       }
+    }
+    return principals;
+  }
+
+  async scan(hostKey: string, address: string, adSid: string): Promise<ServerScan> {
+    const server: ServerScan = {
+      hostKey, address, localSid: '', adSid, principals: [], adminPrincipals: [], issues: [], names: new Map(),
+      timeout: Date.now() + 90_000,
+    };
+    server.localSid = await this.#getLocalSid(server);
+    const sids = aliasMembers(await this.#run(server, address, 'queryaliasmem builtin 0x22b'));
+    server.principals = await this.#resolveDirectPrincipals(server, sids, '');
+    try {
+      const adminSids = aliasMembers(await this.#run(server, address, 'queryaliasmem builtin 0x220'));
+      server.adminPrincipals = await this.#resolveDirectPrincipals(server, adminSids, 'ADMIN_');
+    } catch {
+      server.issues.push('ADMIN_RPC_FAILED');
     }
     return server;
   }
