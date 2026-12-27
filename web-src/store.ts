@@ -22,7 +22,6 @@ import type {
   AccountGroupRow,
   BgOption,
   CollectionProgress,
-  CollectionProgressResponse,
   ColumnFilter,
   DatasetRow,
   GrantRelation,
@@ -32,7 +31,6 @@ import type {
   SdpRequestRow,
   SessionStatus,
   SourceKind,
-  StatusResponse,
   SummaryData,
 } from './types.ts';
 
@@ -202,7 +200,6 @@ export const datasetResetSeq = signal(0);
 
 // --- Request Versions & Serialized Profile Queue ---
 let queryVersion = 0;
-let datasetVersion = 0;
 let statusVersion = 0;
 let summaryVersion = 0;
 let sdpVersion = 0;
@@ -244,7 +241,6 @@ function clearQueryResults(message: string) {
 export function showLogin(message = '') {
   abortSessionScope();
   ++queryVersion;
-  ++datasetVersion;
   ++statusVersion;
   ++summaryVersion;
   ++sdpVersion;
@@ -299,9 +295,11 @@ async function pollCollection(abortSignal: AbortSignal) {
     await waitWhileHidden(abortSignal);
     if (abortSignal.aborted) return;
     try {
-      const { progress, now } = (await unwrap(
+      const data = await unwrap(
         rpc.api.status.$get({ query: { progress: '1' } }, { init: { signal: AbortSignal.timeout(8000) } }),
-      )) as CollectionProgressResponse;
+      );
+      if (!('progress' in data)) throw new Error('缺少採集進度');
+      const { progress, now } = data;
       if (abortSignal.aborted) return;
       collectionProgress.value = progress ? { progress, now, error: '' } : null;
       const finished = Boolean(progress && progress.status !== 'RUNNING');
@@ -348,7 +346,7 @@ export async function loadSession() {
 export async function refreshStatus() {
   const version = ++statusVersion;
   try {
-    const [statusPayload, session] = await Promise.all([
+    const [data, session] = await Promise.all([
       unwrap(rpc.api.status.$get()),
       unwrap(rpc.api.session.$get()),
     ]);
@@ -357,7 +355,7 @@ export async function refreshStatus() {
       showLogin(EXPIRED_SESSION);
       return;
     }
-    const data = statusPayload as StatusResponse;
+    if (!('runs' in data)) throw new Error('缺少採集紀錄');
     batch(() => {
       sessionStatus.value = session;
       profileEnabled.value = data.profileEnabled;
@@ -444,20 +442,18 @@ export async function runQuery() {
   }
 }
 
-export async function refreshSummary(version = datasetVersion) {
+export async function refreshSummary() {
   const request = ++summaryVersion;
   const id = selectedDatasetId.value;
   const currentSource = source.value;
+  const isCurrent = () => request === summaryVersion && currentSource === source.peek() && id === selectedDatasetId.peek();
   summaryData.value = null;
   if (!id) return;
   try {
     const data = await unwrap(rpc.api.summary.$get({ query: { dataset: id, source: currentSource } }));
-    if (request !== summaryVersion || version !== datasetVersion || currentSource !== source.value) return;
-    summaryData.value = data;
+    if (isCurrent()) summaryData.value = data;
   } catch (error) {
-    if (version === datasetVersion) {
-      snapshotMessage.value = errorMessage(error, '無法載入摘要');
-    }
+    if (isCurrent()) snapshotMessage.value = errorMessage(error, '無法載入摘要');
   }
 }
 
@@ -500,7 +496,6 @@ export async function loadSDP() {
 }
 
 export async function changeDataset(id: string) {
-  const version = ++datasetVersion;
   const selected = datasets.value.find(item => String(item.id) === id);
   try { if (id) localStorage.setItem('vmgs.dataset', id); } catch { /* ignore */ }
   const notes: string[] = [];
@@ -517,7 +512,7 @@ export async function changeDataset(id: string) {
   });
   await Promise.all([
     runQuery(),
-    refreshSummary(version),
+    refreshSummary(),
     ...(activePanel.value === 'sdp' ? [loadSDP()] : []),
   ]);
 }

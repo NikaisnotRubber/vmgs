@@ -29,17 +29,7 @@ export const SEARCH_TERM_DELIMITER = /[,，\r\n]/;
 
 /** 依半形逗號、全形逗號與換行拆分查詢詞，去除空白並忽略大小寫去重（保留首次出現大小寫）。 */
 export function splitSearchTerms(raw: string): string[] {
-  const seen = new Set<string>();
-  const terms: string[] = [];
-  for (const part of raw.split(SEARCH_TERM_DELIMITER)) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const key = trimmed.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    terms.push(trimmed);
-  }
-  return terms;
+  return mergeSearchTerms([], raw.split(SEARCH_TERM_DELIMITER));
 }
 
 /** 將新詞彙合併至既有標籤清單（忽略大小寫去重）。 */

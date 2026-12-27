@@ -29,6 +29,7 @@ import {
   sdpRows,
   sdpStatusText,
   selectedDatasetId,
+  sessionStatus,
   statusRuns,
   summaryData,
   summaryLabels,
@@ -78,7 +79,8 @@ function syncGrantRoleFlags(
   });
 }
 
-// --- Server Panel ---
+const roleLabels = { leader: '班長', deputy: '副班長' } satisfies Record<VmRole, string>;
+
 export function ServerPanel() {
   const serverKey = signal('');
   const serverStatus = signal('');
@@ -140,6 +142,7 @@ export function ServerPanel() {
         }),
         '更新 VM 幹部失敗',
       );
+      if (serverData.peek() !== current) return;
       batch(() => {
         serverData.value = {
           ...current,
@@ -149,10 +152,10 @@ export function ServerPanel() {
         if (role !== null) roleAccount.value = '';
         roleMessage.value = role === null
           ? '已移除幹部指派'
-          : `已指派為${role === 'leader' ? '班長' : '副班長'}`;
+          : `已指派為${roleLabels[role]}`;
       });
     } catch (error) {
-      roleMessage.value = errorMessage(error, '更新 VM 幹部失敗');
+      if (serverData.peek() === current) roleMessage.value = errorMessage(error, '更新 VM 幹部失敗');
     } finally {
       roleBusy.value = false;
     }
@@ -160,8 +163,44 @@ export function ServerPanel() {
 
   const data = serverData.value;
   const editable = canEditStatus.value;
-  const leaders = data ? data.roles.filter(item => item.role === 'leader') : [];
-  const deputies = data ? data.roles.filter(item => item.role === 'deputy') : [];
+  function roleGroup(role: VmRole) {
+    const members = data?.roles.filter(item => item.role === role) ?? [];
+    const other = role === 'leader' ? 'deputy' : 'leader';
+    return (
+      <div class="server-role-group">
+        <span class="server-role-label">{roleLabels[role]}</span>
+        <div class="role-chip-list">
+          {members.length ? members.map(item => (
+            <span key={item.user_key} class="role-chip mono" title={item.user_key}>
+              <span>{item.username}</span>
+              {editable && (
+                <>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-xs"
+                    disabled={roleBusy}
+                    onClick={() => void saveRole(item.user_key, other)}
+                  >
+                    改{roleLabels[other]}
+                  </button>
+                  <button
+                    type="button"
+                    class="chip-remove"
+                    aria-label={`移除${roleLabels[role]} ${item.username}`}
+                    disabled={roleBusy}
+                    onClick={() => void saveRole(item.user_key, null)}
+                  >
+                    ×
+                  </button>
+                </>
+              )}
+            </span>
+          )) : <span class="muted-text">尚未指派</span>}
+        </div>
+      </div>
+    );
+  }
+
   const candidateAccounts = data
     ? [...new Map([
       ...data.members
@@ -196,68 +235,8 @@ export function ServerPanel() {
           <div class="server-roles-card" aria-labelledby="server-roles-heading">
             <h3 id="server-roles-heading" class="server-roles-title">VM 幹部（班長／副班長）</h3>
             <div class="server-roles-groups">
-              <div class="server-role-group">
-                <span class="server-role-label">班長</span>
-                <div class="role-chip-list">
-                  {leaders.length ? leaders.map(item => (
-                    <span key={item.user_key} class="role-chip mono" title={item.user_key}>
-                      <span>{item.username}</span>
-                      {editable && (
-                        <>
-                          <button
-                            type="button"
-                            class="btn btn-secondary btn-xs"
-                            disabled={roleBusy}
-                            onClick={() => void saveRole(item.user_key, 'deputy')}
-                          >
-                            改副班長
-                          </button>
-                          <button
-                            type="button"
-                            class="chip-remove"
-                            aria-label={`移除班長 ${item.username}`}
-                            disabled={roleBusy}
-                            onClick={() => void saveRole(item.user_key, null)}
-                          >
-                            ×
-                          </button>
-                        </>
-                      )}
-                    </span>
-                  )) : <span class="muted-text">尚未指派</span>}
-                </div>
-              </div>
-              <div class="server-role-group">
-                <span class="server-role-label">副班長</span>
-                <div class="role-chip-list">
-                  {deputies.length ? deputies.map(item => (
-                    <span key={item.user_key} class="role-chip mono" title={item.user_key}>
-                      <span>{item.username}</span>
-                      {editable && (
-                        <>
-                          <button
-                            type="button"
-                            class="btn btn-secondary btn-xs"
-                            disabled={roleBusy}
-                            onClick={() => void saveRole(item.user_key, 'leader')}
-                          >
-                            改班長
-                          </button>
-                          <button
-                            type="button"
-                            class="chip-remove"
-                            aria-label={`移除副班長 ${item.username}`}
-                            disabled={roleBusy}
-                            onClick={() => void saveRole(item.user_key, null)}
-                          >
-                            ×
-                          </button>
-                        </>
-                      )}
-                    </span>
-                  )) : <span class="muted-text">尚未指派</span>}
-                </div>
-              </div>
+              {roleGroup('leader')}
+              {roleGroup('deputy')}
             </div>
             {editable && (
               <form
@@ -288,8 +267,8 @@ export function ServerPanel() {
                 <div class="field">
                   <label for="server-role-kind">角色</label>
                   <select id="server-role-kind" {...bindSelect(roleKind)}>
-                    <option value="leader">班長</option>
-                    <option value="deputy">副班長</option>
+                    <option value="leader">{roleLabels.leader}</option>
+                    <option value="deputy">{roleLabels.deputy}</option>
                   </select>
                 </div>
                 <button type="submit" class="btn btn-primary btn-sm" disabled={roleBusy}>新增／更新</button>
@@ -508,7 +487,6 @@ function CollectionProgressCard() {
 }
 
 export function StatusPanel() {
-  const collectToken = signal('');
   const collectStatus = signal('');
   const collectBusy = signal(false);
 
@@ -519,20 +497,17 @@ export function StatusPanel() {
   const isScheduleReady = scheduleReady.value;
 
   const submitOperator = async (mode: 'collect' | 'schedule') => {
-    const token = collectToken.peek();
-    if (!token) return;
-    collectToken.value = '';
+    if (collectBusy.peek()) return;
     collectBusy.value = true;
     const signalAbort = getExplorerSignal();
     try {
-      const headers = { Authorization: 'Bearer ' + token };
       if (mode === 'schedule') {
-        await unwrap(rpc.api.session.schedule.$post({ json: {} }, { headers }), '操作失敗');
+        await unwrap(rpc.api.session.schedule.$post({ json: {} }), '操作失敗');
         collectStatus.value = '已授權目前登入供排程採集';
         await refreshStatus();
         return;
       }
-      const { jobId } = await unwrap(rpc.api.snapshot.collect.$post({ json: {} }, { headers }), '操作失敗');
+      const { jobId } = await unwrap(rpc.api.snapshot.collect.$post({ json: {} }), '操作失敗');
       collectStatus.value = '採集已啟動';
       void refreshStatus();
       let run: { status: string; id?: string };
@@ -573,16 +548,6 @@ export function StatusPanel() {
           aria-labelledby="status-title"
           onSubmit={(e: Event) => { e.preventDefault(); void submitOperator('collect'); }}
         >
-          <div class="field">
-            <label for="collect-token">操作權杖</label>
-            <input
-              id="collect-token"
-              type="password"
-              autoComplete="off"
-              required
-              {...bindInput(collectToken)}
-            />
-          </div>
           <button type="submit" class="btn btn-primary" disabled={collectBusy}>立即採集快照</button>
           {canSchedule && !isScheduleReady && (
             <button
@@ -647,6 +612,7 @@ export function SqlPanel() {
   const lastAutoSql = signal(DEFAULT_SQL);
   const sqlStatement = signal(DEFAULT_SQL);
   const sqlToken = signal('');
+  const needsToken = sessionStatus.value?.required === false;
   const sqlLimit = signal('200');
   const sqlStatus = signal('');
   const sqlBusy = signal(false);
@@ -669,7 +635,7 @@ export function SqlPanel() {
       const data = await unwrap(
         rpc.api.sql.$post(
           { json: { sql: sqlStatement.peek(), limit: Number(sqlLimit.peek()) } },
-          { headers: { Authorization: 'Bearer ' + sqlToken.peek() } },
+          needsToken ? { headers: { Authorization: 'Bearer ' + sqlToken.peek() } } : undefined,
         ),
         '查詢失敗',
       );
@@ -706,15 +672,18 @@ export function SqlPanel() {
           />
         </div>
         <div class="actions form-end">
-          <div class="field">
-            <label for="sql-token">操作權杖</label>
-            <input
-              id="sql-token"
-              type="password"
-              required
-              {...bindInput(sqlToken)}
-            />
-          </div>
+          {needsToken && (
+            <div class="field">
+              <label for="sql-token">操作權杖</label>
+              <input
+                id="sql-token"
+                type="password"
+                autoComplete="off"
+                required
+                {...bindInput(sqlToken)}
+              />
+            </div>
+          )}
           <div class="field">
             <label for="sql-limit">最大列數</label>
             <input

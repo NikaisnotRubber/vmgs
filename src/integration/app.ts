@@ -24,7 +24,7 @@ import {
   snapshotUsersBodySchema,
 } from './schemas.ts';
 import type { SnapshotRevision } from './schemas.ts';
-import { ArgumentError, normalizeGrantLookups } from './validation.ts';
+import { ArgumentError } from './validation.ts';
 import type { Normalization } from './validation.ts';
 
 export type IntegrationOptions = Normalization & {
@@ -70,10 +70,14 @@ function fail(c: Ctx, status: ContentfulStatusCode, code: string, message: strin
   return c.json({ trace_id: c.get('trace'), error: { code, message, retryable, field } }, status);
 }
 
-function send(c: Ctx, payload: object) {
+type QueryOutput = { rows: unknown[] } | { results: { id: string; rows?: unknown[] }[] };
+
+function send<T extends QueryOutput | { datasets: unknown[] }>(c: Ctx, payload: T) {
   const body = JSON.stringify({ trace_id: c.get('trace'), ...payload });
-  const data = payload as { rows?: unknown[]; datasets?: unknown[]; results?: { rows?: unknown[] }[] };
-  c.set('resultCount', data.rows?.length ?? data.datasets?.length ?? data.results?.reduce((sum, item) => sum + (item.rows?.length ?? 1), 0));
+  const count = 'rows' in payload ? payload.rows.length
+    : 'datasets' in payload ? payload.datasets.length
+    : payload.results.reduce((sum, item) => sum + (item.rows?.length ?? 1), 0);
+  c.set('resultCount', count);
   if (Buffer.byteLength(body) > 16 * 1024 * 1024) throw new ApiError(422, 'RESULT_LIMIT_EXCEEDED', '請縮小查詢範圍');
   return c.body(body, 200, { 'Content-Type': 'application/json; charset=utf-8' });
 }
@@ -263,26 +267,24 @@ export function createIntegrationApp(options: IntegrationOptions) {
   function runDataset<TInput extends { snapshot_revision: SnapshotRevision }>(
     c: Ctx,
     json: TInput,
-    run: (db: QueryClient, snapshot: string, input: TInput, normalization: Normalization) => Promise<object>,
+    run: (db: QueryClient, snapshot: string, input: TInput, normalization: Normalization) => Promise<QueryOutput>,
     observed = false,
   ) {
-    const expected = json.snapshot_revision;
     const name = c.req.param('dataset') ?? '';
     return transaction(reader(options), async db => {
-      const { rows } = await db.query<DatasetRow>(
-        `SELECT id,revision,finished_at,status,diagnostics FROM snapshots
+      const { rows } = await db.query<DatasetRow & { observed_at: Date }>(
+        `SELECT id,revision,finished_at,status,diagnostics,transaction_timestamp() AS observed_at FROM snapshots
          WHERE id=$1 AND status IN ('SUCCESS','PARTIAL')`,
         [name.slice(9)],
       );
       const row = rows[0];
       if (!row) throw new ApiError(404, 'DATASET_NOT_FOUND', '找不到已發布資料集');
-      if (row.revision !== expected) throw new ApiError(409, 'SNAPSHOT_CHANGED', '資料集版本已變更');
+      if (row.revision !== json.snapshot_revision) throw new ApiError(409, 'SNAPSHOT_CHANGED', '資料集版本已變更');
       const stored = row.diagnostics.normalization;
       const normalization = stored && typeof stored === 'object' && 'domain' in stored && typeof stored.domain === 'string' &&
         'dnsSuffix' in stored && typeof stored.dnsSuffix === 'string' ? { domain: stored.domain, dnsSuffix: stored.dnsSuffix } : options;
-      const { rows: clock } = observed ? await db.query<{ observed_at: Date }>('SELECT transaction_timestamp() AS observed_at') : { rows: [] };
       const output = await run(db, row.id, json, normalization);
-      return send(c, { dataset: datasetSummary(row), ...(observed ? { observed_at: clock[0].observed_at } : {}), ...output });
+      return send(c, { dataset: datasetSummary(row), ...(observed ? { observed_at: row.observed_at } : {}), ...output });
     });
   }
 
@@ -361,33 +363,23 @@ export function createIntegrationApp(options: IntegrationOptions) {
     ))
     .post('/datasets/:dataset/grant-lookups', defineHandler({ json: grantLookupsBodySchema })(
       ...datasetGuards(['snapshot:read']),
-      (c, { json }) => runDataset(c, json, (db, id, input, normalization) =>
-        grantLookups(db, id, normalizeGrantLookups(input, normalization)),
-      ),
+      (c, { json }) => runDataset(c, json, grantLookups),
     ))
     .post('/datasets/:dataset/relations/search', defineHandler({ json: relationsBodySchema })(
       ...datasetGuards(['snapshot:read']),
-      (c, { json }) => runDataset(c, json, (db, id, input, normalization) =>
-        relations(db, id, input, normalization),
-      ),
+      (c, { json }) => runDataset(c, json, relations),
     ))
     .post('/datasets/:dataset/rdp-memberships/search', defineHandler({ json: membershipsBodySchema })(
       ...datasetGuards(['snapshot:read']),
-      (c, { json }) => runDataset(c, json, (db, id, input, normalization) =>
-        memberships(db, id, input, normalization),
-      ),
+      (c, { json }) => runDataset(c, json, memberships),
     ))
     .post('/datasets/:dataset/policy-targets/search', defineHandler({ json: policyTargetsBodySchema })(
       ...datasetGuards(['snapshot:read']),
-      (c, { json }) => runDataset(c, json, (db, id, input, normalization) =>
-        policyTargets(db, id, input, normalization),
-      ),
+      (c, { json }) => runDataset(c, json, policyTargets),
     ))
     .post('/datasets/:dataset/snapshot-users/lookups', defineHandler({ json: snapshotUsersBodySchema })(
       ...datasetGuards(['snapshot:read', 'people:read']),
-      (c, { json }) => runDataset(c, json, (db, id, input, normalization) =>
-        snapshotUsers(db, id, input, normalization), true,
-      ),
+      (c, { json }) => runDataset(c, json, snapshotUsers, true),
     ))
     .post('/datasets/:dataset/sdp-requests/search', defineHandler({ json: sdpRequestsBodySchema })(
       ...datasetGuards(['sdp:read']),

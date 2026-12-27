@@ -57,6 +57,11 @@ export async function runSnapshot(pool: Pool, scheduledFor: string | null,
     let result: { status: 'SUCCESS' | 'PARTIAL' | 'FAILED'; diagnostics: Record<string, unknown> };
     try {
       result = await collect(db, id);
+      // 歷史快照累積後，單次寫入可能未達自動分析門檻。先讓規劃器取得新快照的資料分布，再整理帳號並發布。
+      await stage('快照查詢統計更新失敗', () => db.query(`ANALYZE
+        ddp.vms, ddp.users, ddp.rdp_principals, ddp.rdp_group_users,
+        ddp.policies, ddp.policy_targets, ddp.user_policies,
+        ddp.vm_admin_principals, ddp.vm_admin_group_users`));
       await withShortTx(db, async () => {
         await captureSnapshotUsers(db, id);
         if (result.status === 'SUCCESS') {

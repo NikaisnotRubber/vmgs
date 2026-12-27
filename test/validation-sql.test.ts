@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import type { Pool } from 'pg';
+import { Pool } from 'pg';
 import * as v from 'valibot';
 import { createApp } from '../src/http.ts';
 import { serviceAccounts } from '../src/integration/accounts.ts';
@@ -24,6 +24,9 @@ import {
 } from '../src/schemas.ts';
 import { InvalidRequest, searchFilters } from '../src/search.ts';
 import { compileSql, sql } from '../src/sql.ts';
+
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const rev = '00000000-0000-0000-0000-000000000000';
 
 test('sql builder compiles nested fragments with sequential PostgreSQL placeholders', () => {
   const inner = sql`lower(member_name) = ANY(${['alice', 'bob']}::text[])`;
@@ -93,8 +96,7 @@ test('core Valibot schemas enforce login, SQL console, snapshot ID, column filte
   }
 });
 
-test('plain object schemas reject JSON arrays on all-optional filters and top-level v1 bodies', async () => {
-  const rev = '00000000-0000-0000-0000-000000000000';
+test('所有欄位皆可省略的篩選物件仍須拒絕陣列', () => {
   assert.equal(v.safeParse(columnFiltersSchema, []).success, false);
   assert.throws(() => searchFilters(new URLSearchParams({ filters: '[]' })), InvalidRequest);
   assert.equal(v.safeParse(relationsBodySchema, { snapshot_revision: rev, filters: [] }).success, false);
@@ -107,27 +109,9 @@ test('plain object schemas reject JSON arrays on all-optional filters and top-le
     }).success,
     false,
   );
-
-  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-  const accounts = serviceAccounts(JSON.stringify([
-    { id: 'reader', token_sha256: digest('token'), scopes: ['snapshot:read', 'directory:read'], datasets: ['snapshot-1'], expires_at: '2099-01-01T00:00:00Z' },
-  ]));
-  const pool = { query: async () => ({ rows: [] }) } as unknown as Pool;
-  const app = createApp(pool, { isCollecting: () => false, integration: { accounts, domain: 'ad', dnsSuffix: '' } });
-  const headers = { authorization: 'Bearer token', 'content-type': 'application/json' };
-  const env = { peer: '127.0.0.1' };
-
-  for (const endpoint of ['/api/v1/directory/lookups', '/api/v1/datasets/snapshot-1/relations/search']) {
-    const res = await app.request(endpoint, { method: 'POST', headers, body: '[]' }, env);
-    assert.equal(res.status, 400);
-    const body = await res.json();
-    assert.equal(body.error.code, 'INVALID_ARGUMENT');
-    assert.equal(body.error.field, 'body');
-  }
 });
 
 test('integration v1 schemas enforce cross-field rules and reject unknown keys', () => {
-  const rev = '00000000-0000-0000-0000-000000000000';
   const missingAccounts = v.safeParse(relationsBodySchema, {
     snapshot_revision: rev,
     account_scope: 'policy_membership',
@@ -157,42 +141,60 @@ test('integration v1 schemas enforce cross-field rules and reject unknown keys',
     true,
   );
 
-  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
   assert.throws(() => serviceAccounts(JSON.stringify([
     { id: 'dup', token_sha256: digest('a'), scopes: ['directory:read'], datasets: [], expires_at: '2099-01-01T00:00:00Z' },
     { id: 'dup', token_sha256: digest('b'), scopes: ['directory:read'], datasets: [], expires_at: '2099-01-01T00:00:00Z' },
   ])));
 });
 
-test('v1 defineHandler preserves INVALID_ARGUMENT error format for malformed JSON and schema issues', async () => {
-  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+test('v1 分頁預設值與上限一致，各端點只接受自己的篩選欄位', () => {
+  const input = { snapshot_revision: rev };
+  const defaults = { ...input, filters: {}, page: 1, page_size: 200, include_raw: false };
+  assert.deepEqual(v.parse(membershipsBodySchema, input), defaults);
+  assert.deepEqual(v.parse(policyTargetsBodySchema, input), { ...defaults, include_admin_roles: true });
+  assert.deepEqual(v.parse(relationsBodySchema, input), {
+    ...defaults, include_admin_roles: true, account_scope: 'scan_membership',
+  });
+  for (const schema of [membershipsBodySchema, policyTargetsBodySchema, relationsBodySchema]) {
+    for (const extra of [{ page: 0 }, { page_size: 1001 }, { page: Number.MAX_SAFE_INTEGER, page_size: 2 }]) {
+      assert.equal(v.safeParse(schema, { ...input, ...extra }).success, false);
+    }
+  }
+  assert.equal(v.safeParse(membershipsBodySchema, { ...input, filters: { policy_names: ['p'] } }).success, false);
+  assert.equal(v.safeParse(policyTargetsBodySchema, { ...input, filters: { accounts: ['a'] } }).success, false);
+  assert.equal(v.safeParse(relationsBodySchema, { ...input, filters: { has_policy: true } }).success, false);
+});
+
+test('v1 拒絕錯誤 JSON、陣列和無效欄位，保留錯誤路徑及追蹤識別碼', async t => {
   const accounts = serviceAccounts(JSON.stringify([
     { id: 'reader', token_sha256: digest('token'), scopes: ['snapshot:read', 'directory:read'], datasets: ['snapshot-1'], expires_at: '2099-01-01T00:00:00Z' },
   ]));
-  const pool = { query: async () => ({ rows: [] }) } as unknown as Pool;
+  const pool = new Pool();
+  t.after(() => pool.end());
   const app = createApp(pool, { isCollecting: () => false, integration: { accounts, domain: 'ad', dnsSuffix: '' } });
   const headers = { authorization: 'Bearer token', 'content-type': 'application/json' };
-  const env = { peer: '127.0.0.1' };
-
-  const malformed = await app.request('/api/v1/directory/lookups', { method: 'POST', headers, body: '{bad-json' }, env);
-  assert.equal(malformed.status, 400);
-  const malformedBody = await malformed.json();
-  assert.equal(malformedBody.error.code, 'INVALID_ARGUMENT');
-  assert.equal(malformedBody.error.field, 'body');
-  assert(malformedBody.trace_id);
-
-  const invalidField = await app.request('/api/v1/datasets/snapshot-1/relations/search', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      snapshot_revision: '00000000-0000-0000-0000-000000000000',
-      account_scope: 'policy_membership',
-    }),
-  }, env);
-  assert.equal(invalidField.status, 400);
-  const invalidBody = await invalidField.json();
-  assert.equal(invalidBody.error.code, 'INVALID_ARGUMENT');
-  assert.equal(invalidBody.error.field, 'filters.accounts');
+  const invalid = async (path: string, body: string, field: string) => {
+    const response = await app.request('/api/v1/' + path, { method: 'POST', headers, body }, { peer: '127.0.0.1' });
+    assert.equal(response.status, 400);
+    const result = await response.json();
+    assert.equal(result.error.code, 'INVALID_ARGUMENT');
+    assert.equal(result.error.field, field);
+    assert(result.trace_id);
+    assert.equal(result.trace_id, response.headers.get('X-Request-Id'));
+  };
+  const relations = 'datasets/snapshot-1/relations/search';
+  await invalid('directory/lookups', '{bad-json', 'body');
+  await invalid('directory/lookups', '[]', 'body');
+  await invalid(relations, '[]', 'body');
+  await invalid(relations, JSON.stringify({ snapshot_revision: rev, account_scope: 'policy_membership' }), 'filters.accounts');
+  const lookup = { id: 'first', kind: 'host', value: 'VM01' };
+  for (const [input, field] of [
+    [{ unknown_key: true, lookups: [lookup] }, 'unknown_key'],
+    [{ lookups: [{ ...lookup, page_size: 1001 }] }, 'lookups[0].page_size'],
+    [{ lookups: Array.from({ length: 11 }, (_, i) => ({ ...lookup, id: String(i), page_size: 1000 })) }, 'body'],
+  ] as const) {
+    await invalid('datasets/snapshot-1/grant-lookups', JSON.stringify({ snapshot_revision: rev, ...input }), field);
+  }
 });
 
 test('searchFilters validates column filters and compiles parameterized SQL clauses', () => {
@@ -200,10 +202,10 @@ test('searchFilters validates column filters and compiles parameterized SQL clau
     source: 'snapshot',
     filters: JSON.stringify({ target_count: { exclude: [0, null] }, member_name: { include: ['alice'] } }),
   });
-  const parsed = searchFilters(params);
-  assert.deepEqual(parsed.values, [['alice'], [0]]);
-  assert.match(parsed.where, /COALESCE\(member_name = ANY\(\$2::text\[\]\), false\)/);
-  assert.match(parsed.where, /COALESCE\(target_count = ANY\(\$3::int\[\]\), false\)/);
+  const parsed = compileSql(searchFilters(params).whereFrag('42'));
+  assert.deepEqual(parsed.values, ['42', ['alice'], [0]]);
+  assert.match(parsed.text, /COALESCE\(member_name = ANY\(\$2::text\[\]\), false\)/);
+  assert.match(parsed.text, /COALESCE\(target_count = ANY\(\$3::int\[\]\), false\)/);
 
   assert.throws(
     () => searchFilters(new URLSearchParams({ source: 'invalid' })),

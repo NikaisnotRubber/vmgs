@@ -1,5 +1,7 @@
 import type { Pool } from 'pg';
 import type { VmAdminMember, VmRoleAssignment } from './api-contract.ts';
+import { querySql } from './db.ts';
+import type { QueryClient } from './db.ts';
 import {
   AD_NAME_PATTERN,
   AD_SHORT_ACCOUNT_PATTERN,
@@ -7,6 +9,7 @@ import {
   columnFiltersSchema,
   dataSourceSchema,
   excludeAdminPolicySql,
+  filterColumnSchema,
   filterColumns,
   InvalidRequest,
   matchModeSchema,
@@ -15,9 +18,9 @@ import {
   positiveIntParamSchema,
   serverRoleUpdateSchema,
 } from './schemas.ts';
-import type { FilterColumn } from './schemas.ts';
+import type { ColumnFilters, FilterColumn } from './schemas.ts';
 import { splitSearchTerms } from './search-shared.ts';
-import { compileSql, sql } from './sql.ts';
+import { sql } from './sql.ts';
 import type { SqlFragment } from './sql.ts';
 import { accountKey } from './zentera.ts';
 
@@ -31,6 +34,8 @@ export const columns = [
 ] as const;
 type Column = (typeof columns)[number];
 export type Grant = Record<Column, string | number | boolean | Date | null>;
+const grantColumns = sql.raw(columns.join(', '));
+const exportLimit = 200_000;
 
 export const EXPORT_HEADERS = [
   'AD Account',
@@ -55,27 +60,49 @@ export function parsePolicyRole(policyName: string | null | undefined): string {
 }
 
 const sortKeys = new Set<string>(columns);
-const filterKeys = new Set<string>(filterColumns);
 const pageParamSchema = positiveIntParamSchema(1, 1_000_000);
 const pageSizeParamSchema = positiveIntParamSchema(50, 2000);
+const matchedColumns = {
+  policy: 'policy_name',
+  ps: 'COALESCE(ps_computer_name, target_server_raw)',
+  group: 'group_name',
+  member: 'member_name',
+};
 
 function literal(value: string) {
   return value.replace(/[\\%_]/g, '\\$&');
 }
 
-export function searchFilters(params: URLSearchParams, omitColumn?: string) {
+function filterExpression(key: FilterColumn) {
+  return sql.raw(key === 'ps_computer_name' ? matchedColumns.ps : key);
+}
+
+function columnCondition(key: FilterColumn, filter: NonNullable<ColumnFilters[FilterColumn]>) {
+  const column = filterExpression(key);
+  const selected = 'include' in filter ? filter.include : filter.exclude;
+  const values = selected.filter(value => value !== null);
+  const conditions: SqlFragment[] = [];
+  if (values.length) {
+    const type = typeof values[0] === 'number' ? 'int' : typeof values[0] === 'boolean' ? 'boolean' : 'text';
+    conditions.push(sql`COALESCE(${column} = ANY(${values}::${sql.raw(type)}[]), false)`);
+  }
+  if (values.length !== selected.length) conditions.push(sql`${column} IS NULL`);
+  const match = conditions.length ? sql`(${sql.join(conditions, ' OR ')})` : sql.raw('false');
+  return 'include' in filter ? match : sql`NOT ${match}`;
+}
+
+function snapshotPredicate(clauses: SqlFragment[]) {
+  const conditions = clauses.length ? sql` AND ${sql.join(clauses, ' AND ')}` : sql.empty;
+  return (id: string) => sql`snapshot_id = ${id}${conditions}`;
+}
+
+export function searchFilters(params: URLSearchParams, omitColumn?: FilterColumn) {
   const clauses: SqlFragment[] = [];
   const source = parseOrThrow(dataSourceSchema, params.get('source') || 'snapshot', '無效的資料來源');
   if (source !== 'all') {
     clauses.push(sql.raw(source === 'snapshot' ? "record_source='snapshot'" : "record_source='sdp_request'"));
   }
   const scopeClauses: SqlFragment[] = [...clauses];
-  const matchedColumns = {
-    policy: 'policy_name',
-    ps: 'COALESCE(ps_computer_name, target_server_raw)',
-    group: 'group_name',
-    member: 'member_name',
-  } as const;
   let memberSearch = false;
 
   for (const [key, column] of Object.entries(matchedColumns)) {
@@ -87,43 +114,26 @@ export function searchFilters(params: URLSearchParams, omitColumn?: string) {
     if (terms.length > 200) throw new InvalidRequest('每個欄位最多比對 200 個值');
     if (!terms.length) continue;
 
+    const alternate = key === 'member' ? 'user_key' : key === 'group' ? 'principal_name' : null;
+    let condition: SqlFragment;
     if (mode === 'like') {
       const patterns = terms.map(term => '%' + literal(term) + '%');
-      const condition = patterns.length === 1
-        ? (() => {
-            const term = sql.param(patterns[0]);
-            const name = sql`${sql.raw(column)} ILIKE ${term}`;
-            return key === 'member'
-              ? sql`(${name} OR user_key ILIKE ${term})`
-              : key === 'group'
-                ? sql`(${name} OR principal_name ILIKE ${term})`
-                : name;
-          })()
-        : (() => {
-            const arg = sql.param(patterns);
-            const name = sql`${sql.raw(column)} ILIKE ANY(${arg}::text[])`;
-            return key === 'member'
-              ? sql`(${name} OR user_key ILIKE ANY(${arg}::text[]))`
-              : key === 'group'
-                ? sql`(${name} OR principal_name ILIKE ANY(${arg}::text[]))`
-                : name;
-          })();
-      clauses.push(condition);
+      const match = patterns.length === 1
+        ? sql`ILIKE ${sql.param(patterns[0])}`
+        : sql`ILIKE ANY(${sql.param(patterns)}::text[])`;
+      const name = sql`${sql.raw(column)} ${match}`;
+      condition = alternate ? sql`(${name} OR ${sql.raw(alternate)} ${match})` : name;
     } else {
-      const lowered = terms.map(term => term.toLowerCase());
-      const arg = sql.param(lowered);
-      const condition = sql`lower(${sql.raw(column)}) = ANY(${arg}::text[])`;
-      clauses.push(
-        key === 'member'
-          ? sql`(${condition} OR user_key = ANY(${arg}::text[]))`
-          : key === 'group'
-            ? sql`(${condition} OR lower(principal_name) = ANY(${arg}::text[]))`
-            : condition,
-      );
+      const match = sql`= ANY(${sql.param(terms.map(term => term.toLowerCase()))}::text[])`;
+      const name = sql`lower(${sql.raw(column)}) ${match}`;
+      condition = alternate === 'user_key' ? sql`(${name} OR user_key ${match})`
+        : alternate === 'principal_name' ? sql`(${name} OR lower(principal_name) ${match})`
+        : name;
     }
+    clauses.push(condition);
     if (key === 'member') {
       memberSearch = true;
-      scopeClauses.push(clauses.at(-1)!);
+      scopeClauses.push(condition);
     }
   }
 
@@ -170,25 +180,14 @@ export function searchFilters(params: URLSearchParams, omitColumn?: string) {
     scopeClauses.push(role);
   }
 
-  if (params.has('filters')) {
+  const filters = params.get('filters');
+  if (filters !== null) {
     let rawFilters: unknown;
-    try { rawFilters = JSON.parse(params.get('filters')!); } catch { throw new InvalidRequest('無效的欄位篩選'); }
+    try { rawFilters = JSON.parse(filters); } catch { throw new InvalidRequest('無效的欄位篩選'); }
     const parsedFilters = parseOrThrow(columnFiltersSchema, rawFilters, '無效的欄位篩選');
-    for (const [key, filter] of Object.entries(parsedFilters) as [FilterColumn, (typeof parsedFilters)[FilterColumn]][]) {
-      if (!filter || key === omitColumn) continue;
-      const mode = 'include' in filter ? 'include' : 'exclude';
-      const selected: readonly (string | number | boolean | null)[] = 'include' in filter ? filter.include : filter.exclude;
-      const column = key === 'ps_computer_name' ? matchedColumns.ps : key;
-      const strings = selected.filter((value): value is string => typeof value === 'string');
-      const numbers = selected.filter((value): value is number => typeof value === 'number');
-      const booleans = selected.filter((value): value is boolean => typeof value === 'boolean');
-      const conditions: SqlFragment[] = [];
-      if (strings.length) conditions.push(sql`COALESCE(${sql.raw(column)} = ANY(${strings}::text[]), false)`);
-      if (numbers.length) conditions.push(sql`COALESCE(${sql.raw(column)} = ANY(${numbers}::int[]), false)`);
-      if (booleans.length) conditions.push(sql`COALESCE(${sql.raw(column)} = ANY(${booleans}::boolean[]), false)`);
-      if (selected.includes(null)) conditions.push(sql`${sql.raw(column)} IS NULL`);
-      const condition = conditions.length ? sql`(${sql.join(conditions, ' OR ')})` : sql.raw('false');
-      clauses.push(mode === 'include' ? condition : sql`NOT ${condition}`);
+    for (const key of filterColumns) {
+      const filter = parsedFilters[key];
+      if (filter && key !== omitColumn) clauses.push(columnCondition(key, filter));
     }
   }
 
@@ -196,17 +195,9 @@ export function searchFilters(params: URLSearchParams, omitColumn?: string) {
   const sort = sortKeys.has(requestedSort) ? requestedSort : 'policy_name';
   const dir = params.get('dir') === 'desc' ? 'DESC' : 'ASC';
 
-  const whereBody = clauses.length ? sql.join(clauses, ' AND ') : sql.raw('true');
-  const scopeBody = scopeClauses.length ? sql.join(scopeClauses, ' AND ') : sql.raw('true');
-  const whereFrag = (id: string) => (clauses.length ? sql`snapshot_id = ${id} AND ${whereBody}` : sql`snapshot_id = ${id}`);
-  const scopeFrag = (id: string) => (scopeClauses.length ? sql`snapshot_id = ${id} AND ${scopeBody}` : sql`snapshot_id = ${id}`);
-  const compiledWhere = compileSql(whereBody, 2);
-
   return {
-    where: clauses.length ? `snapshot_id = $1 AND ${compiledWhere.text}` : 'snapshot_id = $1',
-    values: compiledWhere.values,
-    whereFrag,
-    scopeFrag,
+    whereFrag: snapshotPredicate(clauses),
+    scopeFrag: snapshotPredicate(scopeClauses),
     memberSearch,
     dir,
     order: sort + ' ' + dir + ' NULLS LAST, policy_id, target_server_raw, vm_id, rdp_id, user_key',
@@ -216,15 +207,19 @@ export function searchFilters(params: URLSearchParams, omitColumn?: string) {
 }
 
 type Filters = ReturnType<typeof searchFilters>;
+
+function orderedGrants(where: SqlFragment, order: string) {
+  return sql`SELECT ${grantColumns} FROM v_explorer_grant WHERE ${where} ORDER BY ${sql.raw(order)}`;
+}
+
 type AccountMetadata = { user_key: string; status: string; loa_start_date: string | null; loa_end_date: string | null;
   sdp_request_ids?: string[]; sdp_updated_at?: Date | null; nb_hostnames?: string[]; source_bg?: string | null; source_bu?: string | null };
 
 /** 先依符合全部條件的帳號分頁，再取得同一帳號的 VM 關聯及命中狀態。 */
-export async function queryUsers(pool: Pool, id: string, filters: Filters, includePrivate = false) {
+export async function queryUsers(pool: QueryClient, id: string, filters: Filters, includePrivate = false) {
   const { whereFrag, scopeFrag, memberSearch, dir, page, pageSize } = filters;
   const whereSql = whereFrag(id);
-  const scopeSql = scopeFrag(id);
-  const pagedQuery = compileSql(sql`
+  const paged = await querySql<{ total: number; keys: string[] }>(pool, sql`
     WITH matched AS (
       SELECT DISTINCT user_key FROM v_explorer_grant WHERE ${whereSql} AND user_key IS NOT NULL
     ),
@@ -233,69 +228,53 @@ export async function queryUsers(pool: Pool, id: string, filters: Filters, inclu
     )
     SELECT (SELECT count(*)::int FROM matched) AS total,
            COALESCE((SELECT array_agg(user_key ORDER BY user_key ${sql.raw(dir)}) FROM page_keys), '{}'::text[]) AS keys`);
-  const paged = await pool.query<{ total: number; keys: string[] }>(pagedQuery.text, pagedQuery.values);
   const { total, keys } = paged.rows[0];
-  if (!keys.length) {
-    return { rows: [], total, page, page_size: pageSize, page_count: Math.max(1, Math.ceil(total / pageSize)),
-      columns, filter_columns: filterColumns, sortable_columns: ['member_name'] };
-  }
-  const detailQuery = compileSql(sql`
-    SELECT ${sql.raw(columns.join(', '))}, COALESCE((${whereSql}), false) AS matched
-    FROM v_explorer_grant WHERE ${memberSearch ? scopeSql : whereSql} AND user_key = ANY(${keys}::text[])
-    ORDER BY user_key ${sql.raw(dir)}, ps_computer_name, policy_name, group_name, policy_id, rdp_id`);
+  const metadata = {
+    total, page, page_size: pageSize, page_count: Math.max(1, Math.ceil(total / pageSize)),
+    columns, filter_columns: filterColumns, sortable_columns: ['member_name'],
+  };
+  if (!keys.length) return { rows: [], ...metadata };
+  const detailQuery = sql`
+    SELECT ${grantColumns}, COALESCE((${whereSql}), false) AS matched
+    FROM v_explorer_grant WHERE ${memberSearch ? scopeFrag(id) : whereSql} AND user_key = ANY(${keys}::text[])
+    ORDER BY user_key ${sql.raw(dir)}, ps_computer_name, policy_name, group_name, policy_id, rdp_id`;
   const [result, meta] = await Promise.all([
-    pool.query<Grant & { user_key: string; member_name: string | null; matched: boolean }>(detailQuery.text, detailQuery.values),
+    querySql<Grant & { user_key: string; member_name: string | null; matched: boolean }>(pool, detailQuery),
     pool.query<AccountMetadata>(`SELECT s.account_key AS user_key, COALESCE(e.status, 'Active') AS status, e.loa_start_date::text AS loa_start_date, e.loa_end_date::text AS loa_end_date${includePrivate ? ',u.sdp_request_ids,u.sdp_updated_at,u.nb_hostnames,u.source_bg,u.source_bu' : ''}
       FROM users s LEFT JOIN explorer_user e ON e.user_key=s.account_key
       ${includePrivate ? 'LEFT JOIN snapshot_user_sdp u ON u.user_key=s.account_key AND u.snapshot_id=$1' : ''}
       WHERE s.snapshot_id=$1 AND s.account_key=ANY($2::text[])`, [id, keys]),
   ]);
-  const accounts = new Map<string, { user_key: string; member_name: string | null; relations: typeof result.rows }>();
-  for (const row of result.rows) {
-    if (!accounts.has(row.user_key)) accounts.set(row.user_key, { user_key: row.user_key, member_name: row.member_name, relations: [] });
-    accounts.get(row.user_key)!.relations.push(row);
-  }
-  const byAccount = new Map(meta.rows.map(({ user_key, ...fields }) => [
-    user_key,
-    fields,
-  ]));
-  return { rows: [...accounts.values()].map(account => ({ ...account, ...byAccount.get(account.user_key) })), total, page, page_size: pageSize, page_count: Math.max(1, Math.ceil(total / pageSize)),
-    columns, filter_columns: filterColumns, sortable_columns: ['member_name'] };
+  const accounts = Map.groupBy(result.rows, row => row.user_key);
+  const byAccount = new Map(meta.rows.map(({ user_key, ...fields }) => [user_key, fields]));
+  const rows = Array.from(accounts, ([user_key, relations]) => ({
+    user_key, member_name: relations[0].member_name, relations, ...byAccount.get(user_key),
+  }));
+  return { rows, ...metadata };
 }
 
 /** 候選不受分頁限制，也不套用本欄既有篩選。 */
-export async function queryValues(pool: Pool, id: string, params: URLSearchParams) {
-  const column = params.get('column') ?? '';
-  if (!filterKeys.has(column)) throw new InvalidRequest('無效的欄位篩選');
+export async function queryValues(pool: QueryClient, id: string, params: URLSearchParams) {
+  const column = parseOrThrow(filterColumnSchema, params.get('column'), '無效的欄位篩選');
   const { whereFrag } = searchFilters(params, column);
-  const expression = column === 'ps_computer_name' ? 'COALESCE(ps_computer_name, target_server_raw)' : column;
-  const query = compileSql(sql`SELECT DISTINCT ${sql.raw(expression)} AS value FROM v_explorer_grant WHERE ${whereFrag(id)} ORDER BY value NULLS FIRST`);
-  const result = await pool.query<{ value: string | number | boolean | null }>(query.text, query.values);
+  const result = await querySql<{ value: string | number | boolean | null }>(pool, sql`
+    SELECT DISTINCT ${filterExpression(column)} AS value FROM v_explorer_grant WHERE ${whereFrag(id)} ORDER BY value NULLS FIRST`);
   return { column, values: result.rows.map(row => row.value) };
 }
 
-export async function queryGrants(pool: Pool, id: string, filters: Filters, exportRows = false) {
+export async function queryGrants(pool: QueryClient, id: string, filters: Filters) {
   const { whereFrag, order, page, pageSize } = filters;
   const whereSql = whereFrag(id);
-  const limit = exportRows ? 200_001 : pageSize;
-  const offset = exportRows ? 0 : (page - 1) * pageSize;
-  const dataQuery = compileSql(sql`SELECT ${sql.raw(columns.join(', '))} FROM v_explorer_grant WHERE ${whereSql} ORDER BY ${sql.raw(order)} LIMIT ${limit} OFFSET ${offset}`);
-  const countQuery = exportRows ? null : compileSql(sql`SELECT count(*)::integer AS total FROM v_explorer_grant WHERE ${whereSql}`);
   const [result, totals] = await Promise.all([
-    pool.query<Grant>(dataQuery.text, dataQuery.values),
-    countQuery ? pool.query<{ total: number }>(countQuery.text, countQuery.values) : null,
+    querySql<Grant>(pool, sql`${orderedGrants(whereSql, order)} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`),
+    querySql<{ total: number }>(pool, sql`SELECT count(*)::integer AS total FROM v_explorer_grant WHERE ${whereSql}`),
   ]);
-  if (exportRows && result.rows.length > 200_000) throw new InvalidRequest('最多匯出 200,000 筆，請縮小篩選範圍');
-  return { rows: result.rows, total: totals?.rows[0].total ?? result.rows.length, page, page_size: pageSize };
+  return { rows: result.rows, total: totals.rows[0].total, page, page_size: pageSize };
 }
 
-async function listVmRoles(pool: Pool | import('pg').PoolClient, snapshot: string, hostKey: string): Promise<VmRoleAssignment[]> {
-  const { rows } = await pool.query<{
-    user_key: string;
-    username: string;
-    role: 'leader' | 'deputy';
-    updated_at: Date | string;
-  }>(
+async function listVmRoles(pool: QueryClient, snapshot: string, hostKey: string): Promise<VmRoleAssignment[]> {
+  type RoleRow = Omit<VmRoleAssignment, 'updated_at'> & { updated_at: Date | string };
+  const { rows } = await pool.query<RoleRow>(
     `SELECT r.user_key,
             COALESCE(u.username, substring(r.user_key from '[^\\\\]+$')) AS username,
             r.role,
@@ -306,15 +285,13 @@ async function listVmRoles(pool: Pool | import('pg').PoolClient, snapshot: strin
      ORDER BY CASE r.role WHEN 'leader' THEN 0 ELSE 1 END, lower(COALESCE(u.username, r.user_key)), r.user_key`,
     [snapshot, hostKey],
   );
-  return rows.map(row => ({
-    user_key: row.user_key,
-    username: row.username,
-    role: row.role,
-    updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+  return rows.map(({ updated_at, ...role }) => ({
+    ...role,
+    updated_at: updated_at instanceof Date ? updated_at.toISOString() : updated_at,
   }));
 }
 
-export async function serverDetail(pool: Pool, id: string, host: string) {
+export async function serverDetail(pool: QueryClient, id: string, host: string) {
   const vm = (await pool.query(`SELECT vm_id, hostname, host_key, scan_status, issues FROM vms
     WHERE snapshot_id=$1 AND (host_key=lower($2) OR lower(hostname)=lower($2))`, [id, host])).rows[0];
   if (!vm) return { key: host, vm: null, entries: [], grants: [], members: [], admins: [], roles: [], targets: [] };
@@ -418,14 +395,14 @@ export async function updateServerRole(pool: Pool, snapshot: string, raw: unknow
 }
 
 /** RPC 只保存展開成員，按 VM 與 SID 讀取成員清單。 */
-export async function memberNames(pool: Pool, id: string, vm: string, sid: string) {
+export async function memberNames(pool: QueryClient, id: string, vm: string, sid: string) {
   const parsed = parseOrThrow(memberNamesParamsSchema, { vm, sid }, '無效的成員清單識別資料');
   const { rows } = await pool.query<{ username: string }>(`SELECT username FROM v_vm_user
     WHERE snapshot_id=$1 AND vm_id=$2 AND sid=$3 ORDER BY lower(username),user_key`, [id, parsed.vm, parsed.sid]);
   return { value: rows.map(row => row.username).join(', ') };
 }
 
-export async function memberDetail(pool: Pool, id: string, name: string) {
+export async function memberDetail(pool: QueryClient, id: string, name: string) {
   const [grants, members] = await Promise.all([
     pool.query(`SELECT * FROM v_access_grant WHERE snapshot_id=$1 AND (lower(member_name)=lower($2) OR user_key=lower($2))
       ORDER BY policy_name, ps_computer_name, principal_name, user_key`, [id, name]),
@@ -452,19 +429,16 @@ export async function openGrantExport(pool: Pool, id: string, filters: Filters) 
     db.release(destroy);
   };
   try {
-    await db.query('BEGIN READ ONLY');
-    const overflowQuery = compileSql(sql`SELECT 1 FROM v_explorer_grant WHERE ${whereSql} OFFSET 200000 LIMIT 1`);
-    const overflow = await db.query(overflowQuery.text, overflowQuery.values);
+    await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const overflow = await querySql(db, sql`SELECT 1 FROM v_explorer_grant WHERE ${whereSql} OFFSET ${exportLimit} LIMIT 1`);
     if (overflow.rowCount) {
-      await close();
       throw new InvalidRequest('最多匯出 200,000 筆，請縮小篩選範圍');
     }
-    const cursorQuery = compileSql(sql`DECLARE grant_export NO SCROLL CURSOR FOR SELECT ${sql.raw(columns.join(', '))} FROM v_explorer_grant WHERE ${whereSql} ORDER BY ${sql.raw(order)} LIMIT 200000`);
-    await db.query(cursorQuery.text, cursorQuery.values);
+    await querySql(db, sql`DECLARE grant_export NO SCROLL CURSOR FOR ${orderedGrants(whereSql, order)} LIMIT ${exportLimit}`);
     return {
-      async nextBatch(size = 2000): Promise<Grant[]> {
+      async nextBatch(): Promise<Grant[]> {
         if (closed) return [];
-        const batch = await db.query<Grant>(`FETCH ${size} FROM grant_export`);
+        const batch = await db.query<Grant>('FETCH 2000 FROM grant_export');
         return batch.rows;
       },
       close,
@@ -475,7 +449,7 @@ export async function openGrantExport(pool: Pool, id: string, filters: Filters) 
   }
 }
 
-export async function summary(pool: Pool, id: string, includeSDP = false) {
+export async function summary(pool: QueryClient, id: string, includeSDP = false) {
   const snapshot = (await pool.query(`WITH pt AS (
       SELECT vm_id, target_match_status FROM policy_targets WHERE snapshot_id=$1
     ),
@@ -521,7 +495,7 @@ const reports: Record<string, string> = {
     ORDER BY server_count DESC, user_key LIMIT 500`,
 };
 
-export async function report(pool: Pool, id: string, name: string) {
+export async function report(pool: QueryClient, id: string, name: string) {
   if (!Object.hasOwn(reports, name)) throw new InvalidRequest('未知的報表');
   return (await pool.query(reports[name], [id])).rows;
 }

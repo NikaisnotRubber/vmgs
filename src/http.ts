@@ -383,20 +383,13 @@ export function createApp(pool: Pool, options: Options) {
     });
   }
 
-  // 採集模式下的同源檢查（套用於所有非 v1 的 POST /api/*）。
-  const requireSameOrigin = defineMiddleware(async (c, next) => {
-    if (collection && !sameOrigin(c.req.raw, origin)) {
-      return c.json({ error: '請透過設定的服務網址操作' }, 403);
-    }
-    await next();
-  });
-
   const requireSession = defineMiddleware(async (c, next) => {
     if (collection && !c.get('session')) return c.json({ error: '請先登入 AD' }, 401);
     await next();
   });
 
   const requireOperator = defineMiddleware(async (c, next) => {
+    if (options.operatorToken && c.get('session') && !c.req.raw.headers.has('authorization')) return next();
     if (!bearer(c.req.raw, options.operatorToken)) return c.json({ error: '操作權杖無效' }, 403);
     await next();
   });
@@ -409,27 +402,14 @@ export function createApp(pool: Pool, options: Options) {
   });
 
   // 採集模式下已通過同源與 AD 工作階段驗證即可修改帳號狀態；純查詢模式維持僅限本機 loopback。
-  const requireStatusEdit = defineMiddleware(async (c, next) => {
-    if (collection) {
-      if (!c.get('session')) return c.json({ error: '請先登入 AD' }, 401);
-      await next();
-      return;
-    }
-    if (!localRequest(c.req.raw, c.env?.peer) || !c.req.header('origin')) {
-      return c.json({ error: '請透過本機服務網址操作' }, 403);
-    }
-    await next();
-  });
+  const requireStatusEdit = collection ? requireSession : requireLocalPost;
 
-  // 其餘所有 /api/* 端點均須驗證工作階段（採集模式下）及 POST 同源檢查。
   base.use('/api/*', defineMiddleware(async (c, next) => {
-    if (c.req.path.startsWith('/api/v1') || PUBLIC_API_PATHS.has(c.req.path)) {
-      return next();
-    }
-    if (c.req.raw.method === 'POST' && collection && !sameOrigin(c.req.raw, origin)) {
+    if (c.req.path.startsWith('/api/v1')) return next();
+    if (collection && c.req.raw.method === 'POST' && !sameOrigin(c.req.raw, origin)) {
       return c.json({ error: '請透過設定的服務網址操作' }, 403);
     }
-    return requireSession(c, next);
+    return PUBLIC_API_PATHS.has(c.req.path) ? next() : requireSession(c, next);
   }));
 
   // 共用快照 POST／GET 解析輔助（保留回傳型別供 Hono RPC 推導）。
@@ -484,7 +464,7 @@ export function createApp(pool: Pool, options: Options) {
       await pool.query('SELECT 1');
       return c.json({ ok: true as const }, 200);
     }))
-    .post('/api/session/login', defineHandler(requireSameOrigin, async c => {
+    .post('/api/session/login', defineHandler(async c => {
       if (!collection) return c.json({ error: '找不到此功能' }, 404);
       const credentials = await readCredentials(c.req.raw);
       const account = credentials.username.toLowerCase();
@@ -513,7 +493,7 @@ export function createApp(pool: Pool, options: Options) {
       setSessionCookie(c, cookie, secure, authenticated.id);
       return c.json(sessionStatus(authenticated), 200);
     }))
-    .post('/api/session/logout', defineHandler(requireSameOrigin, c => {
+    .post('/api/session/logout', defineHandler(c => {
       if (!collection) return c.json({ error: '找不到此功能' }, 404);
       collection.sessions.remove(c.get('sessionId'));
       setSessionCookie(c, cookie, secure);
@@ -646,7 +626,7 @@ export function createApp(pool: Pool, options: Options) {
         try {
           await s.write('\ufeff' + EXPORT_HEADERS.map(csv).join(',') + '\r\n');
           for (;;) {
-            const batch = await exporter.nextBatch(2000);
+            const batch = await exporter.nextBatch();
             if (!batch.length) break;
             const formatted = await formatBatch(batch);
             await s.write(formatted.map(row => row.map(csv).join(',')).join('\r\n') + '\r\n');
@@ -677,7 +657,7 @@ export function createApp(pool: Pool, options: Options) {
         try {
           for (;;) {
             if (pass.destroyed || signal.aborted) break;
-            const batch = await exporter.nextBatch(2000);
+            const batch = await exporter.nextBatch();
             if (!batch.length || pass.destroyed || signal.aborted) break;
             const formatted = await formatBatch(batch);
             for (const row of formatted) sheet.addRow(row).commit();

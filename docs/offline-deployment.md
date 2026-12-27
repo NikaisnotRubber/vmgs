@@ -63,7 +63,7 @@ sudo docker compose --env-file .env --env-file .env.deploy \
 
 Nginx 透過 Docker 網路轉送至 Explorer，只有 Nginx 對宿主機發布埠。可從用戶端開啟腳本印出的登入網址，確認 HTTPS 與 AD 登入。
 
-設定 `DDP_OPERATOR_TOKEN` 後，可從「採集狀態」執行手動採集，或授權目前登入供排程使用。登出、工作階段到期或服務重啟後，需重新登入並授權排程。
+設定非空白的 `DDP_OPERATOR_TOKEN` 後，所有已登入 AD 的使用者都能免輸入權杖使用已啟用的唯讀 SQL，也可從「採集狀態」執行手動採集，或授權目前登入供排程使用。登出、工作階段到期或服務重啟後，需重新登入並授權排程。
 
 ## 對外唯讀 API v1
 

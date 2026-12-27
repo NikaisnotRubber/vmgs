@@ -1,10 +1,17 @@
 import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
 import type { PoolClient, QueryResult, QueryResultRow } from 'pg';
+import { compileSql } from './sql.ts';
+import type { SqlFragment } from './sql.ts';
 
 export type QueryClient = {
   query<T extends QueryResultRow = QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<T>>;
 };
+
+export function querySql<T extends QueryResultRow = Record<string, unknown>>(db: QueryClient, statement: SqlFragment) {
+  const { text, values } = compileSql(statement);
+  return db.query<T>(text, values);
+}
 
 function basePoolConfig(env: NodeJS.ProcessEnv) {
   return {

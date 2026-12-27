@@ -114,16 +114,19 @@ test('only the configured HTTPS origin can change collection sessions behind a p
   assert.equal((await request('/api/datasets', { cookie })).status, 401);
 });
 
-test('jobs and the schedule belong to the initiating session, with bearer authorization for writes', async t => {
+test('jobs and the schedule belong to the initiating session, with AD authorization for writes', async t => {
   const { request, post, login, sessions, used } = await fixture(t);
   const first = (await login('alice')).cookie;
   const second = (await login('alice')).cookie;
   const operator = (cookie: string) => ({ cookie, Authorization: 'Bearer ' + token });
   assert.notEqual(first, second);
-  assert.equal((await post('/api/session/schedule', {}, { cookie: first })).status, 403);
-  assert.equal((await post('/api/snapshot/collect', {}, { cookie: first })).status, 403);
+  for (const path of ['/api/session/schedule', '/api/snapshot/collect', '/api/sql']) {
+    assert.equal((await post(path, {}, { cookie: first, Origin: 'https://other.invalid' })).status, 403);
+    assert.equal((await post(path, {}, { cookie: first, Authorization: 'Bearer wrong' })).status, 403);
+    assert.equal((await post(path, {})).status, 401);
+  }
   assert.equal((await post('/api/session/schedule', {}, operator('missing'))).status, 401);
-  const owner = await post('/api/session/schedule', {}, operator(first));
+  const owner = await post('/api/session/schedule', {}, { cookie: first });
   assert.deepEqual(await owner.json(), { ...unsigned, username: 'alice', scheduleOwner: 'alice', ownsSchedule: true });
   assert.equal((await post('/api/session/schedule', {}, operator(first))).status, 200);
   assert.equal((await post('/api/session/schedule', {}, operator(second))).status, 409);
@@ -135,7 +138,7 @@ test('jobs and the schedule belong to the initiating session, with bearer author
   assert.deepEqual(sessions.schedule()?.credentials, { username: 'alice', password });
 
   const bob = (await login('bob')).cookie;
-  const accepted = await post('/api/snapshot/collect', {}, operator(bob));
+  const accepted = await post('/api/snapshot/collect', {}, { cookie: bob });
   assert.equal(accepted.status, 202);
   const job = '/api/snapshot/collect/' + (await accepted.json()).jobId;
   assert.deepEqual(used, [{ username: 'bob', password }]);

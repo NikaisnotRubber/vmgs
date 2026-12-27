@@ -1,6 +1,4 @@
-import * as v from 'valibot';
 import { accountKey as sourceAccountKey, hostKey } from '../zentera.ts';
-import { formatValibotPath, grantLookupsBodySchema } from './schemas.ts';
 import type { AccountKey, GrantLookupsBody, HostKey } from './schemas.ts';
 
 export class ArgumentError extends Error {
@@ -9,16 +7,6 @@ export class ArgumentError extends Error {
     super(message);
     this.field = field;
   }
-}
-
-export function parseSchema<TSchema extends v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>>(
-  schema: TSchema,
-  input: unknown,
-): v.InferOutput<TSchema> {
-  const result = v.safeParse(schema, input, { abortPipeEarly: true });
-  if (result.success) return result.output;
-  const issue = result.issues[0];
-  throw new ArgumentError(formatValibotPath(issue.path), issue.message || '無效的參數');
 }
 
 export function accountKey(value: string, domain: string, field: string): AccountKey {
@@ -42,7 +30,7 @@ export function normalizedHost(value: string, suffix: string, field: string): Ho
 export type Normalization = { domain: string; dnsSuffix: string };
 
 export function normalizeGrantLookups(parsed: GrantLookupsBody, normalization: Normalization) {
-  const lookups = parsed.lookups.map((lookup, index) => {
+  return parsed.lookups.map((lookup, index) => {
     const field = `lookups[${index}]`;
     const trimmed = lookup.value.trim();
     const groups = (lookup.conditions?.groups ?? []).map(group => group.toLowerCase());
@@ -74,12 +62,6 @@ export function normalizeGrantLookups(parsed: GrantLookupsBody, normalization: N
       members,
       page: lookup.page,
       page_size: lookup.page_size,
-      offset: (lookup.page - 1) * lookup.page_size,
     };
   });
-  return { snapshot_revision: parsed.snapshot_revision, policy_match_status: parsed.policy_match_status, lookups };
-}
-
-export function grantInput(value: unknown, normalization: Normalization) {
-  return normalizeGrantLookups(parseSchema(grantLookupsBodySchema, value), normalization);
 }

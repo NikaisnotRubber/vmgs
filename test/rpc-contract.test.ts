@@ -4,7 +4,8 @@ import { DetailedError, hc, parseResponse } from 'hono/client';
 import type { ExtractSchema } from 'hono/types';
 import { testClient } from 'hono/testing';
 import { batch, computed, effect, signal } from 'hono/jsx/signal';
-import type { Pool } from 'pg';
+import { Pool } from 'pg';
+import { Sessions } from '../src/session.ts';
 import type { GuiApiApp, GuiApiSchema } from '../src/api-contract.ts';
 import { createApp } from '../src/http.ts';
 import type { AppType } from '../src/http.ts';
@@ -185,4 +186,39 @@ test('CSV export formats 12 columns with on-demand zCenter Chinese name, Role, a
     lines[2],
     '"SCOTT.CHUANG","莊小明","","EE","L-TW-EVSAPAEE01","EVSBG_TWPJ_APABU_EE","TWPJRDEVAPAEE01","EVSBG_TWPJ_APABU_EE","TWPJRDEVAPAEE01","V","","V"',
   );
+});
+
+test('操作 API 依 AD 工作階段及部署設定授權，純查詢仍驗證 Bearer', async () => {
+  const pool = new Pool();
+  const sessions = new Sessions();
+  const session = sessions.create({ username: 'alice', password: 'fixture' });
+  assert(session);
+  const headers = { origin: 'https://example.test', cookie: '__Host-ddp_session=' + session.id };
+  const collection = {
+    sessions,
+    verify: async () => {},
+    start: async () => ({ status: 'BUSY' } as const),
+  };
+  const options = { isCollecting: () => false, publicOrigin: headers.origin, sqlReader: pool };
+  const operatorToken = 'fixture-token';
+  const ad = testClient(createApp(pool, { ...options, collection, operatorToken }), {}, undefined, { headers });
+  const disabled = testClient(createApp(pool, { ...options, collection }), {}, undefined, { headers });
+  const query = testClient(createApp(pool, { ...options, operatorToken }));
+
+  assert.equal((await disabled.api.session.schedule.$post()).status, 403);
+  assert.equal((await disabled.api.snapshot.collect.$post()).status, 403);
+  assert.equal((await disabled.api.sql.$post()).status, 403);
+  const owner = await parseResponse(ad.api.session.schedule.$post());
+  assert.equal(owner.ownsSchedule, true);
+  const job = await parseResponse(ad.api.snapshot.collect.$post());
+  assert.equal(job.accepted, true);
+  assert(job.jobId);
+
+  // 空 SQL 請求通過授權後會停在輸入驗證，不會連線至資料庫。
+  assert.equal((await ad.api.sql.$post()).status, 400);
+  assert.equal((await query.api.sql.$post()).status, 403);
+  assert.equal((await query.api.sql.$post({}, { headers: { Authorization: 'Bearer ' + operatorToken } })).status, 400);
+  sessions.remove(session.id);
+  assert.equal((await ad.api.sql.$post()).status, 401);
+  await pool.end();
 });

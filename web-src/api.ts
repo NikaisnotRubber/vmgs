@@ -45,7 +45,7 @@ function pathnameOf(input: RequestInfo | URL): string {
   return new URL(input.url, window.location.origin).pathname;
 }
 
-const sessionFetch: typeof fetch = async (input, init) => {
+async function sessionFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const path = pathnameOf(input);
   const needsSession = !PUBLIC_PATHS.has(path);
   const abortSignal = needsSession ? sessionController?.signal : undefined;
@@ -71,34 +71,29 @@ const sessionFetch: typeof fetch = async (input, init) => {
     throw new Error(EXPIRED_SESSION);
   }
   return response;
-};
+}
 
 /** 具型別安全的 Hono v5 RPC 客戶端，端點路徑與回應型別皆由共享契約推導。 */
 export const rpc = hc<GuiApiApp>('/', { fetch: sessionFetch });
 
-function extractDetailError(error: DetailedError, fallback: string): string {
-  const data = (error.detail as { data?: unknown } | undefined)?.data;
+function responseError(data: unknown, fallback: string, status?: number): string {
   if (data && typeof data === 'object' && 'error' in data && typeof data.error === 'string' && data.error) {
     return data.error;
   }
-  return `${fallback}（HTTP ${error.statusCode ?? ''}）`;
+  return `${fallback}（HTTP ${status ?? ''}）`;
 }
 
 /** 透過 Hono v5 `parseResponse` 解析並驗證 RPC 回應，保留精確推導型別並統一錯誤訊息。 */
-export function unwrap<T extends ClientResponse<any>>(call: Promise<T>, fallback = '請求失敗') {
+export function unwrap<T extends ClientResponse<unknown>>(call: Promise<T>, fallback = '請求失敗') {
   return parseResponse(call).catch(error => {
     if (error instanceof DetailedError) {
-      throw new Error(extractDetailError(error, fallback));
+      throw new Error(responseError(error.detail?.data, fallback, error.statusCode));
     }
     throw error;
   });
 }
 
-/** 讀取非 JSON 錯誤回應（供 CSV／XLSX 串流下載使用）。 */
 export async function readResponseError(response: Response, fallback: string): Promise<string> {
-  try {
-    const payload = (await response.json()) as { error?: unknown };
-    if (typeof payload?.error === 'string' && payload.error) return payload.error;
-  } catch { /* 非 JSON 代理錯誤頁面退回狀態碼提示。 */ }
-  return `${fallback}（HTTP ${response.status}）`;
+  const data: unknown = await response.json().catch(() => null);
+  return responseError(data, fallback, response.status);
 }

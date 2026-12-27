@@ -78,6 +78,72 @@ test('VM scan replaces a finished worker while another VM is still waiting', { t
     { processed: 1, total: 1, problems: 0 });
 });
 
+test('完整與部分快照發布前更新查詢統計，發布後可立即查詢帳號與摘要', {
+  skip: !process.env.DDP_TEST_POSTGRES,
+}, async () => {
+  const pool = database();
+  try {
+    await migrate(pool);
+    for (const status of ['SUCCESS', 'PARTIAL'] as const) {
+      const result = await runSnapshot(pool, null, async (db, id) => {
+        const collected = await collectInto(db, id, fakeSources);
+        return { ...collected, status };
+      });
+      assert.equal(result.status, status);
+      if (!('id' in result)) throw new Error('快照未建立');
+      const { id } = result;
+      // 立即送出本連線的統計計數，避免依賴背景工作或等待固定秒數。
+      await pool.query('SELECT pg_stat_force_next_flush()');
+      const { rows } = await pool.query(`SELECT t.relname FROM pg_stat_user_tables t, snapshots s
+        WHERE s.id=$1 AND t.schemaname='ddp' AND t.last_analyze BETWEEN s.started_at AND s.finished_at`, [id]);
+      const analyzed = new Set(rows.map(row => row.relname));
+      for (const table of ['vms', 'users', 'rdp_principals', 'rdp_group_users', 'policies', 'policy_targets',
+        'user_policies', 'vm_admin_principals', 'vm_admin_group_users']) {
+        assert.ok(analyzed.has(table), `${status} 發布前未更新 ${table} 統計`);
+      }
+      const [accounts, stats] = await Promise.all([
+        queryUsers(pool, id, searchFilters(new URLSearchParams('page_size=1'))),
+        summary(pool, id),
+      ]);
+      assert.equal(accounts.total, 2);
+      assert.equal(stats.access_grants, 2);
+    }
+  } finally { await pool.end(); }
+});
+
+test('統計更新失敗時不發布新快照，上一份快照仍可查詢', {
+  skip: !process.env.DDP_TEST_POSTGRES,
+}, async () => {
+  const pool = database();
+  try {
+    await migrate(pool);
+    const previous = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
+    assert.equal(previous.status, 'SUCCESS');
+    if (!('id' in previous)) throw new Error('快照未建立');
+
+    // 阻擋 ANALYZE，但允許採集寫入與失敗清理。
+    const blocker = await pool.connect();
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query('LOCK TABLE ddp.vm_admin_group_users IN SHARE UPDATE EXCLUSIVE MODE');
+      const failed = await runSnapshot(pool, null, async (db, id) => {
+        const collected = await collectInto(db, id, fakeSources);
+        await db.query("SET lock_timeout = '100ms'");
+        return collected;
+      });
+      assert.equal(failed.status, 'FAILED');
+      if (!('id' in failed)) throw new Error('缺少失敗快照紀錄');
+      const { rows } = await pool.query("SELECT status, diagnostics->>'error' AS error FROM snapshots WHERE id=$1", [failed.id]);
+      assert.deepEqual(rows, [{ status: 'FAILED', error: '快照查詢統計更新失敗' }]);
+      assert.equal((await pool.query('SELECT 1 FROM vms WHERE snapshot_id=$1', [failed.id])).rowCount, 0);
+    } finally {
+      await blocker.query('ROLLBACK');
+      blocker.release();
+    }
+    assert.equal((await summary(pool, previous.id)).access_grants, 2);
+  } finally { await pool.end(); }
+});
+
 test('PostgreSQL collection requires the policy, VM, group and user to agree', {
   skip: !process.env.DDP_TEST_POSTGRES,
 }, async () => {
@@ -111,6 +177,22 @@ test('PostgreSQL collection requires the policy, VM, group and user to agree', {
     const candidates = await queryValues(pool, snapshot, new URLSearchParams({ column: 'group_name',
       filters: JSON.stringify({ group_name: { include: ['missing'] } }), member: 'john.doe' }));
     assert.deepEqual(candidates.values, ['Remote Group']);
+    const emptyPage = await queryUsers(pool, snapshot, searchFilters(new URLSearchParams('page=3&page_size=1')));
+    assert.deepEqual(emptyPage, { ...accounts, page: 3, rows: [] });
+    assert.deepEqual(accounts.filter_columns, [
+      'member_name', 'ps_computer_name', 'group_name', 'policy_name', 'policy_match_status',
+      'target_match_status', 'record_source', 'target_count', 'is_leader', 'is_deputy', 'is_admin',
+    ]);
+    await assert.rejects(queryValues(pool, snapshot, new URLSearchParams('column=user_key')), /無效的欄位篩選/);
+    const orphan = new URLSearchParams({ policy: 'offline-policy', column: 'ps_computer_name' });
+    assert.deepEqual((await queryValues(pool, snapshot, orphan)).values, ['VM1']);
+    for (const [filter, total] of [
+      [{ include: [] }, 0], [{ exclude: [] }, 1], [{ include: [null] }, 1],
+      [{ exclude: ['john.doe'] }, 1], [{ exclude: ['john.doe', null] }, 0],
+    ] as const) {
+      orphan.set('filters', JSON.stringify({ member_name: filter, ps_computer_name: { include: ['VM1'] } }));
+      assert.equal((await queryGrants(pool, snapshot, searchFilters(orphan))).total, total);
+    }
     const exact = await queryGrants(pool, snapshot, searchFilters(new URLSearchParams('policy=offline-policy')));
     assert.equal(exact.rows[0].target_match_status, 'orphan');
     assert.deepEqual((await memberDetail(pool, snapshot, 'john.doe')).rows.map(r => r.policy_name), ['allow-john']);
@@ -135,7 +217,7 @@ test('PostgreSQL collection requires the policy, VM, group and user to agree', {
   }
 });
 
-test('HTTP serves verified grants, exports and the operator-only SQL console', {
+test('HTTP serves verified grants, exports and the read-only SQL console for AD sessions', {
   skip: !process.env.DDP_TEST_POSTGRES,
 }, async () => {
   const { createApp } = await import('../src/http.ts');
@@ -212,14 +294,23 @@ test('HTTP serves verified grants, exports and the operator-only SQL console', {
     const reports = await (await go('/api/reports/orphans?dataset=' + result.id)).json();
     assert.deepEqual(reports.rows.map((row: { target_server_raw: string }) => row.target_server_raw), ['VM1']);
     const csv = await (await go('/api/export.csv' + filters)).text();
-    assert.match(csv, /"allow-john","VM1","Remote Group","john.doe"/);
+    assert.match(csv, /"john.doe","UserDemo","","","Remote Group","allow-john","VM1"/);
     assert.doesNotMatch(csv, /allow-mary/);
     const xlsx = await go('/api/export.xlsx' + filters);
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(await xlsx.arrayBuffer());
     const rows = workbook.getWorksheet('access_grant');
     assert.equal(rows?.rowCount, 2);
-    assert.deepEqual([rows?.getCell('A2').text, rows?.getCell('D2').text], ['allow-john', 'john.doe']);
+    assert.deepEqual([rows?.getCell('A2').text, rows?.getCell('F2').text], ['john.doe', 'allow-john']);
+
+    const paged = new URLSearchParams({
+      dataset: result.id, member: 'AD\\john.doe，mary.doe', member_mode: 'exact', page_size: '1', page: '2',
+    });
+    const secondPage = await (await go('/api/query?' + paged)).json();
+    assert.equal(secondPage.total, 2);
+    assert.deepEqual(secondPage.rows.map((row: { member_name: string }) => row.member_name), ['mary.doe']);
+    const exported = await (await go('/api/export.csv?' + paged)).text();
+    assert.deepEqual(exported.trim().split('\r\n').slice(1).map(line => line.split(',')[0]), ['"john.doe"', '"mary.doe"']);
 
     const post = (path: string, body: unknown, token?: string) => fetch(at(path), {
       method: 'POST', headers: {
@@ -228,6 +319,23 @@ test('HTTP serves verified grants, exports and the operator-only SQL console', {
       },
       body: JSON.stringify(body),
     });
+    for (const role of ['leader', 'deputy', null]) {
+      const saved = await post('/api/server/roles', {
+        dataset: result.id, host_key: 'VM1', user_key: john.accountKey, role,
+      });
+      assert.equal(saved.status, 200);
+      const { roles } = await saved.json();
+      const detail = await (await go('/api/server?dataset=' + result.id + '&key=VM1')).json();
+      assert.deepEqual(detail.roles, roles);
+      if (role === null) {
+        assert.deepEqual(roles, []);
+      } else {
+        const updated_at = new Date(roles[0].updated_at).toISOString();
+        assert.deepEqual(roles, [{ user_key: john.accountKey, username: john.username, role, updated_at }]);
+      }
+      const { rows } = await (await go('/api/query' + filters)).json();
+      assert.deepEqual([rows[0].is_leader, rows[0].is_deputy], [role === 'leader', role === 'deputy']);
+    }
     assert.equal((await post('/api/snapshot/collect', {}, 'invalid')).status, 403);
     const accepted = await post('/api/snapshot/collect', {}, operatorToken);
     assert.equal(accepted.status, 202);
@@ -245,8 +353,8 @@ test('HTTP serves verified grants, exports and the operator-only SQL console', {
     assert.notEqual(job.id, result.id);
     const manual = await (await go('/api/query?dataset=' + job.id + '&member=john.doe&member_mode=exact')).json();
     assert.deepEqual(manual.rows.map((row: { policy_name: string }) => row.policy_name), ['allow-john']);
-    assert.equal((await post('/api/sql', { sql: 'SELECT 1' })).status, 403);
-    const sql = await post('/api/sql', { sql: "SELECT current_user, current_setting('transaction_read_only')" }, operatorToken);
+    assert.equal((await post('/api/sql', { sql: 'SELECT 1' }, 'invalid')).status, 403);
+    const sql = await post('/api/sql', { sql: "SELECT current_user, current_setting('transaction_read_only')" });
     assert.equal(sql.status, 200);
     assert.deepEqual((await sql.json()).rows, [['ddp_sql_reader', 'on']]);
     const limited = await post('/api/sql', { sql: 'SELECT generate_series(1,4)', limit: 2 }, operatorToken);
@@ -279,8 +387,8 @@ test('Existing SDP data, edits and cross-snapshot status keep pending requests o
     await pool.query(`INSERT INTO sdp_request_match (request_fk,policy_name,group_name)
       SELECT id,'Requested Role','Requested Group' FROM sdp_request WHERE snapshot_id=$1`, [first.id]);
     assert.equal((await summary(pool, first.id, true)).sdp_pairs, 2);
-    assert.equal((await queryGrants(pool, first.id, searchFilters(new URLSearchParams('source=sdp')), true)).total, 2);
-    assert.equal((await queryGrants(pool, first.id, searchFilters(new URLSearchParams('source=all&target_match_status=matched_exact')), true)).rows.some(row => row.record_source === 'sdp_request'), false);
+    assert.equal((await queryGrants(pool, first.id, searchFilters(new URLSearchParams('source=sdp')))).total, 2);
+    assert.equal((await queryGrants(pool, first.id, searchFilters(new URLSearchParams('source=all&target_match_status=matched_exact')))).rows.some(row => row.record_source === 'sdp_request'), false);
     assert.deepEqual((await memberDetail(pool, first.id, 'john.doe')).rows.map(row => row.policy_name), ['allow-john']);
 
     const row = (await listRequests(pool, first.id)).rows[0];
@@ -384,17 +492,41 @@ test('v1 uses scoped read-only snapshots and preserves candidate evidence for al
     assert.equal(membershipsResponse.status,200,await membershipsResponse.clone().text());
     const memberData = await membershipsResponse.json();
     assert.equal(memberData.total,2);
+    assert.equal('observed_at' in memberData, false);
     assert.equal(memberData.host_results[1].vm_id,null);
+    const membershipPage = async (page: number) => (await request(path + '/rdp-memberships/search', {
+      snapshot_revision, filters: { hosts: ['vm1.example.test', 'missing'], has_policy: true }, page, page_size: 1,
+    })).json();
+    for (const page of [1, 2, 3]) {
+      const part = await membershipPage(page);
+      assert.deepEqual(part.rows, memberData.rows.slice(page - 1, page));
+      assert.deepEqual(part.host_results, memberData.host_results);
+      assert.deepEqual([part.page, part.page_size, part.total, part.has_more], [page, 1, 2, page === 1]);
+    }
     const targets = await request(path + '/policy-targets/search',{snapshot_revision,filters:{target_match_statuses:['orphan']}});
     assert.equal(targets.status,200,await targets.clone().text());
     assert.equal((await targets.json()).total,1);
+    const orphanHost = { snapshot_revision, filters: { hosts: ['VM1.example.test'], target_match_statuses: ['orphan'] } };
+    const byTarget = await (await request(path + '/policy-targets/search', orphanHost)).json();
+    const byVM = await (await request(path + '/relations/search', orphanHost)).json();
+    assert.equal(byTarget.total, 1);
+    assert.equal(byVM.total, 0);
+    const orphanPrincipal = await (await request(path + '/relations/search', {
+      snapshot_revision, filters: { object_classes: [null, 'Group'], target_match_statuses: ['orphan'] },
+    })).json();
+    assert.equal(orphanPrincipal.total, 1);
+    assert.equal(orphanPrincipal.rows[0].object_class, null);
     const users = await request(path + '/snapshot-users/lookups',{snapshot_revision,accounts:['john.doe','missing']});
     assert.equal(users.status,200,await users.clone().text());
-    assert.deepEqual((await users.json()).rows.map((r: {found:boolean}) => r.found),[true,false]);
+    const people = await users.json();
+    assert(Number.isFinite(Date.parse(people.observed_at)));
+    assert.deepEqual(people.rows.map((r: {found:boolean}) => r.found),[true,false]);
     assert.equal((await request(path + '/snapshot-users/lookups',{snapshot_revision,accounts:['john.doe']},'fixture-snapshot')).status,403);
     const emptySdp = await request(path + '/sdp-requests/search',{snapshot_revision,filters:{accounts:['john.doe']}});
     assert.equal(emptySdp.status,200,await emptySdp.clone().text());
-    assert.equal((await emptySdp.json()).total,0);
+    const pending = await emptySdp.json();
+    assert(Number.isFinite(Date.parse(pending.observed_at)));
+    assert.equal(pending.total, 0);
     await pool.query(`INSERT INTO sdp_user (snapshot_id,user_key,account,bg,nb_hostnames) VALUES ($1,$2,'john.doe','TEST',ARRAY['NB1','NB2'])`, [result.id,john.accountKey]);
     await pool.query(`INSERT INTO sdp_vm VALUES ($1,'vm1','VM1')`,[result.id]);
     await pool.query(`INSERT INTO sdp_request (snapshot_id,request_id,user_key,bg,bu,host_key) VALUES ($1,'000007',$2,'TEST','BU','vm1')`,[result.id,john.accountKey]);

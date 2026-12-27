@@ -22,7 +22,8 @@ const enabled = config.collection.enabled;
 const domain = config.ad.netbiosDomain;
 const dc = config.ad.dcIp;
 const normalization = { domain, dnsSuffix: config.ad.dnsSuffix };
-const sqlEnabled = Boolean(env.DDP_SQL_PASSWORD && env.DDP_OPERATOR_TOKEN);
+const operatorToken = env.DDP_OPERATOR_TOKEN?.trim() ? env.DDP_OPERATOR_TOKEN : undefined;
+const sqlEnabled = Boolean(env.DDP_SQL_PASSWORD && operatorToken);
 const sqlReader = sqlEnabled ? database(env, true) : undefined;
 pool.on('error', () => console.error('PostgreSQL 閒置連線中斷'));
 sqlReader?.on('error', () => console.error('PostgreSQL 唯讀連線中斷'));
@@ -195,7 +196,7 @@ async function main() {
     integration: { accounts, pool: integrationPool, ...normalization,
       allowRemote: config.integration.allowRemote,
       profile: profileUrl && domain ? { url: profileUrl, domain } : undefined },
-    operatorToken: env.DDP_OPERATOR_TOKEN, sqlReader, publicOrigin: env.DDP_PUBLIC_ORIGIN,
+    operatorToken, sqlReader, publicOrigin: env.DDP_PUBLIC_ORIGIN,
     ...normalization,
     profile: profileUrl && domain ? { url: profileUrl, domain } : undefined,
     zenteraUsers: createZenteraUserLoader(

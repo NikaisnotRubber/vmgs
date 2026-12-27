@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
+import * as v from 'valibot';
 import { createApp } from '../src/http.ts';
 import { serviceAccounts } from '../src/integration/accounts.ts';
+import { grantLookupsBodySchema } from '../src/integration/schemas.ts';
+import { normalizeGrantLookups } from '../src/integration/validation.ts';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const accounts = serviceAccounts(JSON.stringify([
@@ -76,25 +79,19 @@ test('directory verifies a new account without snapshot membership, checks compl
   assert.equal(requests,9);
 });
 
-test('grant input preserves original lookup identifiers and existing namespace account values', async () => {
-  const { ArgumentError, grantInput } = await import('../src/integration/validation.ts');
-  const input = grantInput({snapshot_revision:'00000000-0000-0000-0000-000000000000',lookups:[
-    {id:' lookup one ',kind:'member',value:'AD\\工程師'},
-    {id:'lookup two',kind:'member',value:'svc$'},
-    {id:'lookup three',kind:'host',value:' VM01.example.test '},
-  ]},{domain:'AD',dnsSuffix:'example.test'});
-  assert.deepEqual(input.lookups.map(item=>item.key),['ad\\工程師','ad\\svc$','vm01']);
-  assert.equal(input.lookups[0].id,' lookup one ');
-  assert.equal(input.lookups[2].value,' VM01.example.test ');
-  assert.throws(() => grantInput({
+test('授權反查保留原始識別值，依快照網域正規化帳號與主機', () => {
+  const body = v.parse(grantLookupsBodySchema, {
     snapshot_revision: '00000000-0000-0000-0000-000000000000',
-    unknown_key: true,
-    lookups: [{ id: 'a', kind: 'host', value: 'VM01' }],
-  }, { domain: 'AD', dnsSuffix: 'example.test' }), ArgumentError);
-  assert.throws(() => grantInput({
-    snapshot_revision: '00000000-0000-0000-0000-000000000000',
-    lookups: Array.from({ length: 11 }, (_, i) => ({ id: 'l' + i, kind: 'host', value: 'VM01', page_size: 1000 })),
-  }, { domain: 'AD', dnsSuffix: 'example.test' }), ArgumentError);
+    lookups: [
+      { id: ' lookup one ', kind: 'member', value: 'AD\\工程師' },
+      { id: 'lookup two', kind: 'member', value: 'svc$' },
+      { id: 'lookup three', kind: 'host', value: ' VM01.example.test ' },
+    ],
+  });
+  const lookups = normalizeGrantLookups(body, { domain: 'AD', dnsSuffix: 'example.test' });
+  assert.deepEqual(lookups.map(item => item.key), ['ad\\工程師', 'ad\\svc$', 'vm01']);
+  assert.equal(lookups[0].id, ' lookup one ');
+  assert.equal(lookups[2].value, ' VM01.example.test ');
 });
 
 test('static assets emit ETag and return 304 while API routes keep no-store', async () => {

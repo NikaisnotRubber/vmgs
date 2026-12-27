@@ -20,7 +20,7 @@ export function excludeAdminPolicySql(alias?: string): string {
 
 export class InvalidRequest extends Error {}
 
-export function rejectArray<TSchema extends v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>>(schema: TSchema): TSchema {
+function rejectArray<TSchema extends v.GenericSchema>(schema: TSchema): TSchema {
   const originalRun = schema['~run'].bind(schema);
   return Object.assign(schema, {
     '~run'(dataset: v.UnknownDataset, config: v.Config<v.BaseIssue<unknown>>) {
@@ -30,7 +30,7 @@ export function rejectArray<TSchema extends v.BaseSchema<unknown, unknown, v.Bas
   });
 }
 
-export function plainObject<const TEntries extends v.ObjectEntries, const TMessage extends v.ErrorMessage<v.ObjectIssue> | undefined = undefined>(
+function plainObject<const TEntries extends v.ObjectEntries, const TMessage extends v.ErrorMessage<v.ObjectIssue> | undefined = undefined>(
   entries: TEntries,
   message?: TMessage,
 ) {
@@ -44,7 +44,7 @@ export function plainStrictObject<const TEntries extends v.ObjectEntries, const 
   return rejectArray(v.strictObject(entries, message));
 }
 
-export function parseOrThrow<TSchema extends v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>>(
+export function parseOrThrow<TSchema extends v.GenericSchema>(
   schema: TSchema,
   input: unknown,
   fallbackMessage: string,
@@ -62,21 +62,6 @@ export type MatchMode = (typeof matchModes)[number];
 
 export const accountStatuses = ['Active', 'Inactive', 'Pending'] as const;
 export type AccountStatus = (typeof accountStatuses)[number];
-
-export const filterColumns = [
-  'member_name',
-  'ps_computer_name',
-  'group_name',
-  'policy_name',
-  'policy_match_status',
-  'target_match_status',
-  'record_source',
-  'target_count',
-  'is_leader',
-  'is_deputy',
-  'is_admin',
-] as const;
-export type FilterColumn = (typeof filterColumns)[number];
 
 const safeString = (maxLength: number, message: string) =>
   v.pipe(
@@ -141,77 +126,51 @@ export const matchModeSchema = v.picklist(matchModes, '無效的比對模式');
 
 export const bgOptionSchema = v.picklist(BG_OPTIONS, '無效的 BG 選項');
 
-export const memberNamesParamsSchema = v.object({
-  vm: v.pipe(
-    v.string('無效的成員清單識別資料'),
-    v.nonEmpty('無效的成員清單識別資料'),
-    v.check(value => value.length <= 256 && !value.includes('\0'), '無效的成員清單識別資料'),
-  ),
-  sid: v.pipe(
-    v.string('無效的成員清單識別資料'),
-    v.nonEmpty('無效的成員清單識別資料'),
-    v.check(value => value.length <= 256 && !value.includes('\0'), '無效的成員清單識別資料'),
-  ),
-});
-
-const stringFilterValuesSchema = v.pipe(
-  v.array(
-    v.nullable(
-      v.pipe(
-        v.string('無效的欄位篩選'),
-        v.check(value => !value.includes('\0'), '無效的欄位篩選'),
-      ),
-    ),
-    '無效的欄位篩選',
-  ),
-  v.maxLength(10_000, '無效的欄位篩選'),
+const memberListId = v.pipe(
+  safeString(256, '無效的成員清單識別資料'),
+  v.nonEmpty('無效的成員清單識別資料'),
 );
+export const memberNamesParamsSchema = v.object({ vm: memberListId, sid: memberListId });
 
-const targetCountFilterValuesSchema = v.pipe(
-  v.array(
-    v.nullable(
-      v.pipe(
-        v.number('無效的欄位篩選'),
-        v.safeInteger('無效的欄位篩選'),
-        v.minValue(0, '無效的欄位篩選'),
-        v.maxValue(2147483647, '無效的欄位篩選'),
-      ),
-    ),
-    '無效的欄位篩選',
-  ),
-  v.maxLength(10_000, '無效的欄位篩選'),
-);
+const invalidFilter = '無效的欄位篩選';
 
-const columnFilterEntry = <T extends v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>>(valuesSchema: T) =>
-  v.union(
-    [
-      plainStrictObject({ include: valuesSchema }, '無效的欄位篩選'),
-      plainStrictObject({ exclude: valuesSchema }, '無效的欄位篩選'),
-    ],
-    '無效的欄位篩選',
-  );
+function columnFilter<T extends v.GenericSchema>(item: T, limit = 10_000) {
+  const values = v.pipe(v.array(item, invalidFilter), v.maxLength(limit, invalidFilter));
+  return v.optional(v.union([
+    plainStrictObject({ include: values }, invalidFilter),
+    plainStrictObject({ exclude: values }, invalidFilter),
+  ], invalidFilter));
+}
 
-const booleanFilterValuesSchema = v.pipe(
-  v.array(v.boolean('無效的欄位篩選'), '無效的欄位篩選'),
-  v.maxLength(4, '無效的欄位篩選'),
-);
+const textFilter = columnFilter(v.nullable(v.pipe(
+  v.string(invalidFilter),
+  v.check(value => !value.includes('\0'), invalidFilter),
+)));
+const countFilter = columnFilter(v.nullable(v.pipe(
+  v.number(invalidFilter),
+  v.safeInteger(invalidFilter),
+  v.minValue(0, invalidFilter),
+  v.maxValue(2147483647, invalidFilter),
+)));
+const booleanFilter = columnFilter(v.boolean(invalidFilter), 4);
 
-export const columnFiltersSchema = plainStrictObject(
-  {
-    member_name: v.optional(columnFilterEntry(stringFilterValuesSchema)),
-    ps_computer_name: v.optional(columnFilterEntry(stringFilterValuesSchema)),
-    group_name: v.optional(columnFilterEntry(stringFilterValuesSchema)),
-    policy_name: v.optional(columnFilterEntry(stringFilterValuesSchema)),
-    policy_match_status: v.optional(columnFilterEntry(stringFilterValuesSchema)),
-    target_match_status: v.optional(columnFilterEntry(stringFilterValuesSchema)),
-    record_source: v.optional(columnFilterEntry(stringFilterValuesSchema)),
-    target_count: v.optional(columnFilterEntry(targetCountFilterValuesSchema)),
-    is_leader: v.optional(columnFilterEntry(booleanFilterValuesSchema)),
-    is_deputy: v.optional(columnFilterEntry(booleanFilterValuesSchema)),
-    is_admin: v.optional(columnFilterEntry(booleanFilterValuesSchema)),
-  },
-  '無效的欄位篩選',
-);
+export const columnFiltersSchema = plainStrictObject({
+  member_name: textFilter,
+  ps_computer_name: textFilter,
+  group_name: textFilter,
+  policy_name: textFilter,
+  policy_match_status: textFilter,
+  target_match_status: textFilter,
+  record_source: textFilter,
+  target_count: countFilter,
+  is_leader: booleanFilter,
+  is_deputy: booleanFilter,
+  is_admin: booleanFilter,
+}, invalidFilter);
+
+export const filterColumnSchema = v.keyof(columnFiltersSchema, invalidFilter);
+export type FilterColumn = v.InferOutput<typeof filterColumnSchema>;
+export const filterColumns: readonly FilterColumn[] = filterColumnSchema.options;
 
 export const positiveIntParamSchema = (fallback: number, max: number) =>
   v.pipe(

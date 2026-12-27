@@ -18,7 +18,7 @@
 - 啟用採集時，網頁先向配置的 AD 網域控制站驗證登入。只接受該網域的短帳號，密碼原樣交給 Samba。採集模式的資料 API 都要求有效工作階段。純查詢模式維持無 AD 依賴。
 - 工作階段使用伺服器記憶體與隨機 cookie ID。有效期為 24 小時。登出、到期、程序重啟會解除授權與排程資格。前端只持有 opaque cookie，密碼不進資料庫、瀏覽器儲存、URL、日誌、環境變數或磁碟。
 - Windows RPC 以 Samba 的 `PASSWD_FD` 從子程序管道接收密碼。採用鏡像內 Samba 4.17 可安全讀取的 127 UTF-8 bytes 上限。移除 `AD_USERNAME`、`AD_PASSWORD_FILE`、密碼檔與臨時認證檔這條路徑。既有的 DNS、DC、網域配置用來定位認證服務。
-- 手動採集使用觸發操作的登入帳密。既有 `DDP_OPERATOR_TOKEN` 繼續授權手動採集、排程與唯讀 SQL。操作員可明確指派自己的工作階段給排程。有效排程工作階段只有一個，其他登入者不能取代它。無有效工作階段時等候授權，已開始的採集可以完成。
+- 手動採集使用觸發操作的登入帳密。設定非空白的 `DDP_OPERATOR_TOKEN` 後，所有有效 AD 工作階段均可同源呼叫手動採集、排程與已啟用的唯讀 SQL，無須傳送權杖。若明確提供 Authorization 標頭，仍會驗證 Bearer 權杖。純查詢模式的唯讀 SQL 必須提供有效權杖。操作員可明確指派自己的工作階段給排程。有效排程工作階段只有一個，其他登入者不能取代它。無有效工作階段時等候授權，已開始的採集可以完成。
 - 遠端登入需 HTTPS。採集 Compose 預設啟動 Nginx，透過 Docker 網路轉送至 Explorer。離線套件的 `deploy.sh` 可依宿主機 LAN IPv4 產生或沿用憑證，用戶端首次匯入 CA 公開憑證。`DDP_PUBLIC_ORIGIN` 必須與瀏覽器使用的 HTTPS 來源一致，包含非標準埠。純查詢 Compose 預設綁定 loopback，使用 HTTP。
 - zCenter 的 `credentials.json` 是 API 金鑰，資料庫密碼屬於服務連線。VMGS Java 登入、LDAP、Local Admin、Flyway 與快照資料表不屬於本功能。
 
@@ -35,8 +35,8 @@
 | `GET /api/session` | 回傳 `{ required, username, scheduleOwner, ownsSchedule }`。未登入或無排程所有人時相關欄位為 `null` |
 | `POST /api/session/login` | JSON `{ username, password }`。驗證成功後設定 HttpOnly cookie |
 | `POST /api/session/logout` | 清除本工作階段與它的排程授權 |
-| `POST /api/session/schedule` | 帶操作權杖和工作階段。授權目前使用者的登入帳密供排程使用，或回報其他工作階段已占用 |
-| `POST /api/snapshot/collect` | 帶操作權杖和工作階段。沿用原有工作 ID，使用觸發者的登入帳密 |
+| `POST /api/session/schedule` | 須設定操作權杖並以有效 AD 工作階段同源呼叫。授權目前使用者的登入帳密供排程使用，或回報其他工作階段已占用 |
+| `POST /api/snapshot/collect` | 須設定操作權杖並以有效 AD 工作階段同源呼叫。沿用原有工作 ID，使用觸發者的登入帳密 |
 | `GET /api/status` | 保留既有欄位，新增 `scheduleReady` 表示是否有可用的排程工作階段 |
 | `GET /api/status?progress=1` | 回傳 `{ progress, now }`，採集模式沿用登入檢查。`progress` 為最近一次手動或排程採集的狀態、階段、時間與可用計數。程序尚無採集紀錄時為 `null` |
 
