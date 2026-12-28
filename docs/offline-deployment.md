@@ -71,16 +71,16 @@ Nginx 透過 Docker 網路轉送至 Explorer，只有 Nginx 對宿主機發布�
 
 <!-- end-offline-guide -->
 
-空間名：
-CMM SI/SP
-管理員和Jira權限 申請人：
-1.	yaohua.hong@deltaww.com（洪耀華）
-2.	tian.xia@deltaww.com （夏天）
-3.	carol.lei@deltaww.com （雷娟）
+範例一（以下姓名及信箱皆為虛構資料）
+範例專案 A
+Jira 權限申請
+Example User 01 user01@example.com
+Example User 02 user02@example.com
+Example User 03 user03@example.com
 
-空間名：
-CMM HW
-管理員和Jira權限 申請人：
-1.	kai.song@deltaww.com（宋凱）
-2.	ningguo.cai@deltaww.com （蔡寧果）
-3.	tian.xia@deltaww.com （夏天）
+範例二（以下姓名及信箱皆為虛構資料）
+範例專案 B
+Jira 權限申請
+Example User 04 user04@example.com
+Example User 05 user05@example.com
+Example User 06 user06@example.com
