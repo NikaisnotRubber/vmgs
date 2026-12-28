@@ -165,7 +165,7 @@ export const columnFiltersSchema = plainStrictObject({
   target_count: countFilter,
   is_leader: booleanFilter,
   is_deputy: booleanFilter,
-  is_admin: booleanFilter,
+  is_admin: columnFilter(v.nullable(v.boolean(invalidFilter)), 4),
 }, invalidFilter);
 
 export const filterColumnSchema = v.keyof(columnFiltersSchema, invalidFilter);
@@ -278,6 +278,11 @@ export const userStatusInputSchema = v.object({
   loaStartDate: loaDateInputSchema('LOA Start Date'),
   loaEndDate: loaDateInputSchema('LOA End Date'),
 });
+
+export const accessMemberSchema = plainStrictObject({
+  username: v.pipe(v.string(), v.trim(), v.regex(AD_SHORT_ACCOUNT_PATTERN, '請輸入有效的 AD 短帳號')),
+  role: v.picklist(['system_admin', 'administrator', 'users'], '無效的系統角色'),
+}, '無效的權限設定');
 
 export const vmRoles = ['leader', 'deputy'] as const;
 export type VmRole = (typeof vmRoles)[number];

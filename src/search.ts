@@ -4,7 +4,6 @@ import { querySql } from './db.ts';
 import type { QueryClient } from './db.ts';
 import {
   AD_NAME_PATTERN,
-  AD_SHORT_ACCOUNT_PATTERN,
   bgOptionSchema,
   columnFiltersSchema,
   dataSourceSchema,
@@ -16,9 +15,8 @@ import {
   memberNamesParamsSchema,
   parseOrThrow,
   positiveIntParamSchema,
-  serverRoleUpdateSchema,
 } from './schemas.ts';
-import type { ColumnFilters, FilterColumn } from './schemas.ts';
+import type { ColumnFilters, FilterColumn, ServerRoleUpdateInput } from './schemas.ts';
 import { splitSearchTerms } from './search-shared.ts';
 import { sql } from './sql.ts';
 import type { SqlFragment } from './sql.ts';
@@ -212,11 +210,11 @@ function orderedGrants(where: SqlFragment, order: string) {
   return sql`SELECT ${grantColumns} FROM v_explorer_grant WHERE ${where} ORDER BY ${sql.raw(order)}`;
 }
 
-type AccountMetadata = { user_key: string; status: string; loa_start_date: string | null; loa_end_date: string | null;
+type AccountMetadata = { user_key: string; status: string; loa_start_date?: string | null; loa_end_date?: string | null;
   sdp_request_ids?: string[]; sdp_updated_at?: Date | null; nb_hostnames?: string[]; source_bg?: string | null; source_bu?: string | null };
 
 /** 先依符合全部條件的帳號分頁，再取得同一帳號的 VM 關聯及命中狀態。 */
-export async function queryUsers(pool: QueryClient, id: string, filters: Filters, includePrivate = false) {
+export async function queryUsers(pool: QueryClient, id: string, filters: Filters, includePrivate = false, includeLoa = true) {
   const { whereFrag, scopeFrag, memberSearch, dir, page, pageSize } = filters;
   const whereSql = whereFrag(id);
   const paged = await querySql<{ total: number; keys: string[] }>(pool, sql`
@@ -240,7 +238,7 @@ export async function queryUsers(pool: QueryClient, id: string, filters: Filters
     ORDER BY user_key ${sql.raw(dir)}, ps_computer_name, policy_name, group_name, policy_id, rdp_id`;
   const [result, meta] = await Promise.all([
     querySql<Grant & { user_key: string; member_name: string | null; matched: boolean }>(pool, detailQuery),
-    pool.query<AccountMetadata>(`SELECT s.account_key AS user_key, COALESCE(e.status, 'Active') AS status, e.loa_start_date::text AS loa_start_date, e.loa_end_date::text AS loa_end_date${includePrivate ? ',u.sdp_request_ids,u.sdp_updated_at,u.nb_hostnames,u.source_bg,u.source_bu' : ''}
+    pool.query<AccountMetadata>(`SELECT s.account_key AS user_key, COALESCE(e.status, 'Active') AS status${includeLoa ? ', e.loa_start_date::text AS loa_start_date, e.loa_end_date::text AS loa_end_date' : ''}${includePrivate ? ',u.sdp_request_ids,u.sdp_updated_at,u.nb_hostnames,u.source_bg,u.source_bu' : ''}
       FROM users s LEFT JOIN explorer_user e ON e.user_key=s.account_key
       ${includePrivate ? 'LEFT JOIN snapshot_user_sdp u ON u.user_key=s.account_key AND u.snapshot_id=$1' : ''}
       WHERE s.snapshot_id=$1 AND s.account_key=ANY($2::text[])`, [id, keys]),
@@ -292,7 +290,7 @@ async function listVmRoles(pool: QueryClient, snapshot: string, hostKey: string)
 }
 
 export async function serverDetail(pool: QueryClient, id: string, host: string) {
-  const vm = (await pool.query(`SELECT vm_id, hostname, host_key, scan_status, issues FROM vms
+  const vm = (await pool.query(`SELECT vm_id, hostname, host_key, scan_status, admin_scan_complete, issues FROM vms
     WHERE snapshot_id=$1 AND (host_key=lower($2) OR lower(hostname)=lower($2))`, [id, host])).rows[0];
   if (!vm) return { key: host, vm: null, entries: [], grants: [], members: [], admins: [], roles: [], targets: [] };
   const args = [id, vm.vm_id];
@@ -325,23 +323,24 @@ export async function serverDetail(pool: QueryClient, id: string, host: string) 
   };
 }
 
-function normalizeVmRoleUserKey(rawUserKey: string, domain: string): string {
-  const trimmed = rawUserKey.trim();
-  const slash = trimmed.indexOf('\\');
-  if (slash >= 0) {
-    const ns = trimmed.slice(0, slash).trim();
-    const user = trimmed.slice(slash + 1).trim();
-    if (!ns || !AD_SHORT_ACCOUNT_PATTERN.test(user)) throw new InvalidRequest('無效的使用者帳號');
-    return accountKey(ns, user);
+function normalizeVmRoleUserKey(input: ServerRoleUpdateInput, domain: string): string {
+  const raw = input.user_key.toLowerCase();
+  const slash = raw.indexOf('\\');
+  const ns = slash < 0 ? domain : raw.slice(0, slash);
+  const user = raw.slice(slash + 1);
+  if (!ns) throw new InvalidRequest('請輸入完整網域帳號（例如 DOMAIN\\account）');
+  // 舊版可能已把別台 VM 的本機帳號綁到這台，仍允許以已儲存的完整鍵移除。
+  if (slash >= 0 && input.role === null) return raw;
+  if (ns !== 'local:' + input.host_key && !AD_NAME_PATTERN.test(ns)) {
+    throw new InvalidRequest('請輸入有效網域或此 VM 的本機帳號');
   }
-  if (!AD_SHORT_ACCOUNT_PATTERN.test(trimmed)) throw new InvalidRequest('無效的使用者帳號');
-  if (!AD_NAME_PATTERN.test(domain)) throw new InvalidRequest('請輸入完整網域帳號（例如 DOMAIN\\account）');
-  return accountKey(domain, trimmed);
+  try { return accountKey(ns, user); }
+  catch { throw new InvalidRequest('無效的使用者帳號'); }
 }
 
 /** 新增、切換或移除指定 VM（host_key）的班長／副班長（跨快照保留且同 VM 同人互斥）。 */
-export async function updateServerRole(pool: Pool, snapshot: string, raw: unknown, domain: string) {
-  const parsed = parseOrThrow(serverRoleUpdateSchema, raw, '無效的 VM 幹部設定資料');
+export async function updateServerRole(pool: Pool, snapshot: string, parsed: ServerRoleUpdateInput, domain: string) {
+  const normalizedKey = normalizeVmRoleUserKey(parsed, domain);
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
@@ -350,20 +349,6 @@ export async function updateServerRole(pool: Pool, snapshot: string, raw: unknow
       [snapshot, parsed.host_key],
     );
     if (!vmRes.rowCount) throw new InvalidRequest('所選快照找不到此 VM');
-
-    let normalizedKey: string;
-    if (parsed.user_key.includes('\\')) {
-      normalizedKey = normalizeVmRoleUserKey(parsed.user_key, domain);
-    } else {
-      // 若輸入為短帳號，優先比對快照內既有單一帳號鍵，否則以設定的 AD 網域組裝。
-      const matched = await db.query<{ account_key: string }>(
-        'SELECT account_key FROM users WHERE snapshot_id=$1 AND lower(username)=lower($2) LIMIT 2',
-        [snapshot, parsed.user_key],
-      );
-      normalizedKey = matched.rows.length === 1
-        ? matched.rows[0].account_key
-        : normalizeVmRoleUserKey(parsed.user_key, domain);
-    }
 
     if (parsed.role === null) {
       await db.query(
@@ -404,7 +389,7 @@ export async function memberNames(pool: QueryClient, id: string, vm: string, sid
 
 export async function memberDetail(pool: QueryClient, id: string, name: string) {
   const [grants, members] = await Promise.all([
-    pool.query(`SELECT * FROM v_access_grant WHERE snapshot_id=$1 AND (lower(member_name)=lower($2) OR user_key=lower($2))
+    pool.query(`SELECT * FROM v_explorer_grant WHERE snapshot_id=$1 AND record_source='snapshot' AND (lower(member_name)=lower($2) OR user_key=lower($2))
       ORDER BY policy_name, ps_computer_name, principal_name, user_key`, [id, name]),
     pool.query(`SELECT vm.hostname, vm.host_key, m.principal_name, m.principal_kind, m.username, m.user_key
       FROM v_vm_user m JOIN vms vm USING (snapshot_id, vm_id)

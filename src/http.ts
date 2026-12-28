@@ -10,9 +10,12 @@ import type { Context } from 'hono';
 import ExcelJS from 'exceljs';
 import type { Pool } from 'pg';
 import * as v from 'valibot';
+import { createAccess } from './access.ts';
+import type { AccessRole } from './api-contract.ts';
 import { createIntegrationApp } from './integration/app.ts';
 import type { IntegrationOptions } from './integration/app.ts';
 import {
+  accessMemberSchema,
   credentialsSchema,
   dataSourceSchema,
   directoryAccountsSchema,
@@ -21,6 +24,7 @@ import {
   lookupKeySchema,
   LOOPBACK_PEERS,
   parseOrThrow,
+  serverRoleUpdateSchema,
   snapshotIdSchema,
   sqlConsoleBodySchema,
 } from './schemas.ts';
@@ -44,6 +48,13 @@ const PUBLIC_API_PATHS: ReadonlySet<string> = new Set([
   '/api/session/logout',
 ]);
 
+// 一般帳號僅允許列出的查閱路由。新增的 GUI API 預設不開放給 users。
+const USER_READ_PATHS = new Set([
+  '/api/status', '/api/datasets', '/api/query', '/api/query/values', '/api/query/name-list',
+  '/api/summary', '/api/server', '/api/member', '/api/reports/orphans',
+  '/api/reports/no_target', '/api/reports/multi_server_members',
+]);
+
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/style.css', ['style.css', 'text/css']],
@@ -53,6 +64,7 @@ const assets = new Map([
 type CachedAsset = { body: Uint8Array<ArrayBuffer>; type: string; etag: string };
 
 type Options = {
+  systemAdmin?: string;
   operatorToken?: string;
   integration?: IntegrationOptions;
   sqlReader?: Pool;
@@ -80,6 +92,7 @@ type Options = {
 type HttpEnv = {
   Bindings: { peer?: string };
   Variables: {
+    role: AccessRole | null;
     sessionId?: string;
     session?: Session;
   };
@@ -229,18 +242,31 @@ function formatChineseName(firstName: string | undefined, lastName: string | und
   return last || first ? `${last}${first}` : '';
 }
 
-function createExportBatchFormatter(options: Options, signal: AbortSignal) {
-  let zenteraPromise: Promise<ReadonlyMap<string, ZenteraUserDirectoryEntry>> | null = null;
+// 同一匯出的所有批次共用補全時限。共用的 zCenter 請求可以繼續，但本次匯出不再等待。
+export function createExportBatchFormatter(
+  options: Pick<Options, 'profile' | 'zenteraUsers'>, request: AbortSignal, budgetMs = 20_000,
+) {
+  const signal = AbortSignal.any([request, AbortSignal.timeout(budgetMs)]);
   const profileCache = new Map<string, Profile | null>();
   const profileDomain = options.profile?.domain.toLowerCase() ?? '';
+  let zenteraMap: ReadonlyMap<string, ZenteraUserDirectoryEntry> | undefined;
 
   return async (batch: Grant[]): Promise<string[][]> => {
-    if (!zenteraPromise) {
-      zenteraPromise = options.zenteraUsers
-        ? options.zenteraUsers().catch(() => new Map<string, ZenteraUserDirectoryEntry>())
-        : Promise.resolve(new Map<string, ZenteraUserDirectoryEntry>());
+    if (!zenteraMap) {
+      const empty = new Map<string, ZenteraUserDirectoryEntry>();
+      zenteraMap = empty;
+      if (options.zenteraUsers && !signal.aborted) {
+        const { promise, resolve } = Promise.withResolvers<typeof empty>();
+        const stop = () => resolve(empty);
+        signal.addEventListener('abort', stop, { once: true });
+        try {
+          zenteraMap = await Promise.race([options.zenteraUsers().catch(() => empty), promise]);
+        } finally {
+          signal.removeEventListener('abort', stop);
+        }
+      }
     }
-    const zenteraMap = await zenteraPromise;
+    const directory = zenteraMap;
 
     if (options.profile && !signal.aborted) {
       const missing = new Set<string>();
@@ -266,7 +292,7 @@ function createExportBatchFormatter(options: Options, signal: AbortSignal) {
     return batch.map(row => {
       const account = typeof row.member_name === 'string' ? row.member_name : '';
       const userKey = typeof row.user_key === 'string' ? row.user_key.toLowerCase() : '';
-      const zentera = (userKey ? zenteraMap.get(userKey) : undefined) ?? (account ? zenteraMap.get(account.toLowerCase()) : undefined);
+      const zentera = (userKey ? directory.get(userKey) : undefined) ?? (account ? directory.get(account.toLowerCase()) : undefined);
       const profile = account ? profileCache.get(account.toLowerCase()) ?? null : null;
       const chineseName = formatChineseName(zentera?.firstName, zentera?.lastName)
         || formatChineseName(profile?.firstName, profile?.lastName);
@@ -285,7 +311,7 @@ function createExportBatchFormatter(options: Options, signal: AbortSignal) {
         typeof row.target_server_raw === 'string' ? row.target_server_raw : '',
         row.is_leader === true ? 'V' : '',
         row.is_deputy === true ? 'V' : '',
-        row.is_admin === true ? 'V' : '',
+        row.is_admin == null ? '未知' : row.is_admin === true ? 'V' : '',
       ];
     });
   };
@@ -294,6 +320,7 @@ function createExportBatchFormatter(options: Options, signal: AbortSignal) {
 export function createApp(pool: Pool, options: Options) {
   const collection = options.collection;
   const sessions = collection?.sessions;
+  const access = createAccess(pool, options.domain ?? options.profile?.domain ?? '', options.systemAdmin);
   const origin = collection ? httpsOrigin(options.publicOrigin) : undefined;
   const secure = Boolean(origin);
   const cookie = secure ? '__Host-ddp_session' : 'ddp_session';
@@ -304,10 +331,10 @@ export function createApp(pool: Pool, options: Options) {
   let windowEnds = 0;
   let pendingLogins = 0;
 
-  function sessionStatus(session?: Session) {
-    const owner = session ? sessions?.schedule() : undefined;
+  function sessionStatus(session: Session | undefined, role: AccessRole | null) {
+    const owner = session && role !== 'users' ? sessions?.schedule() : undefined;
     return {
-      required: Boolean(sessions), username: session?.credentials.username ?? null,
+      role, required: Boolean(sessions), username: session?.credentials.username ?? null,
       scheduleOwner: owner?.credentials.username ?? null, ownsSchedule: Boolean(owner && owner.id === session?.id),
     };
   }
@@ -383,10 +410,10 @@ export function createApp(pool: Pool, options: Options) {
     });
   }
 
-  const requireSession = defineMiddleware(async (c, next) => {
-    if (collection && !c.get('session')) return c.json({ error: '請先登入 AD' }, 401);
-    await next();
-  });
+  function canOperate(c: HttpContext) {
+    const role = c.get('role');
+    return !collection || role === 'system_admin' || role === 'administrator';
+  }
 
   const requireOperator = defineMiddleware(async (c, next) => {
     if (options.operatorToken && c.get('session') && !c.req.raw.headers.has('authorization')) return next();
@@ -401,15 +428,33 @@ export function createApp(pool: Pool, options: Options) {
     await next();
   });
 
-  // 採集模式下已通過同源與 AD 工作階段驗證即可修改帳號狀態；純查詢模式維持僅限本機 loopback。
-  const requireStatusEdit = collection ? requireSession : requireLocalPost;
+  const requireSystemAdmin = defineMiddleware(async (c, next) => {
+    if (!collection || c.get('role') !== 'system_admin') return c.json({ error: '僅限 System admin 操作' }, 403);
+    await next();
+  });
+
+  // 採集模式由下方全站中介層驗證管理員，純查詢模式維持僅限本機 loopback。
+  const requireStatusEdit = defineMiddleware(async (c, next) => {
+    if (!collection) return requireLocalPost(c, next);
+    await next();
+  });
 
   base.use('/api/*', defineMiddleware(async (c, next) => {
     if (c.req.path.startsWith('/api/v1')) return next();
     if (collection && c.req.raw.method === 'POST' && !sameOrigin(c.req.raw, origin)) {
       return c.json({ error: '請透過設定的服務網址操作' }, 403);
     }
-    return PUBLIC_API_PATHS.has(c.req.path) ? next() : requireSession(c, next);
+    const session = c.get('session');
+    const isPublic = PUBLIC_API_PATHS.has(c.req.path);
+    if (!isPublic && collection && !session) return c.json({ error: '請先登入 AD' }, 401);
+    const role = session && (!isPublic || c.req.path === '/api/session')
+      ? await access.roleOf(session.credentials.username) : null;
+    c.set('role', role);
+    if (!isPublic && !canOperate(c) &&
+        (c.req.method !== 'GET' || !USER_READ_PATHS.has(c.req.path))) {
+      return c.json({ error: '此功能僅限管理員使用' }, 403);
+    }
+    return next();
   }));
 
   // 共用快照 POST／GET 解析輔助（保留回傳型別供 Hono RPC 推導）。
@@ -430,7 +475,8 @@ export function createApp(pool: Pool, options: Options) {
   ) => async (c: HttpContext) => {
     const params = new URL(c.req.url).searchParams;
     const source = parseOrThrow(dataSourceSchema, params.get('source') || 'snapshot', '無效的資料來源');
-    const local = localRequest(c.req.raw, c.env?.peer);
+    const local = canOperate(c) && localRequest(c.req.raw, c.env?.peer);
+    if (source !== 'snapshot' && !canOperate(c)) return c.json({ error: '一般帳號僅可查閱快照' }, 403);
     if ((source !== 'snapshot' || requireLocalPath) && !local) {
       return c.json({ error: '請透過本機服務網址操作' }, 403);
     }
@@ -457,9 +503,24 @@ export function createApp(pool: Pool, options: Options) {
   const requireLookupKey = (params: URLSearchParams) =>
     parseOrThrow(lookupKeySchema, params.get('key'), '請輸入有效的主機名稱或使用者帳號');
 
+  // 保留有大小上限的 JSON 讀取，並把驗證過的輸入型別交給 Hono RPC。
+  const jsonInput = <S extends v.GenericSchema<unknown, object>>(schema: S) =>
+    defineMiddleware<{ in: { json: v.InferInput<S> }; out: { json: v.InferOutput<S> } }>(async (c, next) => {
+      c.req.addValidatedData('json', parseOrThrow(schema, await readJson(c.req.raw), '無效的操作資料'));
+      await next();
+    });
+
+  type PrefixQuery = { query: { prefix: string } };
+  const candidateQuery = defineMiddleware<{ in: PrefixQuery; out: PrefixQuery }>(async (c, next) => {
+    const prefixes = c.req.queries('prefix');
+    if (prefixes?.length !== 1) throw new InvalidRequest('請提供一個帳號前綴');
+    c.req.addValidatedData('query', { prefix: prefixes[0].trim() });
+    await next();
+  });
+
   // 鏈式註冊 GUI API 路由，保留完整 Hono v5 RPC 型別推導。
   const app = base
-    .get('/api/session', defineHandler(c => c.json(sessionStatus(c.get('session')), 200)))
+    .get('/api/session', defineHandler(c => c.json(sessionStatus(c.get('session'), c.get('role')), 200)))
     .get('/api/health', defineHandler(async c => {
       await pool.query('SELECT 1');
       return c.json({ ok: true as const }, 200);
@@ -488,10 +549,11 @@ export function createApp(pool: Pool, options: Options) {
       } finally {
         pendingLogins--;
       }
+      const role = await access.roleOf(credentials.username);
       const authenticated = collection.sessions.create(credentials, c.get('sessionId'));
       if (!authenticated) return c.json({ error: '工作階段已達上限，請稍後再試' }, 503);
       setSessionCookie(c, cookie, secure, authenticated.id);
-      return c.json(sessionStatus(authenticated), 200);
+      return c.json(sessionStatus(authenticated, role), 200);
     }))
     .post('/api/session/logout', defineHandler(c => {
       if (!collection) return c.json({ error: '找不到此功能' }, 404);
@@ -499,12 +561,20 @@ export function createApp(pool: Pool, options: Options) {
       setSessionCookie(c, cookie, secure);
       return c.json({ ok: true as const }, 200);
     }))
+    .get('/api/access', requireSystemAdmin, async c => c.json(await access.overview(), 200))
+    .get('/api/access/candidates', requireSystemAdmin, candidateQuery, async c =>
+      c.json(await access.candidates(c.req.valid('query').prefix), 200))
+    .post('/api/access', requireSystemAdmin, jsonInput(accessMemberSchema), async c => {
+      const member = await access.assign(c.get('session')!.credentials.username, c.req.valid('json'));
+      sessions!.revokeAccount(member.username);
+      return c.json(member, 200);
+    })
     .post('/api/session/schedule', defineHandler(requireOperator, c => {
       const session = c.get('session');
       if (!collection || !session) return c.json({ error: '找不到此功能' }, 404);
       if (!collection.sessions.assignSchedule(session.id)) return c.json({ error: '排程已由其他工作階段授權' }, 409);
       options.adGroups?.onScheduleAssigned?.();
-      return c.json(sessionStatus(session), 200);
+      return c.json(sessionStatus(session, c.get('role')), 200);
     }))
     .post('/api/snapshot/collect', defineHandler(requireOperator, c => {
       const session = c.get('session');
@@ -577,20 +647,22 @@ export function createApp(pool: Pool, options: Options) {
       }
       const { rows } = await pool.query(`SELECT id, scheduled_for, started_at, finished_at, status, diagnostics
         FROM snapshots ORDER BY id DESC LIMIT 25`);
+      const canManage = canOperate(c);
+      const local = canManage && localRequest(c.req.raw, c.env?.peer, false);
       return c.json({
-        runs: rows, collecting: options.isCollecting(), scheduleEnabled: Boolean(collection),
-        scheduleReady: Boolean(sessions?.schedule()), manualEnabled: Boolean(collection && options.operatorToken),
+        runs: rows, collecting: options.isCollecting(), scheduleEnabled: Boolean(canManage && collection && options.operatorToken),
+        scheduleReady: Boolean(canManage && sessions?.schedule()), manualEnabled: Boolean(canManage && collection && options.operatorToken),
         scheduleCrons: [...(options.schedule?.crons ?? DEFAULT_SCHEDULE_CRONS)],
         scheduleTimezone: options.schedule?.timezone ?? DEFAULT_SCHEDULE_TIMEZONE,
-        sqlEnabled: Boolean(options.sqlReader && options.operatorToken), profileEnabled: Boolean(options.profile),
-        localOperations: localRequest(c.req.raw, c.env?.peer, false),
-        canEditStatus: Boolean(collection ? c.get('session') : localRequest(c.req.raw, c.env?.peer, false)),
+        sqlEnabled: Boolean(canManage && options.sqlReader && options.operatorToken), profileEnabled: Boolean(local && options.profile),
+        localOperations: local,
+        canEditStatus: collection ? canManage : local,
       }, 200);
     }))
     .get('/api/query', withSnapshotGet(async (c, ctx) => {
       const filters = searchFilters(ctx.params);
       return c.json(await (ctx.params.get('view') === 'users'
-        ? queryUsers(pool, ctx.snapshot, filters, ctx.local)
+        ? queryUsers(pool, ctx.snapshot, filters, ctx.local, canOperate(c))
         : queryGrants(pool, ctx.snapshot, filters)), 200);
     }))
     .get('/api/query/values', withSnapshotGet(async (c, ctx) =>
@@ -618,7 +690,7 @@ export function createApp(pool: Pool, options: Options) {
     .get('/api/export.csv', withSnapshotGet(async (c, ctx) => {
       const filters = searchFilters(ctx.params);
       const exporter = await openGrantExport(pool, ctx.snapshot, filters);
-      const formatBatch = createExportBatchFormatter(options, c.req.raw.signal);
+      const formatBatch = createExportBatchFormatter(ctx.local ? options : {}, c.req.raw.signal);
       c.header('Content-Type', 'text/csv; charset=utf-8');
       c.header('Content-Disposition', 'attachment; filename="access_grant.csv"');
       return stream(c, async s => {
@@ -639,7 +711,7 @@ export function createApp(pool: Pool, options: Options) {
     .get('/api/export.xlsx', withSnapshotGet(async (c, ctx) => {
       const filters = searchFilters(ctx.params);
       const exporter = await openGrantExport(pool, ctx.snapshot, filters);
-      const formatBatch = createExportBatchFormatter(options, c.req.raw.signal);
+      const formatBatch = createExportBatchFormatter(ctx.local ? options : {}, c.req.raw.signal);
       c.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       c.header('Content-Disposition', 'attachment; filename="access_grant.xlsx"');
       const pass = new PassThrough();
@@ -675,9 +747,12 @@ export function createApp(pool: Pool, options: Options) {
     .get('/api/server', withSnapshotGet(async (c, ctx) =>
       c.json(await serverDetail(pool, ctx.snapshot, requireLookupKey(ctx.params)), 200),
     ))
-    .post('/api/server/roles', requireStatusEdit, withSnapshotPost(async (c, snapshot, body) =>
-      c.json(await updateServerRole(pool, snapshot, body, options.domain || options.profile?.domain || ''), 200),
-    ))
+    .post('/api/server/roles', requireStatusEdit, jsonInput(serverRoleUpdateSchema), async c => {
+      const body = c.req.valid('json');
+      const snapshot = await selectedSnapshot(pool, body.dataset);
+      if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
+      return c.json(await updateServerRole(pool, snapshot, body, options.domain || options.profile?.domain || ''), 200);
+    })
     .get('/api/member', withSnapshotGet(async (c, ctx) =>
       c.json(await memberDetail(pool, ctx.snapshot, requireLookupKey(ctx.params)), 200),
     ))

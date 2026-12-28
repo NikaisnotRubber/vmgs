@@ -2,6 +2,7 @@ import { setServers } from 'node:dns';
 import { isIPv4 } from 'node:net';
 import { addAdUser, createNetRpc, extractAdUsername, removeAdUser, syncResult, taipeiDateString } from './ad-group.ts';
 import type { AdGroupSyncResult } from './ad-group.ts';
+import { createAccess } from './access.ts';
 import { loadAppConfig } from './config.ts';
 import { database, integrationDatabase, migrate } from './db.ts';
 import { serviceAccounts } from './integration/accounts.ts';
@@ -86,6 +87,8 @@ async function main() {
   if (enabled && (!AD_NAME_PATTERN.test(domain) || !isIPv4(dc))) {
     throw new Error('請設定 AD 網域和網域控制站 IPv4 位址');
   }
+  const systemAdmin = enabled ? env.DDP_SYSTEM_ADMIN : undefined;
+  const access = createAccess(pool, domain, systemAdmin);
   const sessions = enabled ? new Sessions() : undefined;
   const profileUrl = config.profile.userInfoUrl;
   let active = false;
@@ -180,11 +183,17 @@ async function main() {
       active = false;
     });
   }
-  function schedule() {
+  async function schedule() {
+    const owner = sessions?.schedule();
+    if (!owner) return;
+    if (await access.roleOf(owner.credentials.username) === 'users') {
+      sessions?.revokeAccount(owner.credentials.username);
+      return;
+    }
+    if (owner !== sessions?.schedule()) return;
     const slot = config.collection.schedule.dueSlot(new Date());
-    const session = sessions?.schedule();
-    if (session && slot && slot !== processedSlot) {
-      void start(slot, session.credentials)?.catch(() => console.error('無法儲存快照，將在下次排程檢查時重試'));
+    if (slot && slot !== processedSlot) {
+      void start(slot, owner.credentials)?.catch(() => console.error('無法儲存快照，將在下次排程檢查時重試'));
     }
     runLoaSync('daily');
   }
@@ -196,7 +205,7 @@ async function main() {
     integration: { accounts, pool: integrationPool, ...normalization,
       allowRemote: config.integration.allowRemote,
       profile: profileUrl && domain ? { url: profileUrl, domain } : undefined },
-    operatorToken, sqlReader, publicOrigin: env.DDP_PUBLIC_ORIGIN,
+    systemAdmin, operatorToken, sqlReader, publicOrigin: env.DDP_PUBLIC_ORIGIN,
     ...normalization,
     profile: profileUrl && domain ? { url: profileUrl, domain } : undefined,
     zenteraUsers: createZenteraUserLoader(
@@ -239,8 +248,9 @@ async function main() {
   console.log('DDP Explorer 已啟動');
   if (enabled) {
     runLoaSync('startup');
-    schedule();
-    setInterval(schedule, 15_000).unref();
+    const tick = () => void schedule().catch(() => console.error('無法確認排程權限，本次暫停'));
+    tick();
+    setInterval(tick, 15_000).unref();
   }
 }
 

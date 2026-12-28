@@ -12,7 +12,19 @@ export type SourceKind = 'all' | 'snapshot' | 'sdp';
 export type AccountStatus = 'Active' | 'Inactive' | 'Pending';
 export type ReportType = 'orphans' | 'no_target' | 'multi_server_members';
 
+export type AccessRole = 'system_admin' | 'administrator' | 'users';
+export interface AccessMember {
+  username: string;
+  role: AccessRole;
+}
+export interface AccessOverview {
+  domain: string;
+  owner: string;
+  members: AccessMember[];
+}
+
 export interface SessionStatus {
+  role: AccessRole | null;
   required: boolean;
   username: string | null;
   scheduleOwner: string | null;
@@ -124,7 +136,7 @@ export interface GrantRelation {
   resolved_vm_key: string | null;
   is_leader: boolean;
   is_deputy: boolean;
-  is_admin: boolean;
+  is_admin: boolean | null;
   matched: boolean;
 }
 
@@ -212,7 +224,7 @@ export interface UpdateServerRoleResponse {
 
 export interface ServerDetailResponse {
   key: string;
-  vm: { vm_id: string; hostname: string; host_key: string; scan_status: string; issues: string[] } | null;
+  vm: { vm_id: string; hostname: string; host_key: string; scan_status: string; admin_scan_complete: boolean; issues: string[] } | null;
   entries: Record<string, unknown>[];
   grants: Record<string, unknown>[];
   members: Record<string, unknown>[];
@@ -307,6 +319,13 @@ type StreamEndpoint<TInput> = {
 
 /** 供 `hono/client` `hc<GuiApiApp>` 推導的 GUI API 路由表契約。 */
 export type GuiApiSchema = {
+  '/api/access': {
+    $get: JsonEndpoint<{}, AccessOverview>;
+    $post: JsonEndpoint<{ json: AccessMember }, AccessMember>;
+  };
+  '/api/access/candidates': {
+    $get: JsonEndpoint<{ query: { prefix: string } }, { usernames: string[] }>;
+  };
   '/api/health': {
     $get: JsonEndpoint<{}, { ok: true }>;
   };

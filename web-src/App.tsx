@@ -11,11 +11,13 @@ import {
   logoutStatusText,
   rpc,
   sessionView,
+  sessionStatus,
   showExplorer,
   snapshotMessage,
   unwrap,
 } from './store.ts';
 import type { PanelId } from './types.ts';
+import { AccessPanel } from './components/AccessPanel.tsx';
 import { Header } from './components/Header.tsx';
 import { QueryPanel } from './components/QueryPanel.tsx';
 import { MemberPanel, ReportsPanel, SdpPanel, ServerPanel, SqlPanel, StatusPanel } from './components/AdminPanels.tsx';
@@ -124,6 +126,7 @@ function ExplorerWorkspace() {
         <PanelSlot panel="reports"><ReportsPanel /></PanelSlot>
         <PanelSlot panel="sql"><SqlPanel /></PanelSlot>
         <PanelSlot panel="status"><StatusPanel /></PanelSlot>
+        {sessionStatus.value?.role === 'system_admin' && <PanelSlot panel="access"><AccessPanel /></PanelSlot>}
         <PanelSlot panel="sdp"><SdpPanel /></PanelSlot>
       </main>
       <RoleDialog />

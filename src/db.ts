@@ -51,6 +51,8 @@ const MIGRATIONS = [
   { version: 5, file: '../db/005_ad_group_sync.sql' },
   { version: 6, file: '../db/006_loa_dates.sql' },
   { version: 7, file: '../db/007_vm_roles_and_admins.sql' },
+  { version: 8, file: '../db/008_access_roles.sql' },
+  { version: 9, file: '../db/009_admin_scan_coverage.sql' },
 ] as const;
 
 const INTEGRATION_READER_RELATIONS = `schema_migrations, snapshots, vms, users, rdp_principals, rdp_group_users,

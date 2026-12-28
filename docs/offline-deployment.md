@@ -32,6 +32,8 @@ DDP_COLLECTION_ENABLED=false ./tools/docker-compose up -d --pull never --no-buil
 
 `deploy.sh` 會檢查設定、建立 LAN IP 憑證、載入本機映像、啟動採集和 HTTPS 代理，並驗證 HTTPS 的 `/api/health`。宿主機需有 Docker、OpenSSL 和 curl。
 
+首次部署及升級都請在 `.env` 設定 `DDP_SYSTEM_ADMIN`，填入同網域的 AD 短帳號。新部署未指定時所有使用者僅有查閱權限。首次登入後可在「使用者與權限」指派其他管理員。[角色與限制](collection-login.md)
+
 在套件根目錄放入實際的 zCenter `credentials.json`，並讓容器使用者 UID 1000 可讀取。連線至 zCenter 需要內部 CA 時，將憑證放入 `secrets`，並設定對應容器路徑。
 
 用 `.env.example` 建立 `.env`，或直接以互動終端執行 `deploy.sh`：若缺少 `.env` 或尚未設定 `POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD`、`AD_NETBIOS_DOMAIN`、`DC_IP`（IPv4）、`DNS_SUFFIX`，腳本會於執行期間引導輸入（密碼隱藏輸入並二次確認）並安全寫回 `.env`；也可加上 `--init` 主動重新輸入初始化設定。若需改用其他 HTTPS 埠，在 `.env` 設定 `DDP_PORT`。讓容器可用內網 DNS 解析 zCenter 及 VM，並可連線內網 zCenter 與 Windows RPC。
@@ -63,7 +65,7 @@ sudo docker compose --env-file .env --env-file .env.deploy \
 
 Nginx 透過 Docker 網路轉送至 Explorer，只有 Nginx 對宿主機發布埠。可從用戶端開啟腳本印出的登入網址，確認 HTTPS 與 AD 登入。
 
-設定非空白的 `DDP_OPERATOR_TOKEN` 後，所有已登入 AD 的使用者都能免輸入權杖使用已啟用的唯讀 SQL，也可從「採集狀態」執行手動採集，或授權目前登入供排程使用。登出、工作階段到期或服務重啟後，需重新登入並授權排程。
+設定非空白的 `DDP_OPERATOR_TOKEN` 後，只有已登入的 System admin 與 administrator 能免輸入權杖使用已啟用的唯讀 SQL，也可從「採集狀態」執行手動採集，或授權目前登入供排程使用。登出、工作階段到期或服務重啟後，需重新登入並授權排程。
 
 ## 對外唯讀 API v1
 

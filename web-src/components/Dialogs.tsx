@@ -162,7 +162,7 @@ export function FilterDialog() {
   const allChecked = candidates.length > 0 && selected.size === candidates.length;
 
   const formatOption = (value: FilterValue) =>
-    value === null ? '（無資料）' : value === '' ? '（空字串）' : typeof value === 'boolean' ? (value ? '✓（是）' : '（否）') : String(value);
+    value === null ? (filterDialogColumn.value === 'is_admin' ? '未知' : '（無資料）') : value === '' ? '（空字串）' : typeof value === 'boolean' ? (value ? '✓（是）' : '（否）') : String(value);
 
   const toggleAll = (checked: boolean) => {
     batch(() => {

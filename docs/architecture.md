@@ -1,6 +1,6 @@
 # VMGS Explorer 資料模型
 
-使用獨立 PostgreSQL 16，資料集中在 `ddp` schema。啟動時以單筆交易依序套用 `db/001_initial.sql` 和 `db/002_explorer_users_sdp.sql` 及 `db/003_integration_revision.sql`，並在 `ddp.schema_migrations` 紀錄版本。原 Spring Boot 專案的 PostgreSQL 容器與 Flyway migration 屬於另一個部署。
+使用獨立 PostgreSQL 16，資料集中在 `ddp` schema。啟動時以單筆交易依序套用 `src/db.ts` 登錄的 migration，並在 `ddp.schema_migrations` 紀錄版本。原 Spring Boot 專案的 PostgreSQL 容器與 Flyway migration 屬於另一個部署。
 
 帳號狀態、SDP 申請與主查詢投影的資料邊界、migration 及 API 說明見 [規格對照與實作狀態](implementation-status.md)。
 
@@ -32,3 +32,9 @@
 Windows 直接成員掃描最多同時查詢兩台 VM。任一查詢完成即補下一台，避免快的 VM 等待同批慢的 VM。掃描結果依清單順序寫入，再逐台展開群組。群組與 Policy ACL 階段提供實際工作計數，用於估算各段成本。
 
 手動和排程共用程序內的採集狀態。計數、階段與時間供畫面輪詢，階段耗時供容器日誌排查。服務重啟後，畫面從 PostgreSQL 讀取已提交的採集紀錄。
+
+## 應用程式權限與 VM 管理員狀態
+
+`db/008_access_roles.sql` 新增按網域、短帳號識別的應用程式管理員指派。由後端管理，未授予唯讀 SQL 或機器 API 帳號查閱。登入角色和 VM 的班長、副班長、Windows Administrators 分別管理。
+
+`db/009_admin_scan_coverage.sql` 在每台 VM 保存 `admin_scan_complete`。Administrators 直接成員和群組展開均完整，才能判定未命中為否。舊快照、RPC 失敗與部分展開的未命中為 `NULL`，已取得的正向證據仍為真。原有的授權交集與申請投影保留於 `v_explorer_grant_evidence`，查詢、反查與匯出使用 `v_explorer_grant`。成員反查僅取快照。前端與兩種匯出格式用「未知」區別未驗證與已確認非成員。

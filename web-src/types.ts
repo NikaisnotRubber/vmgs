@@ -1,6 +1,9 @@
-export type PanelId = 'query' | 'server' | 'member' | 'reports' | 'sql' | 'status' | 'sdp';
+export type PanelId = 'query' | 'server' | 'member' | 'reports' | 'sql' | 'status' | 'sdp' | 'access';
 
 export type {
+  AccessMember,
+  AccessOverview,
+  AccessRole,
   AccountGroupRow,
   AccountStatus,
   AdGroupSyncResult,

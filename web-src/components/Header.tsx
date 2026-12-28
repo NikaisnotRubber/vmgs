@@ -29,6 +29,7 @@ import {
   themeTogglePressed,
   toggleTheme,
 } from '../theme.ts';
+import { accessLabels } from './AccessPanel.tsx';
 import { BrandIcon, MoonIcon, ReloadIcon, SunIcon } from './Icons.tsx';
 
 const NAV_ITEMS: { id: PanelId; label: string }[] = [
@@ -39,6 +40,7 @@ const NAV_ITEMS: { id: PanelId; label: string }[] = [
   { id: 'sql', label: '唯讀 SQL' },
   { id: 'status', label: '採集狀態' },
   { id: 'sdp', label: 'SDP 申請' },
+  { id: 'access', label: '使用者與權限' },
 ];
 
 const SUMMARY_PILLS: readonly { key: string; label: string; className?: string }[] = [
@@ -137,7 +139,7 @@ export function Header() {
                 <>
                   <span id="session-user" class="user-pill mono">
                     <span class="status-dot" aria-hidden="true" />
-                    <span>{session.username}</span>
+                    <span>{session.username}{session.role && ' · ' + accessLabels[session.role]}</span>
                   </span>
                   <button
                     id="logout"
@@ -175,7 +177,9 @@ export function Header() {
               )}
             </dl>
             <p class="summary-hint">
-              摘要為完整資料集統計；預設掃描篩選可能隱藏待開通 SDP，請至「選項」調整資料來源。
+              {localOperations.value
+                ? '摘要涵蓋整份資料集。若要查看待開通 SDP，請至「選項」調整資料來源與篩選。'
+                : '摘要涵蓋整份快照，不受目前查詢條件影響。'}
             </p>
           </div>
         </div>
@@ -185,6 +189,7 @@ export function Header() {
         <nav class="nav-bar" id="explorer-nav" aria-label="主要功能">
           <div class="shell nav-tabs" role="tablist" aria-label="VMGS 導覽分頁">
             {NAV_ITEMS.map(item => {
+              if (item.id === 'access' && session?.role !== 'system_admin') return null;
               if (item.id === 'sql' && !sqlEnabled.value) return null;
               if (item.id === 'sdp' && !localOperations.value) return null;
               const selected = currentPanel === item.id;

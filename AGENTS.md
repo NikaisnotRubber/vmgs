@@ -17,3 +17,11 @@
 - **穩定 ref 與 DOM 副作用**：傳給 `effect`／`bindTableSelection` 的 ref 回呼須以 `useStableRef` 固定參考；清理函式須完整還原所寫入的 DOM 屬性與樣式，避免重繪時殘留狀態。
 - **主題與可讀性**：全站預設光明模式（`<meta name="color-scheme" content="light">`），色票統一於 `web/style.css` 的 `:root` 定義光明預設值，並於 `:root[data-theme="dark"]` 與 `:root:has(> head > meta[name="color-scheme"][content="dark"])` 直接覆寫黑暗色票（避免在嵌合 WebView 中依賴 `light-dark()` 間接解析）；主題狀態與跨分頁同步由 `web-src/theme.ts` 集中維護。
 - **窄欄排版與最小化迭代**：變更採最小化可行修改（先減去冗餘複雜度再新增）；修 UI 問題時同時更新獨立預覽檔並驗證語法、`pnpm check`、`pnpm test`、`git diff --check`。若使用者要求「先報告不修改」，僅輸出根因與修正建議，未確認前不得直接更動程式。
+
+## 權限與資料完整性
+
+- AD 登入、Explorer 應用程式角色、VM 幹部與 Windows Administrators 分開處理。僅以已驗證的工作階段與伺服器端指派決定權限。新增 GUI 路由時核對 `src/http.ts` 的唯讀清單，同時驗證直接請求、同源與本機限制。操作權杖不得替一般帳號升權。
+- 僅 System admin 可管理權限與查詢建議帳號。角色變更須撤銷該帳號的工作階段及排程授權。登出時清除前一帳號的查詢來源及私有資料，驗證由管理員切換為 users 的流程。
+- CSV 與 XLSX 共用人員補全閘門和整次匯出時限。人員服務無回應時應續傳已知欄位。禁止將 AD 密碼或人員目錄回應寫入角色表。
+- 只有完整的 Administrators 採集才能判定非成員。部分成功仍保留已確認的成員，其餘為未知。主查詢、反查、篩選、複製及匯出須維持三態一致。
+- 已發行的 migration 保留原檔，新增版本並登錄於 `src/db.ts`。測試採用隔離的新資料庫。先執行 `pnpm build:web` 再測試，避免靜態資源測試使用過期的前端。

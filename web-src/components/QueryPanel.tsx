@@ -43,6 +43,7 @@ import {
   rpc,
   runQuery,
   selectedDatasetId,
+  sessionStatus,
   SNAPSHOT_FILTERS,
   sortDir,
   source,
@@ -295,7 +296,10 @@ function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: 
         }
         if (k === 'ps_computer_name') return vmDisplay;
         if (k === 'imported_at') return [...new Set(rels.map(item => fmt(item.imported_at)).filter(Boolean))].join(', ');
-        if (booleanFlagKeys.has(k)) return rels.some(r => readField(r, k) === true) ? '✓' : '';
+        if (booleanFlagKeys.has(k)) {
+          if (rels.some(r => readField(r, k) === true)) return '✓';
+          return k === 'is_admin' && rels.some(r => r.is_admin == null) ? '未知' : '';
+        }
         return combined(k);
       });
       copyRows.push(cellTexts);
@@ -393,7 +397,7 @@ function QueryForm() {
             </div>
 
             <div class="options-bar-right">
-              {total > 0 && EXPORT_FORMATS.map(({ format, label }) => (
+              {total > 0 && sessionStatus.value?.role !== 'users' && EXPORT_FORMATS.map(({ format, label }) => (
                 <button
                   key={format}
                   id={format}
@@ -674,8 +678,8 @@ function QueryResultsTable() {
                       if (booleanFlagKeys.has(key)) {
                         const flagClasses = ['flag-cell', item.unmatched ? 'unmatched' : ''].filter(Boolean).join(' ');
                         return (
-                          <td key={key} class={flagClasses} aria-label={text ? '是' : '否'}>
-                            {text ? <span class="flag-check" aria-hidden="true">✓</span> : ''}
+                          <td key={key} class={flagClasses} aria-label={text === '未知' ? text : text ? '是' : '否'}>
+                            {text === '未知' ? text : text ? <span class="flag-check" aria-hidden="true">✓</span> : ''}
                           </td>
                         );
                       }

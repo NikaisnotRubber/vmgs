@@ -47,7 +47,7 @@ DDP_COLLECTION_ENABLED=false HOST=127.0.0.1 bun --no-env-file --env-file=.env sr
 
 1. 用 `credentials.example.json` 作為格式範例，在專案根目錄建立 `credentials.json`。所有 zCenter API 都讀取這一份檔案。
 2. 建立 `secrets` 目錄，供選用的 zCenter CA 憑證唯讀掛載。讓容器預設使用者 UID 1000 能讀取所掛載的檔案，並限制其他帳號的存取。
-3. 在 `.env` 填入 `AD_NETBIOS_DOMAIN`、`DC_IP`、`DNS_SUFFIX`。容器須能解析 zCenter 和 VM 主機名，並可連線至網域控制站及 VM 的 TCP 445。需要指定 VM 解析用 DNS 伺服器時，在 `DDP_DNS_SERVERS` 填入以逗號分隔的位址。
+3. 在 `.env` 填入 `AD_NETBIOS_DOMAIN`、`DC_IP`、`DNS_SUFFIX`，並以 `DDP_SYSTEM_ADMIN` 指定首位管理員的 AD 短帳號。容器須能解析 zCenter 和 VM 主機名，並可連線至網域控制站及 VM 的 TCP 445。需要指定 VM 解析用 DNS 伺服器時，在 `DDP_DNS_SERVERS` 填入以逗號分隔的位址。
 4. 在線狀態的欄位待現場確認。預設採集 zCenter 回傳的可辨識 VM，並在快照中標示「尚未篩選在線狀態」。確認後可用 `ZENTERA_ONLINE_FIELD`、`ZENTERA_ONLINE_VALUE`、`ZENTERA_OFFLINE_VALUE` 啟用在線篩選。詳見 [待辦事項](docs/todo.md)。
 5. 如果 zCenter 使用內部 CA，將 PEM 檔放在 `secrets` 內，並把 `DDP_ZCENTER_CA_BUNDLE` 設為容器路徑，例如 `/run/secrets/zcenter-ca.pem`。預設驗證 TLS。與舊版互通時可明確設定 `DDP_ZCENTER_INSECURE_TLS=true`。
 6. 在 `.env` 設定瀏覽器實際使用的 `DDP_PUBLIC_ORIGIN`，例如 `https://192.0.2.10:8787`。將瀏覽器信任的完整憑證鏈和私鑰分別放在 `tls/fullchain.pem`、`tls/privkey.pem`。使用 IP 時，憑證的 SAN 必須包含該 IP。限制私鑰檔案的讀取權限。
@@ -59,13 +59,27 @@ docker compose -f docker-compose.yml -f compose.collect.yml up --build -d
 
 採集模式預設啟動 Nginx，將宿主機的 `DDP_PORT`（預設 `8787`）轉送至 Docker 網路內的 Explorer。`DDP_PROXY_BIND_ADDRESS` 預設為 `0.0.0.0`，可改填宿主機的特定內網 IP。請讓用戶端可連線至該 IP 和 TCP 埠，然後用 `DDP_PUBLIC_ORIGIN` 開啟網頁，輸入設定網域的 AD 短帳號。
 
-在 `.env` 設定非空白的 `DDP_OPERATOR_TOKEN` 並重新建立服務容器後，所有已登入 AD 的使用者都能在「採集狀態」直接按「立即採集快照」或授權此登入供排程使用。手動採集成功或部分成功時，頁面會切換至本次快照。失敗會保留原快照。
+### AD 登入與權限
+
+首次部署或升級時，請在 `.env` 指定 `DDP_SYSTEM_ADMIN`，例如 `DDP_SYSTEM_ADMIN=ops.owner`，再重建服務容器。該帳號仍須通過 AD 驗證。新部署未設定時，所有帳號預設為 users，首次登入不會自動取得管理權。
+
+| 角色 | 快照查詢、反查、報表、查看採集狀態 | 匯出、人員、VM 幹部、帳號狀態、SDP、採集、排程、唯讀 SQL | 使用者與權限 |
+| --- | --- | --- | --- |
+| System admin | 可 | 可 | 可 |
+| administrator | 可 | 可 | 無 |
+| users | 可 | 無 | 無 |
+
+System admin 在「使用者與權限」選取或輸入 AD 短帳號，選擇角色後確認儲存。將帳號改回 users 即收回管理權。變更會解除該帳號在本服務的登入及排程授權。部署指定帳號只能由部署設定變更，不能從介面調整自己。
+
+兩種管理員仍須符合既有部署設定。SDP、完整人員補全及匯出中的姓名與 BU 限本機，遠端管理員可匯出快照，受限欄位留空。詳見[登入與授權契約](docs/collection-login.md)。無 AD 的純查詢模式不提供角色管理，請維持本機部署。
+
+在 `.env` 設定非空白的 `DDP_OPERATOR_TOKEN` 並重新建立服務容器後，已登入的 System admin 與 administrator 可在「採集狀態」直接按「立即採集快照」或授權此登入供排程使用。手動採集成功或部分成功時，頁面會切換至本次快照。失敗會保留原快照。
 
 「採集狀態」會顯示手動或排程採集的目前階段、已處理數量與耗時。重新整理可接回狀態。若顯示「暫時無法取得採集進度」，頁面會自動重試。若某個階段長時間未回報新進度，可查看 `explorer` 容器日誌中的「快照採集階段」，其中 `elapsedMs` 是各段耗時，計數包含已處理數量及遇到問題的數量。
 
 排程以台北時間每天 07:30 和 12:30 執行，每個時段記錄一次結果。當時段內取得有效排程授權時會補跑本時段。工作階段最多保留 24 小時，登出、到期或服務重啟後需重新登入並授權排程。 [採集登入](docs/collection-login.md)
 
-同時設定 `DDP_OPERATOR_TOKEN` 與 `DDP_SQL_PASSWORD` 可開啟唯讀 SQL。採集模式下，所有已登入 AD 的使用者均可直接查詢，伺服器不會把權杖傳給瀏覽器。純查詢模式沒有 AD 工作階段，仍須手動輸入操作權杖。唯讀 SQL 使用專用 PostgreSQL 角色，接受 `SELECT` 或 `WITH`，UI 預設最多 200 列，可設定 1 至 5,000 列。未指定限制的既有 API 預設 500 列。設定 `DDP_USER_INFO_URL` 後，可在使用者反查顯示人員目錄中的姓名、Email 與部門資訊。
+同時設定 `DDP_OPERATOR_TOKEN` 與 `DDP_SQL_PASSWORD` 可開啟唯讀 SQL。採集模式下，只有已登入的 System admin 與 administrator 可直接查詢，伺服器不會把權杖傳給瀏覽器。純查詢模式沒有 AD 工作階段，仍須手動輸入操作權杖。唯讀 SQL 使用專用 PostgreSQL 角色，接受 `SELECT` 或 `WITH`，UI 預設最多 200 列，可設定 1 至 5,000 列。未指定限制的既有 API 預設 500 列。設定 `DDP_USER_INFO_URL` 後，可在使用者反查顯示人員目錄中的姓名、Email 與部門資訊。
 
 ## 快照與搜尋
 
@@ -92,6 +106,7 @@ Hono v5 提供九個機器查詢端點，採獨立服務帳號、資料集 allow
 
 ```sh
 pnpm install --frozen-lockfile
+pnpm build:web
 pnpm check
 pnpm test
 ```

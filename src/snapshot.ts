@@ -122,9 +122,9 @@ async function stage<T>(label: string, run: () => Promise<T>): Promise<T> {
   }
 }
 
-async function updateVM(db: PoolClient, id: string, vm: VM, issues: string[], status = issues.length ? 'PARTIAL' : 'SCANNED') {
-  await db.query('UPDATE vms SET scan_status=$3, issues=$4 WHERE snapshot_id=$1 AND vm_id=$2',
-    [id, vm.vmId, status, JSON.stringify(issues.slice(0, 100))]);
+async function updateVM(db: PoolClient, id: string, vm: VM, issues: string[], adminComplete = false, status = issues.length ? 'PARTIAL' : 'SCANNED') {
+  await db.query('UPDATE vms SET scan_status=$3, issues=$4, admin_scan_complete=$5 WHERE snapshot_id=$1 AND vm_id=$2',
+    [id, vm.vmId, status, JSON.stringify(issues.slice(0, 100)), adminComplete]);
 }
 
 export function classifyPrincipalSource(
@@ -261,7 +261,7 @@ export async function collectInto(db: PoolClient, id: string, sources: Sources,
         for (const vm of vms) {
           const scan = results.get(vm);
           if (scan) await savePrincipals(db, id, vm, scan);
-          else await updateVM(db, id, vm, ['DNS_OR_RPC_FAILED'], 'FAILED');
+          else await updateVM(db, id, vm, ['DNS_OR_RPC_FAILED'], false, 'FAILED');
         }
       });
 
@@ -290,11 +290,15 @@ export async function collectInto(db: PoolClient, id: string, sources: Sources,
           }
           scan.issues.push(...issues);
         }
+        let adminComplete = scan.adminPrincipals !== undefined && !scan.issues.some(issue => issue.startsWith('ADMIN_'));
         let adminMembers: GroupMember[] = [];
         for (const group of scan.adminPrincipals ?? []) {
           if (group.kind !== 'GROUP') continue;
           const { users, issues } = await windows.expand(scan, group);
-          if (issues.length) groupProblems++;
+          if (issues.length) {
+            groupProblems++;
+            adminComplete = false;
+          }
           progress('GROUPS', { processed: ++groups, total, problems: groupProblems });
           for (const user of users) adminMembers.push({ ...user, groupSid: group.sid });
           if (adminMembers.length >= 5000) {
@@ -307,7 +311,7 @@ export async function collectInto(db: PoolClient, id: string, sources: Sources,
         await withShortTx(db, async () => {
           await saveGroupMembers(db, id, vm, members);
           await saveAdminGroupMembers(db, id, vm, adminMembers);
-          await updateVM(db, id, vm, scan.issues);
+          await updateVM(db, id, vm, scan.issues, adminComplete);
         });
         if (scan.issues.length) incomplete++;
         results.delete(vm);

@@ -233,7 +233,7 @@ test('HTTP serves verified grants, exports and the read-only SQL console for AD 
   let release = () => {};
   const gate = new Promise<void>(resolve => { release = resolve; });
   const app = createApp(pool, {
-    operatorToken, sqlReader: reader,
+    systemAdmin: 'john.doe', domain: 'ad', operatorToken, sqlReader: reader,
     profile: { domain: 'ad', url: new URL('http://127.0.0.1:' + directoryAddress.port) },
     isCollecting: () => started,
     collection: {
@@ -293,14 +293,22 @@ test('HTTP serves verified grants, exports and the read-only SQL console for AD 
     assert.equal((await localProfile.json()).users[john.accountKey].firstName, 'Demo');
     const reports = await (await go('/api/reports/orphans?dataset=' + result.id)).json();
     assert.deepEqual(reports.rows.map((row: { target_server_raw: string }) => row.target_server_raw), ['VM1']);
-    const csv = await (await go('/api/export.csv' + filters)).text();
+    const localExport = (path: string) => fetch(at(path), { headers: { cookie, 'X-SDP-Request': '1' } });
+    const redacted = await (await go('/api/export.csv' + filters)).text();
+    assert.doesNotMatch(redacted, /UserDemo/);
+    const csv = await (await localExport('/api/export.csv' + filters)).text();
     assert.match(csv, /"john.doe","UserDemo","","","Remote Group","allow-john","VM1"/);
     assert.doesNotMatch(csv, /allow-mary/);
-    const xlsx = await go('/api/export.xlsx' + filters);
+    const xlsx = await localExport('/api/export.xlsx' + filters);
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(await xlsx.arrayBuffer());
     const rows = workbook.getWorksheet('access_grant');
     assert.equal(rows?.rowCount, 2);
+    assert.equal(rows?.getCell('B2').text, 'UserDemo');
+    assert.equal(rows?.getCell('L2').text, '未知');
+    const masked = new ExcelJS.Workbook();
+    await masked.xlsx.load(await (await go('/api/export.xlsx' + filters)).arrayBuffer());
+    assert.equal(masked.getWorksheet('access_grant')?.getCell('B2').text, '');
     assert.deepEqual([rows?.getCell('A2').text, rows?.getCell('F2').text], ['john.doe', 'allow-john']);
 
     const paged = new URLSearchParams({
@@ -334,6 +342,9 @@ test('HTTP serves verified grants, exports and the read-only SQL console for AD 
         assert.deepEqual(roles, [{ user_key: john.accountKey, username: john.username, role, updated_at }]);
       }
       const { rows } = await (await go('/api/query' + filters)).json();
+      const member = await (await go('/api/member?dataset=' + result.id + '&key=john.doe')).json();
+      assert.deepEqual([member.rows[0].is_leader, member.rows[0].is_deputy, member.rows[0].is_admin],
+        [role === 'leader', role === 'deputy', null]);
       assert.deepEqual([rows[0].is_leader, rows[0].is_deputy], [role === 'leader', role === 'deputy']);
     }
     assert.equal((await post('/api/snapshot/collect', {}, 'invalid')).status, 403);
@@ -547,5 +558,44 @@ test('v1 uses scoped read-only snapshots and preserves candidate evidence for al
     await assert.rejects(reader.query("UPDATE snapshots SET status='FAILED'"));
   } finally {
     await Promise.all([pool.end(),reader.end()]);
+  }
+});
+
+test('Administrator 只有完整採集能證明「否」，舊快照與失敗為未知，部分結果保留正向證據', {
+  skip: !process.env.DDP_TEST_POSTGRES,
+}, async () => {
+  const pool = database();
+  try {
+    await migrate(pool);
+    for (const mode of ['legacy', 'failed', 'empty', 'partial', 'complete'] as const) {
+      const adminGroup = { ...group, sid: 'S-1-5-21-111-9', name: 'AD\\Admins' };
+      const result = await runSnapshot(pool, null, (db, id) => collectInto(db, id, {
+        ...fakeSources,
+        withWindows: work => fakeSources.withWindows(windows => work({
+          scan: async vm => {
+            const scan = await windows.scan(vm);
+            if (mode !== 'legacy') scan.adminPrincipals = mode === 'partial' || mode === 'complete' ? [adminGroup] : [];
+            if (mode === 'failed') scan.issues.push('ADMIN_RPC_FAILED');
+            return scan;
+          },
+          expand: async (_, target) => target.sid === adminGroup.sid
+            ? { users: [john], issues: mode === 'partial' ? ['GROUP_RPC_FAILED'] : [] }
+            : windows.expand(),
+        })),
+      }));
+      if (!('id' in result)) throw new Error('快照未建立');
+      const complete = mode === 'complete' || mode === 'empty';
+      const positive = mode === 'complete' || mode === 'partial';
+      const detail = await serverDetail(pool, result.id, 'vm1');
+      assert.equal(detail.vm?.admin_scan_complete, complete, mode);
+      assert.equal((await memberDetail(pool, result.id, 'john.doe')).rows[0].is_admin, positive ? true : complete ? false : null, mode);
+      assert.equal((await memberDetail(pool, result.id, 'mary.doe')).rows[0].is_admin, complete ? false : null, mode);
+      for (const expected of [true, false, null]) {
+        const params = new URLSearchParams({ member: 'mary.doe', filters: JSON.stringify({ is_admin: { include: [expected] } }) });
+        assert.equal((await queryGrants(pool, result.id, searchFilters(params))).total, Number(expected === (complete ? false : null)), mode);
+      }
+    }
+  } finally {
+    await pool.end();
   }
 });

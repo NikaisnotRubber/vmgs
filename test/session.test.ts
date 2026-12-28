@@ -8,15 +8,17 @@ import type { Credentials } from '../src/session.ts';
 
 const token = 'test-operator';
 const password = ' test password % 密碼 ';
-const unsigned = { required: true, username: null, scheduleOwner: null, ownsSchedule: false };
+const unsigned = { required: true, role: null, username: null, scheduleOwner: null, ownsSchedule: false };
 
 async function fixture(t: TestContext, publicOrigin?: string, enabled = true) {
   const sessions = new Sessions();
   const verified: Credentials[] = [];
   const used: Credentials[] = [];
-  const pool = { query: async () => ({ rows: [] }) } as unknown as Pool;
+  const pool = { query: async (sql: string, params?: string[]) => ({
+    rows: sql.includes('FROM app_access_roles') && params?.[1] === 'bob' ? [{ role: 'administrator' }] : [],
+  }) } as unknown as Pool;
   const app = createApp(pool, {
-    operatorToken: token, publicOrigin, isCollecting: () => false,
+    systemAdmin: 'Alice', domain: 'ad', operatorToken: token, publicOrigin, isCollecting: () => false,
     collectionProgress: () => ({
       phase: 'SCAN', status: 'RUNNING', startedAt: 1, phaseStartedAt: 2, updatedAt: 3,
       counts: { processed: 1, total: 3, problems: 0 },
@@ -85,7 +87,7 @@ test('collection protects data, verifies short accounts and sends only an opaque
   assert.match(setCookie, /; SameSite=Strict\b/);
   assert.match(setCookie, /; Max-Age=86400\b/);
   assert.doesNotMatch(setCookie, /alice|password/);
-  assert.deepEqual(response, { ...unsigned, username: 'alice' });
+  assert.deepEqual(response, { ...unsigned, role: 'system_admin', username: 'alice' });
   assert.deepEqual(verified.at(-1), { username: 'alice', password });
   assert.equal((await request('/api/datasets', { cookie })).status, 200);
   const { progress, now } = await (await request('/api/status?progress=1', { cookie })).json();
@@ -127,11 +129,11 @@ test('jobs and the schedule belong to the initiating session, with AD authorizat
   }
   assert.equal((await post('/api/session/schedule', {}, operator('missing'))).status, 401);
   const owner = await post('/api/session/schedule', {}, { cookie: first });
-  assert.deepEqual(await owner.json(), { ...unsigned, username: 'alice', scheduleOwner: 'alice', ownsSchedule: true });
+  assert.deepEqual(await owner.json(), { ...unsigned, role: 'system_admin', username: 'alice', scheduleOwner: 'alice', ownsSchedule: true });
   assert.equal((await post('/api/session/schedule', {}, operator(first))).status, 200);
   assert.equal((await post('/api/session/schedule', {}, operator(second))).status, 409);
   assert.deepEqual(await (await request('/api/session', { cookie: second })).json(), {
-    ...unsigned, username: 'alice', scheduleOwner: 'alice',
+    ...unsigned, role: 'system_admin', username: 'alice', scheduleOwner: 'alice',
   });
   assert.deepEqual(await (await request('/api/session')).json(), unsigned);
   assert.equal((await (await request('/api/status', { cookie: first })).json()).scheduleReady, true);
@@ -152,7 +154,7 @@ test('jobs and the schedule belong to the initiating session, with AD authorizat
   const renewed = (await login('alice', { cookie: second })).cookie;
   assert.notEqual(renewed, second);
   assert.equal((await request('/api/status', { cookie: second })).status, 401);
-  assert.deepEqual(await (await request('/api/session', { cookie: renewed })).json(), { ...unsigned, username: 'alice' });
+  assert.deepEqual(await (await request('/api/session', { cookie: renewed })).json(), { ...unsigned, role: 'system_admin', username: 'alice' });
 });
 
 test('a session and its schedule authorization expire after 24 hours', async t => {

@@ -59,8 +59,8 @@ export function DataTable({ caption, headers, rows, rawKeys, rawRows, actionRend
                   const key = rawKeys?.[cIdx];
                   if (key && booleanFlagKeys.has(key)) {
                     return (
-                      <td key={cIdx} class="flag-cell" aria-label={val ? '是' : '否'}>
-                        {val ? <span class="flag-check" aria-hidden="true">✓</span> : ''}
+                      <td key={cIdx} class="flag-cell" aria-label={val === '未知' ? val : val ? '是' : '否'}>
+                        {val === '未知' ? val : val ? <span class="flag-check" aria-hidden="true">✓</span> : ''}
                       </td>
                     );
                   }
@@ -90,6 +90,7 @@ export function DetailTable({ caption, keys, records }: { caption: string; keys:
     const displayRow = keys.map(key => {
       const raw = row[key];
       rawRow.push(typeof raw === 'string' ? raw : undefined);
+      if (key === 'is_admin' && raw == null) return '未知';
       if (booleanFlagKeys.has(key)) return raw === true ? '✓' : '';
       if (TRANSLATED_DETAIL_KEYS.has(key) && typeof raw === 'string') return displayValues[raw] ?? raw;
       return cellValue(raw);

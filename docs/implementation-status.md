@@ -41,9 +41,9 @@
 | `GET /api/sdp/requests` | 已確認的申請列表與編輯版本 |
 | `POST /api/sdp/requests/edit` | 保存一筆待開通配對，NB 依帳號與 BG 共用 |
 
-申請來源查詢、匯出及上述本機操作要求 loopback 連線、localhost／127.0.0.1／[::1] Host、`X-SDP-Request: 1`，POST 另需同源 Origin。採集模式仍須通過原 AD 工作階段檢查。若經 Docker bridge 或遠端反向代理連入，後端無法認證為 loopback 時，以快照查詢提供服務。本機可直接啟動 Bun 服務並連線至隔離 PostgreSQL 進行驗證。
+申請來源查詢、匯出及上述本機操作要求 loopback 連線、localhost／127.0.0.1／[::1] Host、`X-SDP-Request: 1`，POST 另需同源 Origin。採集模式另需管理員 AD 工作階段，詳見[登入與授權契約](collection-login.md)。若經 Docker bridge 或遠端反向代理連入，後端無法認證為 loopback 時，以快照查詢提供服務。本機可直接啟動 Bun 服務並連線至隔離 PostgreSQL 進行驗證。
 
-原 `GET /api/member-profile` 維持現行部署既有的授權與 response 欄位。新版主查詢及成員頁的人員補全使用本機專用 POST API。
+原 `GET /api/member-profile` 在採集模式僅對管理員開放，維持原有回應欄位。新版主查詢及成員頁的人員補全使用本機專用 POST API。
 
 既有 PostgreSQL SQL reader 持續讀取原授權查核表及 view，新增的 SDP／快照私人資料表未授予該角色讀取權限。
 

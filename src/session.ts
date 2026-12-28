@@ -42,6 +42,12 @@ export class Sessions {
     if (this.#scheduleId === id) this.#scheduleId = undefined;
   }
 
+  revokeAccount(username: string) {
+    for (const [id, entry] of this.#entries) {
+      if (entry.session.credentials.username.toLowerCase() === username.toLowerCase()) this.remove(id);
+    }
+  }
+
   schedule() {
     return this.get(this.#scheduleId);
   }

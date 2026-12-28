@@ -20,6 +20,7 @@ import {
   phaseLabels,
   profileEnabled,
   refreshStatus,
+  runQuery,
   rpc,
   scheduleEnabled,
   scheduleReady,
@@ -116,7 +117,7 @@ export function ServerPanel() {
           serverStatus.value = '找不到 VM';
           return;
         }
-        const statusLabel = `${displayValues[data.vm.scan_status] ?? data.vm.scan_status} · ${data.entries.length} 組授權項 · ${data.member_count ?? 0} 位 Windows 成員 · ${data.admin_count ?? 0} 位 Administrator · ${data.policy_count ?? 0} 項 Role`;
+        const statusLabel = `${displayValues[data.vm.scan_status] ?? data.vm.scan_status} · ${data.entries.length} 組授權項 · ${data.member_count ?? 0} 位 Windows 成員 · ${data.admin_count ?? 0} 位 Administrator${data.vm.admin_scan_complete ? '' : '（採集不完整）'} · ${data.policy_count ?? 0} 項 Role`;
         serverStatus.value = data.vm.issues.length ? `${statusLabel} · ${data.vm.issues.join('、')}` : statusLabel;
         serverData.value = data;
       },
@@ -142,6 +143,7 @@ export function ServerPanel() {
         }),
         '更新 VM 幹部失敗',
       );
+      void runQuery();
       if (serverData.peek() !== current) return;
       batch(() => {
         serverData.value = {
