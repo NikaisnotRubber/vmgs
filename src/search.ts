@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
-import type { VmAdminMember, VmRoleAssignment } from './api-contract.ts';
+import type { ServerDetailResponse, VmAdminMember, VmRoleAssignment } from './api-contract.ts';
+import { capacityFor, readLimits } from './inventory.ts';
 import { querySql } from './db.ts';
 import type { QueryClient } from './db.ts';
 import {
@@ -289,28 +290,35 @@ async function listVmRoles(pool: QueryClient, snapshot: string, hostKey: string)
   }));
 }
 
-export async function serverDetail(pool: QueryClient, id: string, host: string) {
-  const vm = (await pool.query(`SELECT vm_id, hostname, host_key, scan_status, admin_scan_complete, issues FROM vms
+export async function serverDetail(pool: QueryClient, id: string, host: string): Promise<ServerDetailResponse> {
+  const vm = (await pool.query<NonNullable<ServerDetailResponse['vm']>>(`SELECT vm_id, hostname, host_key, scan_status, admin_scan_complete, issues FROM vms
     WHERE snapshot_id=$1 AND (host_key=lower($2) OR lower(hostname)=lower($2))`, [id, host])).rows[0];
-  if (!vm) return { key: host, vm: null, entries: [], grants: [], members: [], admins: [], roles: [], targets: [] };
+  if (!vm) return { key: host, vm: null, capacity: null, entries: [], grants: [], members: [], admins: [], roles: [], targets: [] };
   const args = [id, vm.vm_id];
-  const [entries, grants, members, admins, roles, targets] = await Promise.all([
+  const [entries, grants, members, admins, roles, targets, limits] = await Promise.all([
     pool.query(`SELECT p.principal_name, p.principal_kind, p.principal_source, p.sid, count(m.user_key)::int AS member_count
       FROM rdp_principals p LEFT JOIN v_vm_user m USING (snapshot_id, vm_id, sid)
       WHERE p.snapshot_id=$1 AND p.vm_id=$2 GROUP BY p.snapshot_id, p.vm_id, p.sid ORDER BY p.principal_name`, args),
-    pool.query(`SELECT * FROM v_explorer_grant WHERE snapshot_id=$1 AND vm_id=$2 AND record_source='snapshot' AND user_key IS NOT NULL
+    pool.query<{ user_key: string }>(`SELECT * FROM v_explorer_grant WHERE snapshot_id=$1 AND vm_id=$2 AND record_source='snapshot' AND user_key IS NOT NULL
       ORDER BY policy_name, principal_name, member_name, user_key`, args),
     pool.query(`SELECT principal_name, principal_kind, username, user_key FROM v_vm_user
       WHERE snapshot_id=$1 AND vm_id=$2 ORDER BY principal_name, username, user_key`, args),
     pool.query<VmAdminMember>(`SELECT principal_name, principal_kind, principal_source, username, user_key FROM v_vm_admin
       WHERE snapshot_id=$1 AND vm_id=$2 ORDER BY principal_name, username, user_key`, args),
     listVmRoles(pool, id, vm.host_key),
-    pool.query(`SELECT p.policy_id, p.policy_name, p.role_name, t.target_server_raw, t.target_match_status FROM policy_targets t JOIN policies p USING (snapshot_id, policy_id)
+    pool.query<{ policy_id: string; policy_name: string }>(`SELECT p.policy_id, p.policy_name, p.role_name, t.target_server_raw, t.target_match_status FROM policy_targets t JOIN policies p USING (snapshot_id, policy_id)
       WHERE t.snapshot_id=$1 AND t.vm_id=$2 ORDER BY p.policy_name, p.policy_id`, args),
+    readLimits(pool),
   ]);
   return {
     key: vm.host_key,
     vm,
+    capacity: capacityFor({
+      names: targets.rows.map(row => row.policy_name),
+      count: new Set(grants.rows.map(row => row.user_key)).size,
+      limits,
+      scanStatus: vm.scan_status,
+    }),
     entries: entries.rows,
     grants: grants.rows,
     members: members.rows,

@@ -284,6 +284,13 @@ export const accessMemberSchema = plainStrictObject({
   role: v.picklist(['system_admin', 'administrator', 'users'], '無效的系統角色'),
 }, '無效的權限設定');
 
+export const JOB_CODE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/i;
+const limitError = '人數上限須為 1 至 2147483647 的整數';
+export const jobLimitSchema = plainStrictObject({
+  job: v.pipe(v.string('請填寫職系'), v.trim(), v.maxLength(64, '職系過長'), v.regex(JOB_CODE, '職系限英數字，可用連字號分隔'), v.toUpperCase()),
+  user_limit: v.nullable(v.pipe(v.number(limitError), v.safeInteger(limitError), v.minValue(1, limitError), v.maxValue(2147483647, limitError))),
+}, '無效的職系上限設定');
+
 export const vmRoles = ['leader', 'deputy'] as const;
 export type VmRole = (typeof vmRoles)[number];
 

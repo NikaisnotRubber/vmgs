@@ -7,6 +7,7 @@
 | 規格 | 現況 |
 | --- | --- |
 | 主查詢 | 使用者分頁、每台 VM 一列、同筆配對 AND、帳號搜尋補齊同帳號關聯、逐筆命中標記、特殊 Role 排除 |
+| 伺服器 | 單機明細、[VM 盤點](architecture.md#vm-盤點)、共用帳號關聯圖、職系人數上限與超載提示 |
 | 搜尋與互動 | 三個搜尋框、模糊／精確／多值、欄下值篩選、首末頁、角色明細、可選結果欄位、格線複製、CSV／XLSX |
 | 人員資訊 | 依帳號即時查詢、依序展開、失敗重試、五分鐘成功快取、獨立跨快照狀態及台北日期 |
 | SDP | 獨立資料表、已確認資料列表、版本核對、逐筆編輯、共用 NB、快照擷取工單資訊；`source=all/snapshot/sdp` 查詢、摘要與匯出 |
@@ -36,6 +37,10 @@
 | `GET /api/query?view=users` | 帳號分頁、VM 關聯、狀態與個別配對命中 |
 | `GET /api/query/values` | 相異欄位候選，忽略本欄原篩選 |
 | `GET /api/query/name-list` | 指定 `vm_id`、`rdp_id` 讀取 RPC 展開成員 |
+| `GET /api/server?dataset=1&key=VM-A` | 原回應新增 `capacity`，查無 VM 時為 `null`。原 `member_count` 仍為 Windows 成員數 |
+| `GET /api/server/inventory?dataset=1&focus=vm-a` | 依已發布快照盤點。所有查詢角色可讀。省略 `focus` 依使用率排序，指定 `host_key` 則依共用帳號重疊率排序 |
+| `GET /api/job-limits` | 僅 System admin 可查預設上限、最新已發布快照的職系與既有設定 |
+| `POST /api/job-limits` | 僅 System admin 可同源送出 `{"job":"ME","user_limit":12}`。傳入 `null` 上限恢復預設 10 人。純查詢模式禁止寫入 |
 | `POST /api/snapshot/user-status` | 人工狀態及日期，支援 `expected_status` |
 | `POST /api/snapshot/users`、`POST /api/sdp/users` | 已存且屬於指定來源的帳號目錄查詢 |
 | `GET /api/sdp/requests` | 已確認的申請列表與編輯版本 |

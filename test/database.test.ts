@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'node:http';
 import { database, migrate } from '../src/db.ts';
+import { serverInventory } from '../src/inventory.ts';
 import { collectInto, runSnapshot } from '../src/snapshot.ts';
 import { queryGrants, queryUsers, queryValues, searchFilters, memberDetail, memberNames, serverDetail, summary } from '../src/search.ts';
 import { editRequest, listRequests, updateUserStatus } from '../src/sdp.ts';
@@ -197,12 +198,18 @@ test('PostgreSQL collection requires the policy, VM, group and user to agree', {
     assert.equal(exact.rows[0].target_match_status, 'orphan');
     assert.deepEqual((await memberDetail(pool, snapshot, 'john.doe')).rows.map(r => r.policy_name), ['allow-john']);
     assert.deepEqual((await serverDetail(pool, snapshot, 'vm2')).grants, []);
+    const inventory = await serverInventory(pool, snapshot, null);
+    assert.deepEqual(inventory.rows.map(row => [row.host_key, row.capacity.access_count]), [['vm1', 2], ['vm2', 0]]);
+    assert.deepEqual(inventory.rows[0].capacity, (await serverDetail(pool, snapshot, 'vm1')).capacity);
 
     // 同一帳號在第二台 VM 有授權時，只有上方帳號搜尋會帶出未命中的關聯。
     await pool.query(`INSERT INTO rdp_principals(snapshot_id, vm_id, sid, principal_name, principal_kind, user_key)
       VALUES ($1, 'server-2', 'fixture-ad-john', 'AD\\john.doe', 'USER', $2)`, [snapshot, john.accountKey]);
     const context = await queryUsers(pool, snapshot, searchFilters(new URLSearchParams('member=john.doe&ps=VM1')));
     assert.deepEqual(context.rows[0].relations.map(row => [row.ps_computer_name, row.matched]), [['VM1', true], ['VM2', false]]);
+    const related = await serverInventory(pool, snapshot, 'vm1');
+    assert.equal(related.rows[0].host_key, 'vm2');
+    assert.equal(related.rows[0].similarity, 0.5);
     const onlyVM = await queryUsers(pool, snapshot, searchFilters(new URLSearchParams('ps=VM1')));
     assert(onlyVM.rows.every(row => row.relations.every(relation => relation.ps_computer_name === 'VM1')));
 
@@ -372,6 +379,7 @@ test('HTTP serves verified grants, exports and the read-only SQL console for AD 
     assert.equal(limited.status, 200);
     assert.deepEqual((await limited.json()).rows, [[1],[2]]);
     assert.equal((await post('/api/sql', { sql: 'SELECT * FROM snapshot_user_sdp' }, operatorToken)).status, 400);
+    assert.equal((await post('/api/sql', { sql: 'SELECT * FROM vm_job_limits' }, operatorToken)).status, 400);
     assert.equal((await post('/api/sql', { sql: 'SELECT * FROM v_access_grant; DELETE FROM vms' }, operatorToken)).status, 400);
   } finally {
     release();

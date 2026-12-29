@@ -38,3 +38,14 @@ Windows 直接成員掃描最多同時查詢兩台 VM。任一查詢完成即補
 `db/008_access_roles.sql` 新增按網域、短帳號識別的應用程式管理員指派。由後端管理，未授予唯讀 SQL 或機器 API 帳號查閱。登入角色和 VM 的班長、副班長、Windows Administrators 分別管理。
 
 `db/009_admin_scan_coverage.sql` 在每台 VM 保存 `admin_scan_complete`。Administrators 直接成員和群組展開均完整，才能判定未命中為否。舊快照、RPC 失敗與部分展開的未命中為 `NULL`，已取得的正向證據仍為真。原有的授權交集與申請投影保留於 `v_explorer_grant_evidence`，查詢、反查與匯出使用 `v_explorer_grant`。成員反查僅取快照。前端與兩種匯出格式用「未知」區別未驗證與已確認非成員。
+
+## VM 盤點
+
+`db/010_vm_job_limits.sql` 新增跨快照的 `vm_job_limits(job, user_limit)`，每個職系只保存一個自訂正整數上限。部署時由既有 migration 機制套用，不修改 `vms` 或歷史快照，不需要 PostgreSQL 擴充套件。唯讀 SQL 與機器 API 帳號均無此表讀取權。
+
+1. 依快照與 VM 的 `policy_targets` 找出 `policies.policy_name`，也就是畫面上的 Zentera Role。接受三段或四段以底線分隔的名稱，段內為英數字，可用連字號分隔。末段是職系，最多 64 字元。例如 `ICTBG_TWTAO_TISBU_ME` 和 `ICTBG_TISBU_ME` 各投 ME 一票。名稱去頭尾空白、不分大小寫去重。略過 `DDP-IT-ADMIN` 與非標準名稱。每個有效名稱各計一次，不依 ACL 筆數、群組或帳號數加權。
+2. 最高票職系套用目前上限。未設定、無有效名稱、最高票並列時均用預設 10 人，並列時不指定職系。調整上限後，重新查詢舊快照也會套用新值。
+3. 盤點從 `v_access_grant` 取得同一快照的相異 `(vm_id, user_key)`。單機明細直接對吻合的授權列去重。兩者都保留管理 Role 的已證實授權，不計單獨的 Windows 成員或 SDP 待開通配對。每台 VM 都列出，包含零人或掃描失敗的主機。
+4. 使用率是已確認可訪問人數除以上限。以實際人數比較，等於上限才是滿額，超過才警示超載。低於上限且掃描不完整時顯示「待確認」。主機重疊率採 Jaccard 指數，分子為共用帳號數，分母為兩台合併去重帳號數。空集合、未選基準或與自身比對時回傳 0。
+
+查詢只比對選定的基準 VM 與其他 VM，不建立所有 VM 的兩兩配對。資料庫回傳彙總後的人數及目標名稱，盤點 API 不傳回人員名單。列表每頁顯示 100 台，圖示前 8 台有共用帳號的 VM。

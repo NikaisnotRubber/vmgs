@@ -381,7 +381,7 @@ export async function refreshStatus() {
       scheduleStatusText.value = session.role === 'users'
         ? '僅可查看採集狀態，操作採集與排程需要管理員權限。'
         : [schedule, owner].filter(Boolean).join(' · ');
-      if (session.role !== 'system_admin' && activePanel.value === 'access') activePanel.value = 'query';
+      if (session.role !== 'system_admin' && (activePanel.value === 'access' || activePanel.value === 'limits')) activePanel.value = 'query';
       if (!data.sqlEnabled && activePanel.value === 'sql') activePanel.value = 'query';
       if (!localOperations.value && activePanel.value === 'sdp') activePanel.value = 'query';
     });

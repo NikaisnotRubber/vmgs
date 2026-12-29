@@ -222,8 +222,38 @@ export interface UpdateServerRoleResponse {
   roles: VmRoleAssignment[];
 }
 
+/** null 表示沿用預設值，寫入 null 可移除職系覆寫。 */
+export interface JobLimit {
+  job: string;
+  user_limit: number | null;
+}
+
+export interface JobLimitsResponse {
+  default_limit: number;
+  rows: JobLimit[];
+}
+
+export type VmJob = { job: string | null; tied: false } | { job: null; tied: true };
+
+export type VmCapacity = VmJob & {
+  access_count: number;
+  user_limit: number;
+  uses_default: boolean;
+  ratio: number;
+} & ({ state: 'available' | 'unverified' | 'full'; excess: 0 } | { state: 'overloaded'; excess: number });
+
+export interface InventoryRow {
+  host_key: string;
+  hostname: string;
+  scan_status: string;
+  capacity: VmCapacity;
+  shared_count: number;
+  similarity: number;
+}
+
 export interface ServerDetailResponse {
   key: string;
+  capacity: VmCapacity | null;
   vm: { vm_id: string; hostname: string; host_key: string; scan_status: string; admin_scan_complete: boolean; issues: string[] } | null;
   entries: Record<string, unknown>[];
   grants: Record<string, unknown>[];
@@ -400,6 +430,13 @@ export type GuiApiSchema = {
   };
   '/api/server': {
     $get: JsonEndpoint<{ query: { dataset: string; key: string } }, ServerDetailResponse>;
+  };
+  '/api/server/inventory': {
+    $get: JsonEndpoint<{ query: { dataset: string; focus?: string } }, { rows: InventoryRow[] }>;
+  };
+  '/api/job-limits': {
+    $get: JsonEndpoint<{}, JobLimitsResponse>;
+    $post: JsonEndpoint<{ json: JobLimit }, JobLimit>;
   };
   '/api/server/roles': {
     $post: JsonEndpoint<{ json: UpdateServerRoleRequest }, UpdateServerRoleResponse>;

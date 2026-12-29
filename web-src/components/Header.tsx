@@ -41,6 +41,7 @@ const NAV_ITEMS: { id: PanelId; label: string }[] = [
   { id: 'status', label: '採集狀態' },
   { id: 'sdp', label: 'SDP 申請' },
   { id: 'access', label: '使用者與權限' },
+  { id: 'limits', label: '職系人數上限' },
 ];
 
 const SUMMARY_PILLS: readonly { key: string; label: string; className?: string }[] = [
@@ -189,7 +190,7 @@ export function Header() {
         <nav class="nav-bar" id="explorer-nav" aria-label="主要功能">
           <div class="shell nav-tabs" role="tablist" aria-label="VMGS 導覽分頁">
             {NAV_ITEMS.map(item => {
-              if (item.id === 'access' && session?.role !== 'system_admin') return null;
+              if ((item.id === 'access' || item.id === 'limits') && session?.role !== 'system_admin') return null;
               if (item.id === 'sql' && !sqlEnabled.value) return null;
               if (item.id === 'sdp' && !localOperations.value) return null;
               const selected = currentPanel === item.id;
@@ -201,7 +202,6 @@ export function Header() {
                   class={`nav-tab${selected ? ' nav-tab-active' : ''}`}
                   data-panel={item.id}
                   aria-selected={String(selected)}
-                  aria-pressed={String(selected)}
                   onClick={() => selectPanel(item.id)}
                 >
                   <span>{item.label}</span>

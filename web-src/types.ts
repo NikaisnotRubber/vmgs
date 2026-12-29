@@ -1,4 +1,4 @@
-export type PanelId = 'query' | 'server' | 'member' | 'reports' | 'sql' | 'status' | 'sdp' | 'access';
+export type PanelId = 'query' | 'server' | 'member' | 'reports' | 'sql' | 'status' | 'sdp' | 'access' | 'limits';
 
 export type {
   AccessMember,
@@ -17,6 +17,8 @@ export type {
   FilterValue,
   GrantRelation,
   GuiApiApp,
+  InventoryRow,
+  JobLimitsResponse,
   ManualRunStatusResponse,
   MatchMode,
   MemberDetailResponse,
@@ -40,6 +42,7 @@ export type {
   UpdateUserStatusRequest,
   UpdateUserStatusResponse,
   VmAdminMember,
+  VmCapacity,
   VmRole,
   VmRoleAssignment,
 } from '../src/api-contract.ts';

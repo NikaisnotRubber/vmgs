@@ -447,3 +447,74 @@ dialog h2 { margin-block-end: 12px; }
 @media (pointer: coarse) {
   input, select, textarea, .btn, .nav-tab { min-block-size: 40px; }
 }
+
+/* VM 盤點與職系上限 */
+.vm-inventory { container-type: inline-size; }
+.vm-inventory h3 { font-size: 1.1rem; margin: 0; }
+.vm-inventory :is(select, input[type=search]), .vm-limits input { max-inline-size: 100%; min-inline-size: 0; }
+.vm-inventory :is(input, select):focus-visible, .vm-limits input:focus-visible {
+  outline: 2px solid var(--primary); outline-offset: 2px;
+}
+.vm-limits .field { max-inline-size: 100%; }
+.vm-capacity { padding: 10px 12px; background: var(--surface); border: 1px solid var(--outline); border-radius: var(--radius); }
+.vm-filters { margin-block: 14px 8px; }
+.vm-filters label { display: inline-flex; align-items: center; gap: 4px; }
+.vm-table tbody th, .vm-limits tbody th {
+  position: sticky; inset-inline-start: 0; background: var(--surface-low); z-index: 1;
+}
+.vm-table thead th:first-child, .vm-limits thead th:first-child { position: sticky; inset-inline-start: 0; }
+.vm-table tbody th { padding: 2px 6px; }
+.vm-table th button {
+  color: var(--primary); text-decoration: underline; text-underline-offset: 3px;
+  max-inline-size: 24ch; white-space: normal; overflow-wrap: anywhere;
+}
+.vm-meter { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.vm-meter svg { display: block; inline-size: 100%; min-inline-size: 0; block-size: 12px; flex: 1; }
+.vm-meter .mono { min-inline-size: 6ch; text-align: end; }
+.vm-table .vm-meter { min-inline-size: 11rem; }
+.vm-network {
+  margin: 14px 0; padding: 14px; border-radius: var(--radius-md);
+  background: var(--surface); border: 1px solid var(--outline);
+}
+.vm-network p { margin: 4px 0 16px; }
+.vm-map { display: grid; grid-template-columns: minmax(15rem, 22%) 16% minmax(0, 1fr); align-items: center; }
+.vm-origin {
+  display: grid; gap: 6px; padding: 14px; overflow-wrap: anywhere;
+  background: var(--surface-low); border: 1px solid var(--primary); border-radius: var(--radius-md);
+}
+.vm-origin > strong { font-size: 1.2rem; }
+.vm-origin .vm-capacity { border: none; background: transparent; padding: 0; gap: 5px; }
+.vm-origin .vm-capacity .mono { display: none; }
+.vm-links { position: relative; align-self: stretch; }
+.vm-links svg {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  fill: none; stroke: var(--primary); opacity: 0.72;
+}
+.vm-neighbors { display: grid; grid-auto-rows: 1fr; align-self: stretch; }
+.vm-neighbor {
+  display: grid; grid-template-columns: 7.5rem minmax(0, 1fr) minmax(9rem, 34%) 7rem;
+  gap: 12px; align-items: center; padding: 10px 12px; margin-block: 3px; cursor: pointer;
+  text-align: start; overflow-wrap: anywhere; background: var(--surface-low); border-color: var(--outline);
+}
+.vm-neighbor:hover { border-color: var(--primary); }
+.vm-neighbor small { display: block; font-size: 12px; color: var(--on-surface-variant); }
+.vm-neighbor .badge { justify-self: end; }
+.vm-overlap { color: var(--on-primary-container); font-weight: 600; }
+@container (width < 960px) {
+  .vm-map { grid-template-columns: minmax(13rem, 25%) 10% minmax(0, 1fr); }
+  .vm-neighbor { grid-template-columns: 7.5rem minmax(0, 1fr); gap: 5px 12px; }
+  .vm-neighbor .vm-meter { grid-column: 2; grid-row: 2; }
+  .vm-neighbor .badge { justify-self: start; }
+}
+@container (width < 640px) {
+  .vm-map { display: block; }
+  .vm-origin { margin-block-end: 10px; }
+  .vm-links { display: none; }
+  .vm-neighbors { grid-auto-rows: auto; }
+  .vm-network { padding: 10px; }
+  .vm-neighbor { padding: 8px; gap: 6px; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .vm-table th button { max-inline-size: 16ch; }
+}
+@media (pointer: coarse) {
+  :is(.vm-inventory, .vm-limits) :is(button, select, input:not([type=checkbox]), .vm-filters label) { min-block-size: 48px; }
+}

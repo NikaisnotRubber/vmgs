@@ -39,6 +39,7 @@ import {
 import type { MemberDetailResponse, ReportType, ServerDetailResponse, VmRole, VmRoleAssignment } from '../types.ts';
 import { DataTable, DetailTable } from './DataTable.tsx';
 import { ReloadIcon } from './Icons.tsx';
+import { CapacitySummary, Inventory } from './Inventory.tsx';
 
 async function runDatasetQuery<T>(
   state: { busy: Signal<boolean>; status: Signal<string>; data: Signal<T | null> },
@@ -83,6 +84,7 @@ function syncGrantRoleFlags(
 const roleLabels = { leader: '班長', deputy: '副班長' } satisfies Record<VmRole, string>;
 
 export function ServerPanel() {
+  const inventory = signal(false);
   const serverKey = signal('');
   const serverStatus = signal('');
   const serverBusy = signal(false);
@@ -104,8 +106,13 @@ export function ServerPanel() {
 
   const onSubmit = (event: Event) => {
     event.preventDefault();
-    const key = serverKey.peek().trim();
+    lookup(serverKey.peek().trim());
+  };
+
+  function lookup(key: string) {
     if (!key) return;
+    serverKey.value = key;
+    inventory.value = false;
     roleMessage.value = '';
     void runDatasetQuery(
       { busy: serverBusy, status: serverStatus, data: serverData },
@@ -122,7 +129,7 @@ export function ServerPanel() {
         serverData.value = data;
       },
     );
-  };
+  }
 
   const saveRole = async (userKey: string, role: VmRole | null) => {
     const current = serverData.peek();
@@ -214,8 +221,17 @@ export function ServerPanel() {
 
   return (
     <section id="server" class="card" aria-labelledby="server-title">
-      <h2 id="server-title">伺服器</h2>
-      <search>
+      <div class="section-title">
+        <h2 id="server-title">伺服器</h2>
+        <div class="actions">
+          <button type="button" class={'btn ' + (inventory.value ? 'btn-secondary' : 'btn-primary')}
+            aria-pressed={!inventory.value} onClick={() => inventory.value = false}>單機查詢</button>
+          <button type="button" class={'btn ' + (inventory.value ? 'btn-primary' : 'btn-secondary')}
+            aria-pressed={inventory.value} disabled={serverBusy} onClick={() => inventory.value = true}>VM 盤點</button>
+        </div>
+      </div>
+      {inventory.value && <Inventory key={datasetResetSeq.value} dataset={selectedDatasetId.value} open={lookup} />}
+      <search hidden={inventory.value}>
         <form class="actions form-end" id="server-form" aria-labelledby="server-title" onSubmit={onSubmit}>
           <div class="field field-wide">
             <label for="hostname">VM 主機名稱</label>
@@ -231,9 +247,10 @@ export function ServerPanel() {
           <button type="submit" class="btn btn-primary" disabled={serverBusy}>查詢伺服器</button>
         </form>
       </search>
-      <p id="server-status" role="status">{serverStatus}</p>
-      {data?.vm && (
+      <p id="server-status" role="status" hidden={inventory.value}>{serverStatus}</p>
+      {!inventory.value && data?.vm && (
         <div id="server-data" class="tables">
+          {data.capacity && <CapacitySummary capacity={data.capacity} />}
           <div class="server-roles-card" aria-labelledby="server-roles-heading">
             <h3 id="server-roles-heading" class="server-roles-title">VM 幹部（班長／副班長）</h3>
             <div class="server-roles-groups">

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>VM 盤點預覽 | VMGS</title>
+  <link rel="stylesheet" href="../web/style.css">
+</head>
+<body>
+  <main class="shell main-content">
+    <h1>VM 盤點預覽</h1>
+    <p>以下為虛構資料的靜態範例。實際操作請開啟「伺服器」的「VM 盤點」。</p>
+    <section class="card vm-inventory">
+      <div class="actions">
+        <h2>VM 盤點</h2>
+        <span>共 4 台</span>
+        <span class="badge badge-danger">超載 1 台</span>
+        <span class="badge badge-warn">滿額 1 台</span>
+      </div>
+      <figure class="vm-network">
+        <figcaption><strong>VM 關聯圖</strong> · 3 台共用帳號</figcaption>
+        <p class="muted-text">重疊率為共用人數除以兩台合併去重人數，比例越高連線越粗。長條刻度代表上限，紅段代表超載。</p>
+        <div class="vm-map">
+          <div class="vm-origin">
+            <span class="muted-text">比對基準</span>
+            <strong class="mono">VM-RD-01</strong>
+            <div class="actions vm-capacity"><strong>ME</strong>可訪問 13 人 ／ 預設上限 10 人<span class="badge badge-danger">超載 3 人</span></div>
+            <span class="vm-meter">
+              <svg aria-hidden="true" viewBox="0 0 130 12" preserveAspectRatio="none">
+                <rect width="100" height="8" y="2" fill="var(--warning)"/>
+                <rect x="100" width="30" height="8" y="2" fill="var(--error)"/>
+                <path d="M100 0v12" stroke="var(--on-surface)"/>
+              </svg>
+              <span class="mono">130%</span>
+            </span>
+          </div>
+          <div class="vm-links">
+            <svg aria-hidden="true" viewBox="0 0 100 180" preserveAspectRatio="none">
+              <path d="M0 90 C45 90 52 30 100 30" stroke-width="10" vector-effect="non-scaling-stroke"/>
+              <path d="M0 90 H100" stroke-width="6" vector-effect="non-scaling-stroke"/>
+              <path d="M0 90 C45 90 52 150 100 150" stroke-width="3" vector-effect="non-scaling-stroke"/>
+            </svg>
+          </div>
+          <div class="vm-neighbors">
+            <div class="vm-neighbor">
+              <span class="vm-overlap">重疊 76.9%<small>共用 10 人</small></span>
+              <span><strong class="mono">VM-RD-02</strong><small>EE · 10 / 10 人</small></span>
+              <span class="vm-meter"><svg aria-hidden="true" viewBox="0 0 130 12" preserveAspectRatio="none"><rect width="130" height="8" y="2" fill="var(--surface-high)"/><rect width="100" y="2" height="8" fill="var(--warning)"/><path d="M100 0v12" stroke="var(--on-surface)"/></svg><span class="mono">100%</span></span>
+              <span class="badge badge-warn">滿額</span>
+            </div>
+            <div class="vm-neighbor">
+              <span class="vm-overlap">重疊 40%<small>共用 6 人</small></span>
+              <span><strong class="mono">VM-RD-03</strong><small>TE · 8 / 10 人</small></span>
+              <span class="vm-meter"><svg aria-hidden="true" viewBox="0 0 130 12" preserveAspectRatio="none"><rect width="130" height="8" y="2" fill="var(--surface-high)"/><rect width="80" y="2" height="8" fill="var(--success)"/><path d="M100 0v12" stroke="var(--on-surface)"/></svg><span class="mono">80%</span></span>
+              <span class="badge badge-ok">未滿額</span>
+            </div>
+            <div class="vm-neighbor">
+              <span class="vm-overlap">重疊 12.5%<small>共用 2 人</small></span>
+              <span><strong class="mono">VM-RD-04</strong><small>RD · 5 / 8 人</small></span>
+              <span class="vm-meter"><svg aria-hidden="true" viewBox="0 0 130 12" preserveAspectRatio="none"><rect width="130" height="8" y="2" fill="var(--surface-high)"/><rect width="62.5" y="2" height="8" fill="var(--success)"/><path d="M100 0v12" stroke="var(--on-surface)"/></svg><span class="mono">62.5%</span></span>
+              <span class="badge badge-ok">未滿額</span>
+            </div>
+          </div>
+        </div>
+      </figure>
+      <section class="table-region vm-table" aria-label="盤點清單" tabindex="0">
+        <table>
+          <caption>依共用帳號重疊率排序</caption>
+          <thead><tr><th scope="col">主機</th><th scope="col">職系</th><th scope="col">可訪問人數</th><th scope="col">上限</th><th scope="col">使用率</th><th scope="col">共用人數</th><th scope="col">重疊率</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">VM-RD-02</th><td>EE</td><td>10</td><td>10（預設）</td><td>100%</td><td>10</td><td>76.9%</td></tr>
+            <tr><th scope="row">VM-RD-03</th><td>TE</td><td>8</td><td>10（預設）</td><td>80%</td><td>6</td><td>40%</td></tr>
+            <tr><th scope="row">VM-RD-04</th><td>RD</td><td>5</td><td>8</td><td>62.5%</td><td>2</td><td>12.5%</td></tr>
+            <tr><th scope="row">VM-RD-01</th><td>ME</td><td>13</td><td>10（預設）</td><td>130%</td><td>基準</td><td>基準</td></tr>
+          </tbody>
+        </table>
+      </section>
+    </section>
+    <section class="card vm-limits">
+      <h2>職系人數上限</h2>
+      <p>僅 System admin 可編輯。此範例將 RD 設為每台 8 人，其他職系使用預設 10 人。</p>
+    </section>
+  </main>
+</body>
+</html>

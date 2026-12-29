@@ -11,6 +11,7 @@ import ExcelJS from 'exceljs';
 import type { Pool } from 'pg';
 import * as v from 'valibot';
 import { createAccess } from './access.ts';
+import { jobLimits, saveJobLimit, serverInventory } from './inventory.ts';
 import type { AccessRole } from './api-contract.ts';
 import { createIntegrationApp } from './integration/app.ts';
 import type { IntegrationOptions } from './integration/app.ts';
@@ -20,6 +21,7 @@ import {
   dataSourceSchema,
   directoryAccountsSchema,
   InvalidRequest,
+  jobLimitSchema,
   LOCALHOST_HOST_PATTERN,
   lookupKeySchema,
   LOOPBACK_PEERS,
@@ -51,7 +53,7 @@ const PUBLIC_API_PATHS: ReadonlySet<string> = new Set([
 // 一般帳號僅允許列出的查閱路由。新增的 GUI API 預設不開放給 users。
 const USER_READ_PATHS = new Set([
   '/api/status', '/api/datasets', '/api/query', '/api/query/values', '/api/query/name-list',
-  '/api/summary', '/api/server', '/api/member', '/api/reports/orphans',
+  '/api/summary', '/api/server', '/api/server/inventory', '/api/member', '/api/reports/orphans',
   '/api/reports/no_target', '/api/reports/multi_server_members',
 ]);
 
@@ -510,6 +512,13 @@ export function createApp(pool: Pool, options: Options) {
       await next();
     });
 
+  const inventorySchema = v.object({ dataset: snapshotIdSchema, focus: v.optional(lookupKeySchema) });
+  type InventoryQuery = { query: v.InferOutput<typeof inventorySchema> };
+  const inventoryQuery = defineMiddleware<{ in: InventoryQuery; out: InventoryQuery }>(async (c, next) => {
+    c.req.addValidatedData('query', parseOrThrow(inventorySchema, c.req.query(), '無效的盤點條件'));
+    await next();
+  });
+
   type PrefixQuery = { query: { prefix: string } };
   const candidateQuery = defineMiddleware<{ in: PrefixQuery; out: PrefixQuery }>(async (c, next) => {
     const prefixes = c.req.queries('prefix');
@@ -561,6 +570,9 @@ export function createApp(pool: Pool, options: Options) {
       setSessionCookie(c, cookie, secure);
       return c.json({ ok: true as const }, 200);
     }))
+    .get('/api/job-limits', requireSystemAdmin, async c => c.json(await jobLimits(pool), 200))
+    .post('/api/job-limits', requireSystemAdmin, jsonInput(jobLimitSchema), async c =>
+      c.json(await saveJobLimit(pool, c.req.valid('json')), 200))
     .get('/api/access', requireSystemAdmin, async c => c.json(await access.overview(), 200))
     .get('/api/access/candidates', requireSystemAdmin, candidateQuery, async c =>
       c.json(await access.candidates(c.req.valid('query').prefix), 200))
@@ -744,6 +756,13 @@ export function createApp(pool: Pool, options: Options) {
       })();
       return c.body(Readable.toWeb(pass) as unknown as ReadableStream<Uint8Array>);
     }))
+    .get('/api/server/inventory', inventoryQuery, async c => {
+      const query = c.req.valid('query');
+      if ((c.req.query('source') ?? 'snapshot') !== 'snapshot') return c.json({ error: '盤點僅支援快照' }, 403);
+      const snapshot = await selectedSnapshot(pool, query.dataset);
+      if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
+      return c.json(await serverInventory(pool, snapshot, query.focus?.toLowerCase() ?? null), 200);
+    })
     .get('/api/server', withSnapshotGet(async (c, ctx) =>
       c.json(await serverDetail(pool, ctx.snapshot, requireLookupKey(ctx.params)), 200),
     ))

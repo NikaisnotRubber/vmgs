@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DetailedError, hc, parseResponse } from 'hono/client';
 import type { ExtractSchema } from 'hono/types';
+import type { JSONParsed } from 'hono/utils/types';
 import { testClient } from 'hono/testing';
 import { batch, computed, effect, signal } from 'hono/jsx/signal';
 import { Pool } from 'pg';
@@ -21,17 +22,22 @@ void _assertNoMissingRoutes;
 
 // 路徑存在仍可能發生方法、請求或回應欄位漂移。雙向核對成功契約，容許後端額外的錯誤回應。
 type Matches<A, B> = [A, B] extends [B, A] ? true : never;
-type RolePost = '/api/server/roles' | '/api/access';
+type RolePost = '/api/server/roles' | '/api/access' | '/api/job-limits';
 type PostContracts = {
   [Path in RolePost]: Matches<Extract<BackendSchema[Path]['$post'], { status: 200 }>, GuiApiSchema[Path]['$post']>;
 };
-const _roleContracts: PostContracts = { '/api/server/roles': true, '/api/access': true };
+const _roleContracts: PostContracts = { '/api/server/roles': true, '/api/access': true, '/api/job-limits': true };
 void _roleContracts;
-type AccessGet = '/api/access' | '/api/access/candidates';
+type AccessGet = '/api/access' | '/api/access/candidates' | '/api/job-limits' | '/api/server/inventory';
 const _accessReads: {
   [Path in AccessGet]: Matches<Extract<BackendSchema[Path]['$get'], { status: 200 }>, GuiApiSchema[Path]['$get']>;
-} = { '/api/access': true, '/api/access/candidates': true };
+} = { '/api/access': true, '/api/access/candidates': true, '/api/job-limits': true, '/api/server/inventory': true };
 void _accessReads;
+const _serverOutput: Matches<
+  Extract<BackendSchema['/api/server']['$get'], { status: 200 }>['output'],
+  JSONParsed<GuiApiSchema['/api/server']['$get']['output']>
+> = true;
+void _serverOutput;
 
 test('Hono v5 testClient + hc + parseResponse communicate with chained GUI API routes and surface DetailedError', async () => {
   const pool = {
@@ -327,16 +333,19 @@ test('users 即使帶操作權杖及本機標頭，也僅能查閱快照，不�
     assert.equal(status[flag], false, flag);
   }
   for (const path of ['export.csv', 'export.xlsx', 'member-profile', 'access', 'access/candidates?prefix=a',
-    'sdp/requests', 'query?source=all', 'query/values?source=sdp', 'summary?source=all']) {
+    'job-limits', 'server/inventory?dataset=1&source=sdp', 'sdp/requests', 'query?source=all',
+    'query/values?source=sdp', 'summary?source=all']) {
     assert.equal((await app.request('/api/' + path, { headers }, env)).status, 403, path);
   }
   for (const path of ['snapshot/collect', 'session/schedule', 'sql', 'snapshot/users', 'snapshot/user-status',
-    'server/roles', 'sdp/users', 'sdp/requests/edit', 'access']) {
+    'server/roles', 'sdp/users', 'sdp/requests/edit', 'access', 'job-limits']) {
     assert.equal((await app.request('/api/' + path, { method: 'POST', headers }, env)).status, 403, path);
   }
   const noAd = testClient(createApp(pool, { isCollecting: () => false }), env, undefined, { headers });
   assert.equal((await noAd.api.access.$get()).status, 403);
   assert.equal((await noAd.api.access.$post({ json: { username: 'viewer', role: 'system_admin' } })).status, 403);
+  assert.equal((await noAd.api['job-limits'].$get()).status, 403);
+  assert.equal((await noAd.api['job-limits'].$post({ json: { job: 'ME', user_limit: 1 } })).status, 403);
 });
 
 test('System admin 專屬權限 RPC 使用 AD 短帳號，變更後撤銷登入和排程', {
@@ -376,6 +385,8 @@ test('System admin 專屬權限 RPC 使用 AD 短帳號，變更後撤銷登入�
     assert.equal((await admin.access.$get()).status, 403);
     assert.equal((await admin.access.candidates.$get({ query: { prefix: '' } })).status, 403);
     assert.equal((await admin.access.$post({ json: { username: 'ada', role: 'system_admin' } })).status, 403);
+    assert.equal((await admin['job-limits'].$get()).status, 403);
+    assert.equal((await admin['job-limits'].$post({ json: { job: 'ME', user_limit: 1 } })).status, 403);
     assert.equal((await admin.session.schedule.$post()).status, 200);
     assert(sessions.schedule());
     await assign('system_admin');
@@ -390,6 +401,112 @@ test('System admin 專屬權限 RPC 使用 AD 短帳號，變更後撤銷登入�
     assert.equal((await delegated.access.$get()).status, 401);
     assert.equal((await parseResponse(clientFor('ada').session.$get())).role, 'users');
     assert.equal((await parseResponse(owner.access.$get())).members.length, 1);
+  } finally {
+    await pool.end();
+  }
+});
+
+test('VM 盤點與單機共用授權交集、職系上限及超載判定，關聯只計共用帳號', {
+  skip: process.env.DDP_TEST_POSTGRES !== '1',
+}, async () => {
+  const pool = database();
+  try {
+    await migrate(pool);
+    const { rows: [{ id: dataset }] } = await pool.query<{ id: string }>(
+      "INSERT INTO snapshots (status) VALUES ('SUCCESS') RETURNING id",
+    );
+    const insert = (sql: string) => pool.query(sql, [dataset]);
+    await insert(`INSERT INTO vms (snapshot_id,vm_id,hostname,host_key,scan_status) VALUES
+      ($1,'1','VM-A','vm-a','SCANNED'), ($1,'2','VM-B','vm-b','SCANNED'), ($1,'3','VM-C','vm-c','SCANNED')`);
+    await insert(`INSERT INTO policies (snapshot_id,policy_id,policy_name,role_id,role_name,policy_status) VALUES
+      ($1,'p1','BG_SITE_BU_ME','r1','BG_SITE_OTHER','Active'), ($1,'p2','BG_BU_ME','r2','BG_SITE_OTHER','Active'),
+      ($1,'p3','BG_BU_EE','r3','BG_SITE_OTHER','Active'), ($1,'p4','DDP-IT-ADMIN','r4','BG_SITE_OTHER','Active')`);
+    // VM-A 重複三次的 EE 目標只算一票。VM-C 的兩個職系並列，沒有已授權帳號。
+    await insert(`INSERT INTO policy_targets (snapshot_id,vm_id,policy_id,target_server_raw,target_match_status)
+      SELECT $1,vm,policy,hostname,'matched_exact' FROM (VALUES
+        ('1','p1'),('1','p2'),('1','p3'),('1','p3'),('1','p3'),('1','p4'),
+        ('2','p3'),('3','p2'),('3','p3')) AS targets(vm,policy)
+      JOIN vms ON snapshot_id=$1 AND vm_id=vm`);
+    await insert(String.raw`INSERT INTO users (snapshot_id,account_key,username)
+      SELECT $1,'ad\' || name,name FROM (VALUES ('alice'),('bob'),('cara'),('pending')) AS names(name)`);
+    await insert(String.raw`INSERT INTO rdp_principals (snapshot_id,vm_id,sid,principal_name,principal_kind,user_key)
+      SELECT $1,vm,name,name,'USER','ad\' || name FROM (VALUES
+        ('1','alice'),('1','bob'),('1','pending'),('2','alice'),('2','cara')) AS members(vm,name)`);
+    await insert(String.raw`INSERT INTO user_policies (snapshot_id,user_key,policy_id) VALUES
+      ($1,'ad\alice','p1'),($1,'ad\alice','p2'),($1,'ad\alice','p3'),($1,'ad\bob','p4'),($1,'ad\cara','p3')`);
+    await insert(String.raw`INSERT INTO sdp_user (snapshot_id,user_key,account,bg) VALUES ($1,'ad\pending','pending','BG')`);
+    await insert("INSERT INTO sdp_vm (snapshot_id,host_key,hostname) VALUES ($1,'vm-a','VM-A')");
+    await insert(String.raw`WITH request AS (
+      INSERT INTO sdp_request (snapshot_id,request_id,user_key,bg,bu,host_key)
+      VALUES ($1,'ticket','ad\pending','BG','BU','vm-a') RETURNING id
+    ) INSERT INTO sdp_request_match (request_fk,policy_name,group_name) SELECT id,'BG_BU_EE','pending' FROM request`);
+
+    const sessions = new Sessions();
+    const app = createApp(pool, {
+      isCollecting: () => false, domain: 'ad', systemAdmin: 'owner',
+      collection: { sessions, verify: async () => {}, start: () => null },
+    });
+    const apiFor = (username: string) => {
+      const session = sessions.create({ username, password: 'fixture' });
+      assert(session);
+      return testClient(app, { peer: '127.0.0.1' }, undefined, {
+        headers: { host: 'localhost', origin: 'http://localhost', cookie: 'ddp_session=' + session.id },
+      }).api;
+    };
+    const limits = apiFor('owner')['job-limits'];
+    const viewer = apiFor('viewer').server;
+    const detail = async () => (await parseResponse(viewer.$get({ query: { dataset, key: 'vm-a' } }))).capacity;
+    const defaults = await parseResponse(limits.$get());
+    assert.equal(defaults.default_limit, 10);
+    assert.deepEqual(defaults.rows.find(row => row.job === 'ME'), { job: 'ME', user_limit: null });
+    assert.equal((await testClient(app).api.server.inventory.$get({ query: { dataset } })).status, 401);
+    assert.equal((await viewer.inventory.$get({ query: { dataset, focus: 'missing' } })).status, 400);
+    assert.equal((await viewer.inventory.$get({ query: { dataset: '0' } })).status, 404);
+    assert.equal((await limits.$post({ json: { job: 'ME', user_limit: 1 } }, { headers: { origin: 'https://other.test' } })).status, 403);
+    for (const user_limit of [0, -1, 1.5, 2147483648]) {
+      assert.equal((await limits.$post({ json: { job: 'ME', user_limit } })).status, 400);
+    }
+    assert.equal((await limits.$post({ json: { job: 'BG_BU_ME', user_limit: 1 } })).status, 400);
+    const save = (user_limit: number | null) => parseResponse(limits.$post({ json: { job: 'me', user_limit } }));
+    assert.deepEqual(await save(2), { job: 'ME', user_limit: 2 });
+    assert.equal((await detail())?.state, 'full');
+    await save(1);
+    assert.deepEqual((await parseResponse(limits.$get())).rows.find(row => row.job === 'ME'), { job: 'ME', user_limit: 1 });
+    const { rows } = await parseResponse(viewer.inventory.$get({ query: { dataset, focus: 'vm-a' } }));
+    assert.equal(rows.length, 3);
+    const a = rows.find(row => row.host_key === 'vm-a');
+    const b = rows.find(row => row.host_key === 'vm-b');
+    const c = rows.find(row => row.host_key === 'vm-c');
+    assert(a && b && c);
+    assert.deepEqual(a.capacity, {
+      job: 'ME', tied: false, access_count: 2, user_limit: 1, uses_default: false, ratio: 2, state: 'overloaded', excess: 1,
+    });
+    assert.deepEqual(await detail(), a.capacity);
+    assert.equal(a.shared_count, 0);
+    assert.equal(b.capacity.job, 'EE');
+    assert.equal(b.capacity.user_limit, 10);
+    assert.equal(b.shared_count, 1);
+    assert.equal(b.similarity, 1 / 3);
+    assert.equal(c.capacity.tied, true);
+    assert.equal(c.capacity.job, null);
+    assert.equal(c.capacity.user_limit, 10);
+    assert.equal(c.capacity.access_count, 0);
+    assert.equal(c.similarity, 0);
+    const { rows: [newer] } = await pool.query<{ id: string }>(
+      "INSERT INTO snapshots (status) VALUES ('PARTIAL') RETURNING id",
+    );
+    await pool.query(`INSERT INTO vms (snapshot_id,vm_id,hostname,host_key,scan_status)
+      VALUES ($1,'1','VM-A','vm-a','FAILED')`, [newer.id]);
+    const other = await parseResponse(viewer.inventory.$get({ query: { dataset: newer.id } }));
+    assert.equal(other.rows[0].capacity.job, null);
+    assert.equal(other.rows[0].capacity.access_count, 0);
+    assert.equal(other.rows[0].capacity.state, 'unverified');
+    assert.equal((await detail())?.user_limit, 1);
+    assert.deepEqual((await parseResponse(limits.$get())).rows.find(row => row.job === 'ME'), { job: 'ME', user_limit: 1 });
+    await save(null);
+    assert.deepEqual(await detail(), {
+      job: 'ME', tied: false, access_count: 2, user_limit: 10, uses_default: true, ratio: 0.2, state: 'available', excess: 0,
+    });
   } finally {
     await pool.end();
   }
