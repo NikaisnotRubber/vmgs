@@ -183,3 +183,20 @@ test('loads zCenter user firstName/lastName/email in one batch call with TTL cac
   assert.equal(direct.get('acme\\alice')?.firstName, '');
   assert.equal(direct.get('acme\\alice')?.status, 'inactive');
 });
+
+test('scopes local accounts accurately when Windows RPC truncates >15-char NetBIOS hostnames', async () => {
+  const longHost = 'vm-very-long-hostname-01';
+  const netbios15 = longHost.slice(0, 15).toUpperCase();
+  const rpc = new RdpCollector(dc, async (_address, command) => {
+    if (command === 'lsaquery') return 'Domain Sid: ' + ad;
+    if (command.startsWith('lookupdomain ')) throw new Error('RPC_STATUS_ERROR');
+    if (command === 'queryaliasmem builtin 0x22b') return `sid:[${local}-500]`;
+    if (command === 'queryaliasmem builtin 0x220') return '';
+    return `${local}-500 ${netbios15}\\LocalOps (1)`;
+  });
+  const server = await rpc.scan(longHost, host, await rpc.getDomainSid());
+  const principal = server.principals[0];
+  assert.equal(principal?.kind, 'USER');
+  assert.equal(principal.user.accountKey, `local:${longHost}\\localops`);
+  assert.equal(classifyPrincipalSource(principal, server), 'Local');
+});

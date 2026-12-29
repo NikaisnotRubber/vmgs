@@ -17,6 +17,7 @@ import {
   formatExportTimestamp,
   optionalKeys,
 } from './format.ts';
+import { readStorage, writeStorage } from './storage.ts';
 import { BG_OPTIONS, mergeSearchTerms, splitSearchTerms } from '../src/search-shared.ts';
 import type {
   AccountGroupRow,
@@ -41,6 +42,7 @@ export { EXPIRED_SESSION, getSessionSignal as getExplorerSignal, rpc, unwrap } f
 // --- Core Session & Navigation Signals ---
 export const sessionView = signal<'checking' | 'error' | 'login' | 'explorer'>('checking');
 export const sessionStatus = signal<SessionStatus | null>(null);
+export const isSystemAdmin = computed(() => sessionStatus.value?.role === 'system_admin');
 export const loginStatusText = signal('');
 export const logoutStatusText = signal('');
 export const snapshotMessage = signal('');
@@ -144,13 +146,7 @@ export const SNAPSHOT_FILTERS: readonly SnapshotFilterSpec[] = [
 ];
 
 function readInitialColumns(): string[] {
-  const checked: string[] = [];
-  for (const key of optionalKeys) {
-    try {
-      if (localStorage.getItem('vmgs.column.' + key) === '1') checked.push(key);
-    } catch { /* ignore storage errors */ }
-  }
-  return checked;
+  return optionalKeys.filter(key => readStorage('vmgs.column.' + key) === '1');
 }
 
 export const visibleOptionalCols = signal<string[]>(readInitialColumns());
@@ -296,6 +292,7 @@ async function pollCollection(abortSignal: AbortSignal) {
   while (!abortSignal.aborted) {
     await waitWhileHidden(abortSignal);
     if (abortSignal.aborted) return;
+    let running = false;
     try {
       const data = await unwrap(
         rpc.api.status.$get({ query: { progress: '1' } }, { init: { signal: AbortSignal.timeout(8000) } }),
@@ -304,7 +301,8 @@ async function pollCollection(abortSignal: AbortSignal) {
       const { progress, now } = data;
       if (abortSignal.aborted) return;
       collectionProgress.value = progress ? { progress, now, error: '' } : null;
-      const finished = Boolean(progress && progress.status !== 'RUNNING');
+      running = progress?.status === 'RUNNING';
+      const finished = Boolean(progress && !running);
       if (lastRun?.status === 'RUNNING' && (finished || lastRun.startedAt !== progress?.startedAt)) {
         void refreshStatus();
       }
@@ -313,8 +311,9 @@ async function pollCollection(abortSignal: AbortSignal) {
       if (abortSignal.aborted) return;
       collectionProgress.value = { progress: null, now: Date.now(), error: '暫時無法取得採集進度，正在重新連線' };
     }
+    const intervalMs = running ? 3000 : 15_000;
     await new Promise<void>(resolve => {
-      const timer = setTimeout(() => { abortSignal.removeEventListener('abort', done); resolve(); }, 3000);
+      const timer = setTimeout(() => { abortSignal.removeEventListener('abort', done); resolve(); }, intervalMs);
       const done = () => { clearTimeout(timer); resolve(); };
       abortSignal.addEventListener('abort', done, { once: true });
     });
@@ -502,7 +501,7 @@ export async function loadSDP() {
 
 export async function changeDataset(id: string) {
   const selected = datasets.value.find(item => String(item.id) === id);
-  try { if (id) localStorage.setItem('vmgs.dataset', id); } catch { /* ignore */ }
+  if (id) writeStorage('vmgs.dataset', id);
   const notes: string[] = [];
   if (selected && selected.diagnostics?.scannedScope !== 'ONLINE') notes.push('這份快照尚未篩選在線狀態。');
   if (selected?.status === 'PARTIAL') notes.push('這份快照僅完成部分 VM 或成員查詢。' + formatDiagnostics(selected.diagnostics));
@@ -526,10 +525,7 @@ export async function loadDatasets(preferredId = selectedDatasetId.value) {
   const abortSignal = getSessionSignal();
   try {
     const { datasets: list } = await unwrap(rpc.api.datasets.$get());
-    let nextId = preferredId;
-    if (!nextId) {
-      try { nextId = localStorage.getItem('vmgs.dataset') ?? ''; } catch { /* ignore */ }
-    }
+    let nextId = preferredId || readStorage('vmgs.dataset') || '';
     if (!list.some(row => String(row.id) === nextId)) nextId = list[0] ? String(list[0].id) : '';
     datasets.value = list;
     await changeDataset(nextId);
@@ -589,7 +585,7 @@ export function resetQueryForm() {
 }
 
 export function toggleOptionalColumn(key: string, checked: boolean) {
-  try { localStorage.setItem('vmgs.column.' + key, checked ? '1' : '0'); } catch { /* ignore */ }
+  writeStorage('vmgs.column.' + key, checked ? '1' : '0');
   const current = visibleOptionalCols.value;
   visibleOptionalCols.value = checked
     ? (current.includes(key) ? current : [...current, key])

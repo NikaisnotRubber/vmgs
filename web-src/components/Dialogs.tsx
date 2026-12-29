@@ -109,7 +109,6 @@ export function FilterDialog() {
   const filterCandidates = signal<FilterValue[]>([]);
   const filterSelected = signal<Set<FilterValue>>(new Set());
   const filterMode = signal<'include' | 'exclude'>('exclude');
-  const reqSeq = signal(0);
 
   const indeterminateSig = computed(() => {
     const size = filterSelected.value.size;
@@ -119,9 +118,17 @@ export function FilterDialog() {
 
   effect(() => {
     const activeCol = filterDialogColumn.value;
-    if (!activeCol) return;
-    const req = reqSeq.peek() + 1;
-    reqSeq.value = req;
+    if (!activeCol) {
+      batch(() => {
+        filterSearch.value = '';
+        filterCandidates.value = [];
+        filterSelected.value = new Set();
+        filterStatus.value = '';
+        filterLoading.value = false;
+      });
+      return;
+    }
+    const controller = new AbortController();
     batch(() => {
       filterSearch.value = '';
       filterCandidates.value = [];
@@ -131,9 +138,9 @@ export function FilterDialog() {
       filterMode.value = columnFilters.peek()[activeCol] && 'include' in columnFilters.peek()[activeCol] ? 'include' : 'exclude';
     });
     const query = { ...buildQueryRecord(), column: activeCol };
-    void unwrap(rpc.api.query.values.$get({ query }), '載入失敗')
+    void unwrap(rpc.api.query.values.$get({ query }, { init: { signal: controller.signal } }), '載入失敗')
       .then(data => {
-        if (req !== reqSeq.peek() || filterDialogColumn.peek() !== activeCol) return;
+        if (controller.signal.aborted || filterDialogColumn.peek() !== activeCol) return;
         const prev = columnFilters.peek()[activeCol];
         const selected = new Set(data.values.filter(v =>
           prev && 'include' in prev ? prev.include.includes(v) : !(prev && 'exclude' in prev && prev.exclude.includes(v)),
@@ -146,13 +153,14 @@ export function FilterDialog() {
         });
       })
       .catch(error => {
-        if (req === reqSeq.peek() && filterDialogColumn.peek() === activeCol) {
+        if (!controller.signal.aborted && filterDialogColumn.peek() === activeCol) {
           batch(() => {
             filterStatus.value = errorMessage(error, '載入失敗');
             filterLoading.value = false;
           });
         }
       });
+    return () => controller.abort();
   });
 
   const col = filterDialogColumn.value;
@@ -162,7 +170,7 @@ export function FilterDialog() {
   const allChecked = candidates.length > 0 && selected.size === candidates.length;
 
   const formatOption = (value: FilterValue) =>
-    value === null ? (filterDialogColumn.value === 'is_admin' ? '未知' : '（無資料）') : value === '' ? '（空字串）' : typeof value === 'boolean' ? (value ? '✓（是）' : '（否）') : String(value);
+    value === null ? (col === 'is_admin' ? '未知' : '（無資料）') : value === '' ? '（空字串）' : typeof value === 'boolean' ? (value ? '✓（是）' : '（否）') : String(value);
 
   const toggleAll = (checked: boolean) => {
     batch(() => {
@@ -209,50 +217,57 @@ export function FilterDialog() {
       open={Boolean(col)}
       onClose={close}
     >
-      <div class="field">
-        <label for="filter-values-search">搜尋欄位值</label>
-        <input
-          id="filter-values-search"
-          type="search"
-          autofocus
-          {...bindInput(filterSearch)}
-        />
-      </div>
-      <p id="filter-status" role="status">{filterStatus}</p>
-      <label class="check">
-        <input
-          id="filter-all"
-          type="checkbox"
-          disabled={filterLoading}
-          checked={allChecked}
-          ref={selectAllRef}
-          onChange={(e: Event) => toggleAll((e.currentTarget as HTMLInputElement).checked)}
-        />
-        <span>全選</span>
-      </label>
-      <div id="filter-values" class="filter-values">
-        {candidates.map((value, idx) => {
-          const text = formatOption(value);
-          const hidden = needle ? !text.toLowerCase().includes(needle) : false;
-          return (
-            <label key={idx} class="check" hidden={hidden}>
-              <input
-                type="checkbox"
-                checked={selected.has(value)}
-                onChange={(e: Event) => toggleItem(value, (e.currentTarget as HTMLInputElement).checked)}
-              />
-              <span>{text}</span>
-            </label>
-          );
-        })}
-      </div>
-      <div class="actions dialog-actions">
-        {col && Object.hasOwn(columnFilters.value, col) && (
-          <button type="button" class="btn btn-secondary" onClick={() => apply('clear')}>清除篩選</button>
-        )}
-        <button type="button" class="btn btn-secondary" onClick={close}>取消</button>
-        <button type="button" class="btn btn-primary" disabled={filterLoading} onClick={() => apply('apply')}>套用</button>
-      </div>
+      <form
+        onSubmit={(event: Event) => {
+          event.preventDefault();
+          if (!filterLoading.peek()) apply('apply');
+        }}
+      >
+        <div class="field">
+          <label for="filter-values-search">搜尋欄位值</label>
+          <input
+            id="filter-values-search"
+            type="search"
+            autofocus
+            {...bindInput(filterSearch)}
+          />
+        </div>
+        <p id="filter-status" role="status">{filterStatus}</p>
+        <label class="check">
+          <input
+            id="filter-all"
+            type="checkbox"
+            disabled={filterLoading}
+            checked={allChecked}
+            ref={selectAllRef}
+            onChange={(e: Event) => toggleAll((e.currentTarget as HTMLInputElement).checked)}
+          />
+          <span>全選</span>
+        </label>
+        <div id="filter-values" class="filter-values">
+          {candidates.map((value, idx) => {
+            const text = formatOption(value);
+            const hidden = needle ? !text.toLowerCase().includes(needle) : false;
+            return (
+              <label key={idx} class="check" hidden={hidden}>
+                <input
+                  type="checkbox"
+                  checked={selected.has(value)}
+                  onChange={(e: Event) => toggleItem(value, (e.currentTarget as HTMLInputElement).checked)}
+                />
+                <span>{text}</span>
+              </label>
+            );
+          })}
+        </div>
+        <div class="actions dialog-actions">
+          {col && Object.hasOwn(columnFilters.value, col) && (
+            <button type="button" class="btn btn-secondary" onClick={() => apply('clear')}>清除篩選</button>
+          )}
+          <button type="button" class="btn btn-secondary" onClick={close}>取消</button>
+          <button type="submit" class="btn btn-primary" disabled={filterLoading}>套用</button>
+        </div>
+      </form>
     </ModalDialog>
   );
 }
@@ -260,25 +275,30 @@ export function FilterDialog() {
 export function MemberNamesDialog() {
   const memberNamesStatus = signal('');
   const memberNamesText = signal('');
-  const reqSeq = signal(0);
 
   effect(() => {
     const current = memberNamesDialogState.value;
-    if (!current) return;
-    const seq = reqSeq.peek() + 1;
-    reqSeq.value = seq;
+    if (!current) {
+      batch(() => {
+        memberNamesStatus.value = '';
+        memberNamesText.value = '';
+      });
+      return;
+    }
+    const controller = new AbortController();
     batch(() => {
       memberNamesStatus.value = '載入中…';
       memberNamesText.value = '';
     });
     void unwrap(
-      rpc.api.query['name-list'].$get({
-        query: { dataset: selectedDatasetId.peek(), vm_id: current.vmId, rdp_id: current.rdpId },
-      }),
+      rpc.api.query['name-list'].$get(
+        { query: { dataset: selectedDatasetId.peek(), vm_id: current.vmId, rdp_id: current.rdpId } },
+        { init: { signal: controller.signal } },
+      ),
       '載入失敗',
     )
       .then(result => {
-        if (seq === reqSeq.peek() && memberNamesDialogState.peek()) {
+        if (!controller.signal.aborted && memberNamesDialogState.peek()) {
           batch(() => {
             memberNamesText.value = result.value;
             memberNamesStatus.value = '';
@@ -286,10 +306,11 @@ export function MemberNamesDialog() {
         }
       })
       .catch(error => {
-        if (seq === reqSeq.peek() && memberNamesDialogState.peek()) {
+        if (!controller.signal.aborted && memberNamesDialogState.peek()) {
           memberNamesStatus.value = errorMessage(error, '載入失敗');
         }
       });
+    return () => controller.abort();
   });
 
   const req = memberNamesDialogState.value;
@@ -410,6 +431,7 @@ export function StatusDialog() {
               <input
                 type="date"
                 id="user-loa-start-date"
+                max={statusDraftEndDate}
                 disabled={statusSaving}
                 {...bindInput(statusDraftStartDate)}
               />
@@ -420,6 +442,7 @@ export function StatusDialog() {
               <input
                 type="date"
                 id="user-loa-end-date"
+                min={statusDraftStartDate}
                 disabled={statusSaving}
                 required={expected === 'Active' && val === 'Pending'}
                 {...bindInput(statusDraftEndDate)}
@@ -442,10 +465,10 @@ export function StatusDialog() {
   );
 }
 
-type SdpFormState = { account: string; bg: string; bu: string; nb_hostnames: string; vm: string; group_name: string; policy_name: string };
+type SdpFieldKey = 'account' | 'bg' | 'bu' | 'nb_hostnames' | 'vm' | 'group_name' | 'policy_name';
 interface SdpFieldSpec {
   readonly id: string;
-  readonly key: keyof SdpFormState;
+  readonly key: SdpFieldKey;
   readonly label: string;
   readonly required?: boolean;
   readonly maxLength?: number;
@@ -471,12 +494,16 @@ const SDP_FIELD_GROUPS: readonly { legend: string; fields: readonly SdpFieldSpec
   },
 ];
 
-const EMPTY_SDP_FORM: SdpFormState = {
-  account: '', bg: '', bu: '', nb_hostnames: '', vm: '', group_name: '', policy_name: '',
-};
-
 export function SdpEditDialog() {
-  const sdpForm = signal<SdpFormState>(EMPTY_SDP_FORM);
+  const fields = {
+    account: signal(''),
+    bg: signal(''),
+    bu: signal(''),
+    nb_hostnames: signal(''),
+    vm: signal(''),
+    group_name: signal(''),
+    policy_name: signal(''),
+  };
   const sdpEditMsg = signal('');
   const sdpEditSaving = signal(false);
 
@@ -484,25 +511,19 @@ export function SdpEditDialog() {
     const target = sdpEditRow.value;
     if (!target) return;
     batch(() => {
-      sdpForm.value = {
-        account: target.account || '',
-        bg: target.bg || '',
-        bu: target.bu || '',
-        nb_hostnames: target.nb_hostnames.join(' / '),
-        vm: target.hostname || '',
-        group_name: target.group_name || '',
-        policy_name: target.policy_name || '',
-      };
+      fields.account.value = target.account || '';
+      fields.bg.value = target.bg || '';
+      fields.bu.value = target.bu || '';
+      fields.nb_hostnames.value = target.nb_hostnames.join(' / ');
+      fields.vm.value = target.hostname || '';
+      fields.group_name.value = target.group_name || '';
+      fields.policy_name.value = target.policy_name || '';
       sdpEditMsg.value = '';
       sdpEditSaving.value = false;
     });
   });
 
   const row = sdpEditRow.value;
-  const form = sdpForm.value;
-  const patch = (key: keyof SdpFormState, value: string) => {
-    sdpForm.value = { ...sdpForm.peek(), [key]: value };
-  };
   const close = () => {
     if (!sdpEditSaving.peek()) sdpEditRow.value = null;
   };
@@ -510,23 +531,24 @@ export function SdpEditDialog() {
   const onSubmit = async (event: Event) => {
     event.preventDefault();
     if (!row) return;
-    sdpEditSaving.value = true;
-    sdpEditMsg.value = '儲存中…';
+    batch(() => {
+      sdpEditSaving.value = true;
+      sdpEditMsg.value = '儲存中…';
+    });
     try {
-      const cur = sdpForm.peek();
       await unwrap(
         rpc.api.sdp.requests.edit.$post({
           json: {
             dataset: selectedDatasetId.peek(),
             edit: row.edit,
             fields: {
-              account: cur.account,
-              bg: cur.bg,
-              bu: cur.bu,
-              vm: cur.vm,
-              group_name: cur.group_name,
-              policy_name: cur.policy_name,
-              nb_hostnames: cur.nb_hostnames.split('/').map(v => v.trim()).filter(Boolean),
+              account: fields.account.peek(),
+              bg: fields.bg.peek(),
+              bu: fields.bu.peek(),
+              vm: fields.vm.peek(),
+              group_name: fields.group_name.peek(),
+              policy_name: fields.policy_name.peek(),
+              nb_hostnames: fields.nb_hostnames.peek().split('/').map(v => v.trim()).filter(Boolean),
             },
           },
         }),
@@ -568,8 +590,7 @@ export function SdpEditDialog() {
                     required={spec.required}
                     maxLength={spec.maxLength}
                     disabled={sdpEditSaving}
-                    value={form[spec.key]}
-                    onInput={(e: Event) => patch(spec.key, (e.currentTarget as HTMLInputElement).value)}
+                    {...bindInput(fields[spec.key])}
                   />
                 </div>
               ))}

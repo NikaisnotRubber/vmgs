@@ -1,4 +1,10 @@
-import type { CollectionProgress, SnapshotDiagnostics } from './types.ts';
+import type { AccessRole, CollectionProgress, SnapshotDiagnostics } from './types.ts';
+
+export const accessLabels: Record<AccessRole, string> = {
+  system_admin: 'System admin',
+  administrator: 'administrator',
+  users: 'users',
+};
 
 export const grantLabels: Record<string, string> = {
   policy_name: 'Zentera Role',
@@ -71,7 +77,10 @@ export const summaryLabels: Record<string, string> = {
   policies: 'Policy',
   servers: 'VM 清單',
   rdp_principals: 'RDP 直接成員',
-  members: 'Windows 使用者',
+  authorized_users: '已授權使用者（去重）',
+  members: 'Windows RDP 使用者（去重）',
+  ad_members: 'AD Windows 使用者',
+  local_members: '本機 Windows 帳號（逐機）',
   user_policies: '使用者與 Policy 關聯',
   access_grants: '吻合的授權列',
   orphan_targets: '未對應的 Policy 目標',
@@ -103,6 +112,7 @@ export const phaseLabels: Record<CollectionProgress['phase'], string> = {
 export const grantKeys = Object.keys(grantLabels);
 export const booleanFlagKeys = new Set(['is_leader', 'is_deputy', 'is_admin']);
 export const accountKeys = ['member_name', 'sdp_request_ids', 'sdp_updated_at', 'nb_hostnames', 'status', 'loa_start_date', 'loa_end_date'] as const;
+export const accountKeySet: ReadonlySet<string> = new Set(accountKeys);
 export const fixedKeys = ['member_name', 'ps_computer_name', 'group_name', 'policy_name', 'is_leader', 'is_deputy', 'is_admin', ...accountKeys.slice(1)] as const;
 export const optionalKeys = [
   ...grantKeys.filter(key => !(fixedKeys as readonly string[]).includes(key)),
@@ -135,6 +145,11 @@ const exportDatetime = new Intl.DateTimeFormat('sv-SE', {
 export function fmt(value: unknown): string {
   if (typeof value !== 'string' && typeof value !== 'number' && !(value instanceof Date)) return '';
   return value ? datetime.format(new Date(value)) : '';
+}
+
+export function formatCount(value: unknown): string {
+  if (typeof value === 'number' && Number.isFinite(value)) return value.toLocaleString('zh-TW');
+  return value == null ? '-' : String(value);
 }
 
 export function formatExportTimestamp(date = new Date()): string {

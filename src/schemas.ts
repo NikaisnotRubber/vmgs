@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { rpcPasswordMaxBytes } from './rpc.ts';
+import { rpcPasswordMaxBytes } from './samba.ts';
 import { BG_OPTIONS } from './search-shared.ts';
 import type { Credentials } from './session.ts';
 
@@ -66,7 +66,8 @@ export type AccountStatus = (typeof accountStatuses)[number];
 const safeString = (maxLength: number, message: string) =>
   v.pipe(
     v.string(message),
-    v.check(value => value.length <= maxLength && !value.includes('\0'), message),
+    v.maxLength(maxLength, message),
+    v.check(value => !value.includes('\0'), message),
   );
 
 export const snapshotIdSchema = v.pipe(
@@ -93,7 +94,8 @@ export const sqlConsoleBodySchema = plainObject({
   sql: v.pipe(
     v.string('請輸入一段 SELECT 或 WITH 查詢'),
     v.regex(/^\s*(SELECT|WITH)\b/i, '請輸入一段 SELECT 或 WITH 查詢'),
-    v.transform(value => value.trim().replace(/;$/, '')),
+    v.trim(),
+    v.transform(value => value.replace(/;$/, '')),
   ),
   limit: v.optional(
     v.pipe(
@@ -113,11 +115,10 @@ export const directoryAccountsSchema = v.pipe(
 
 export const lookupKeySchema = v.pipe(
   v.string('請輸入有效的主機名稱或使用者帳號'),
-  v.transform(value => value.trim()),
-  v.check(
-    value => value.length > 0 && value.length <= 256 && !value.includes('\0'),
-    '請輸入有效的主機名稱或使用者帳號',
-  ),
+  v.trim(),
+  v.nonEmpty('請輸入有效的主機名稱或使用者帳號'),
+  v.maxLength(256, '請輸入有效的主機名稱或使用者帳號'),
+  v.check(value => !value.includes('\0'), '請輸入有效的主機名稱或使用者帳號'),
 );
 
 export const dataSourceSchema = v.picklist(dataSources, '無效的資料來源');
@@ -130,7 +131,7 @@ const memberListId = v.pipe(
   safeString(256, '無效的成員清單識別資料'),
   v.nonEmpty('無效的成員清單識別資料'),
 );
-export const memberNamesParamsSchema = v.object({ vm: memberListId, sid: memberListId });
+export const memberNamesParamsSchema = plainObject({ vm: memberListId, sid: memberListId });
 
 const invalidFilter = '無效的欄位篩選';
 
@@ -175,6 +176,7 @@ export const filterColumns: readonly FilterColumn[] = filterColumnSchema.options
 export const positiveIntParamSchema = (fallback: number, max: number) =>
   v.pipe(
     v.nullish(v.string(), ''),
+    v.check(value => value === '' || /^\d+$/.test(value), '分頁參數超出範圍'),
     v.transform(value => (value ? Number(value) : fallback)),
     v.number('分頁參數超出範圍'),
     v.safeInteger('分頁參數超出範圍'),
@@ -182,15 +184,23 @@ export const positiveIntParamSchema = (fallback: number, max: number) =>
     v.maxValue(max, '分頁參數超出範圍'),
   );
 
-export const sdpTextField = (name: string, required = true) =>
-  v.pipe(
-    v.string('請輸入有效的 ' + name),
-    v.check(
-      value => value.length <= 256 && !/[\u0000-\u001f]/.test(value) && (!required || value.trim().length > 0),
-      '請輸入有效的 ' + name,
-    ),
-    v.transform(value => value.trim()),
-  );
+export const sdpTextField = (name: string, required = true) => {
+  const invalid = '請輸入有效的 ' + name;
+  return required
+    ? v.pipe(
+        v.string(invalid),
+        v.maxLength(256, invalid),
+        v.check(value => !/[\u0000-\u001f]/.test(value), invalid),
+        v.trim(),
+        v.nonEmpty(invalid),
+      )
+    : v.pipe(
+        v.string(invalid),
+        v.maxLength(256, invalid),
+        v.check(value => !/[\u0000-\u001f]/.test(value), invalid),
+        v.trim(),
+      );
+};
 
 export const sdpEditMetaSchema = plainObject(
   {
@@ -271,7 +281,7 @@ export function loaDateInputSchema(label = 'LOA 日期') {
   );
 }
 
-export const userStatusInputSchema = v.object({
+export const userStatusInputSchema = plainObject({
   account: sdpTextField('帳號鍵'),
   status: v.picklist(accountStatuses, '無效的帳號狀態'),
   expected: v.nullish(v.picklist(accountStatuses, '無效的帳號狀態')),
@@ -301,11 +311,9 @@ export const serverRoleUpdateSchema = plainObject({
   host_key: v.pipe(
     v.string('無效的 VM 主機識別碼'),
     v.trim(),
-    v.check(
-      value => value.length > 0 && value.length <= 63 && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(value),
-      '無效的 VM 主機識別碼',
-    ),
-    v.transform(value => value.toLowerCase()),
+    v.maxLength(63, '無效的 VM 主機識別碼'),
+    v.regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i, '無效的 VM 主機識別碼'),
+    v.toLowerCase(),
   ),
   user_key: sdpTextField('使用者帳號'),
   role: v.nullable(vmRoleSchema),

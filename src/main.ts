@@ -23,23 +23,49 @@ const enabled = config.collection.enabled;
 const domain = config.ad.netbiosDomain;
 const dc = config.ad.dcIp;
 const normalization = { domain, dnsSuffix: config.ad.dnsSuffix };
-const operatorToken = env.DDP_OPERATOR_TOKEN?.trim() ? env.DDP_OPERATOR_TOKEN : undefined;
+const operatorToken = env.DDP_OPERATOR_TOKEN?.trim() || undefined;
 const sqlEnabled = Boolean(env.DDP_SQL_PASSWORD && operatorToken);
 const sqlReader = sqlEnabled ? database(env, true) : undefined;
+const LONG_RUNNING_PATHS: ReadonlySet<string> = new Set([
+  '/api/snapshot/users',
+  '/api/sdp/users',
+  '/api/export.csv',
+  '/api/export.xlsx',
+  '/api/member-profile',
+]);
 pool.on('error', () => console.error('PostgreSQL 閒置連線中斷'));
 sqlReader?.on('error', () => console.error('PostgreSQL 唯讀連線中斷'));
+
+function parsePort(raw: string | undefined): number {
+  if (!raw || !raw.trim()) return 8787;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new Error('PORT 必須是 1 到 65535 的整數');
+  }
+  return parsed;
+}
 
 function connectWindows(credentials: Credentials) {
   return new RdpCollector(dc, createRpc({ ...credentials, domain }));
 }
 
-function removeDomainUserGroups(credentials: Credentials, userKey: string): Promise<AdGroupSyncResult> {
+function withDomainNetRpc(
+  action: 'remove' | 'add',
+  credentials: Credentials,
+  userKey: string,
+  run: (runner: ReturnType<typeof createNetRpc>, username: string) => Promise<AdGroupSyncResult>,
+): Promise<AdGroupSyncResult> {
   const username = extractAdUsername(userKey, domain);
   if (!username) {
-    return Promise.resolve(syncResult('remove', 'skipped', userKey, '非本網域 AD 帳號，已略過 AD 群組移除'));
+    const label = action === 'remove' ? '移除' : '恢復';
+    return Promise.resolve(syncResult(action, 'skipped', userKey, `非本網域 AD 帳號，已略過 AD 群組${label}`));
   }
-  const runner = createNetRpc({ domain, dcIp: dc, credentials });
-  return removeAdUser(runner, username, config.ad.managedGroups);
+  return run(createNetRpc({ domain, dcIp: dc, credentials }), username);
+}
+
+function removeDomainUserGroups(credentials: Credentials, userKey: string): Promise<AdGroupSyncResult> {
+  return withDomainNetRpc('remove', credentials, userKey, (runner, username) =>
+    removeAdUser(runner, username, config.ad.managedGroups));
 }
 
 function restoreDomainUserGroups(
@@ -47,12 +73,8 @@ function restoreDomainUserGroups(
   userKey: string,
   groups: readonly string[],
 ): Promise<AdGroupSyncResult> {
-  const username = extractAdUsername(userKey, domain);
-  if (!username) {
-    return Promise.resolve(syncResult('add', 'skipped', userKey, '非本網域 AD 帳號，已略過 AD 群組恢復'));
-  }
-  const runner = createNetRpc({ domain, dcIp: dc, credentials });
-  return addAdUser(runner, username, groups);
+  return withDomainNetRpc('add', credentials, userKey, (runner, username) =>
+    addAdUser(runner, username, groups));
 }
 
 function collect(scheduledFor: string | null, credentials: Credentials, progress: CollectionProgress) {
@@ -69,7 +91,6 @@ function collect(scheduledFor: string | null, credentials: Credentials, progress
         return readInventory(await call('$Customer.listEndServers'), suffix, onlineField, onlineValue, offlineValue);
       },
       withWindows: async work => {
-        if (config.ad.dnsServers.length) setServers([...config.ad.dnsServers]);
         const rdp = connectWindows(credentials);
         const domainSid = await rdp.getDomainSid();
         return work({
@@ -83,14 +104,29 @@ function collect(scheduledFor: string | null, credentials: Credentials, progress
   });
 }
 
+let integrationPool: ReturnType<typeof integrationDatabase> | undefined;
+
+async function closePools() {
+  await Promise.allSettled([
+    pool.end(),
+    sqlReader?.end(),
+    integrationPool?.end(),
+  ]);
+}
+
 async function main() {
+  const port = parsePort(env.PORT);
   if (enabled && (!AD_NAME_PATTERN.test(domain) || !isIPv4(dc))) {
     throw new Error('請設定 AD 網域和網域控制站 IPv4 位址');
+  }
+  if (enabled && config.ad.dnsServers.length) {
+    setServers([...config.ad.dnsServers]);
   }
   const systemAdmin = enabled ? env.DDP_SYSTEM_ADMIN : undefined;
   const access = createAccess(pool, domain, systemAdmin);
   const sessions = enabled ? new Sessions() : undefined;
   const profileUrl = config.profile.userInfoUrl;
+  const profileConfig = profileUrl && domain ? { url: profileUrl, domain } : undefined;
   let active = false;
   let processedSlot: string | null = null;
   let collectionProgress: CollectionState | null = null;
@@ -199,15 +235,19 @@ async function main() {
   }
   const accounts = serviceAccounts(env.DDP_INTEGRATION_ACCOUNTS);
   if (accounts.length && !env.DDP_INTEGRATION_DB_PASSWORD) throw new Error('請設定 DDP_INTEGRATION_DB_PASSWORD');
-  const integrationPool = accounts.length ? integrationDatabase() : undefined;
+  integrationPool = accounts.length ? integrationDatabase() : undefined;
   integrationPool?.on('error', () => console.error('整合 API 唯讀連線中斷'));
   const app = createApp(pool, {
-    integration: { accounts, pool: integrationPool, ...normalization,
+    integration: {
+      accounts,
+      pool: integrationPool,
+      ...normalization,
       allowRemote: config.integration.allowRemote,
-      profile: profileUrl && domain ? { url: profileUrl, domain } : undefined },
+      profile: profileConfig,
+    },
     systemAdmin, operatorToken, sqlReader, publicOrigin: env.DDP_PUBLIC_ORIGIN,
     ...normalization,
-    profile: profileUrl && domain ? { url: profileUrl, domain } : undefined,
+    profile: profileConfig,
     zenteraUsers: createZenteraUserLoader(
       () => zenteraClient(config.zentera.caBundle, config.zentera.insecureTls),
       normalization.dnsSuffix,
@@ -232,19 +272,35 @@ async function main() {
     } : undefined,
   });
   await migrate(pool, sqlEnabled ? env.DDP_SQL_PASSWORD : undefined, accounts.length ? env.DDP_INTEGRATION_DB_PASSWORD : undefined, normalization);
-  Bun.serve({
-    port: Number(env.PORT ?? 8787),
+  const server = Bun.serve({
+    port,
     hostname: env.HOST ?? '0.0.0.0',
     idleTimeout: 60,
-    fetch: (request, server) => {
-      const path = new URL(request.url).pathname;
+    fetch: (request, srv) => {
       // 舊 GUI 批次可查 100 人，匯出亦可能長時間等待；維持原服務的回應期限。
-      if (['/api/snapshot/users','/api/sdp/users','/api/export.csv','/api/export.xlsx','/api/member-profile'].includes(path)) {
-        server.timeout(request, 0);
+      const url = request.url;
+      const pathStart = url.indexOf('/', url.indexOf('://') + 3);
+      if (pathStart !== -1) {
+        const queryStart = url.indexOf('?', pathStart);
+        const path = queryStart === -1 ? url.slice(pathStart) : url.slice(pathStart, queryStart);
+        if (LONG_RUNNING_PATHS.has(path)) srv.timeout(request, 0);
       }
-      return app.fetch(request, { peer: server.requestIP(request)?.address });
+      return app.fetch(request, { peer: srv.requestIP(request)?.address });
     },
   });
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`收到 ${signal}，正在關閉 DDP Explorer`);
+    void (async () => {
+      await server.stop();
+      await closePools();
+      process.exit(0);
+    })();
+  };
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
   console.log('DDP Explorer 已啟動');
   if (enabled) {
     runLoaSync('startup');
@@ -257,5 +313,5 @@ async function main() {
 main().catch(async error => {
   console.error('DDP Explorer 啟動失敗', error instanceof Error ? error.message : '');
   process.exitCode = 1;
-  await pool.end();
+  await closePools();
 });

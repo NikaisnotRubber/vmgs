@@ -97,8 +97,20 @@ export async function serverInventory(db: QueryClient, snapshot: string, focus: 
     readLimits(db),
     db.query<InventoryEvidence>(`
       WITH granted AS (
-        SELECT DISTINCT vm_id, user_key FROM v_access_grant
-        WHERE snapshot_id=$1 AND user_key IS NOT NULL
+        SELECT DISTINCT t.vm_id, up.user_key
+        FROM policy_targets t
+        JOIN user_policies up ON (up.snapshot_id, up.policy_id) = (t.snapshot_id, t.policy_id)
+        WHERE t.snapshot_id=$1 AND t.vm_id IS NOT NULL
+          AND (
+            EXISTS (
+              SELECT 1 FROM rdp_principals rp
+              WHERE rp.snapshot_id=$1 AND rp.vm_id=t.vm_id AND rp.user_key=up.user_key
+            )
+            OR EXISTS (
+              SELECT 1 FROM rdp_group_users g
+              WHERE g.snapshot_id=$1 AND g.vm_id=t.vm_id AND g.user_key=up.user_key
+            )
+          )
       ), focused AS (
         SELECT user_key FROM granted
         WHERE vm_id = (SELECT vm_id FROM vms WHERE snapshot_id=$1 AND host_key=$2)

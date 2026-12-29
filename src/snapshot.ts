@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { insertUsers } from './db.ts';
 import { captureSnapshotUsers } from './sdp.ts';
+import { refreshSnapshotSummary } from './search.ts';
 import type { Group, Principal, ServerScan } from './rpc.ts';
 import type { Account, Policy, VM, ZenteraUser, readInventory } from './zentera.ts';
 
@@ -78,6 +79,7 @@ export async function runSnapshot(pool: Pool, scheduledFor: string | null,
             [id],
           );
         }
+        await refreshSnapshotSummary(db, id);
         await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, finished_at=clock_timestamp() WHERE id=$1',
           [id, result.status, result.diagnostics]);
       });
@@ -89,6 +91,7 @@ export async function runSnapshot(pool: Pool, scheduledFor: string | null,
         typeof error === 'object' && error && 'code' in error ? error.code : '');
       // 清除本次 RUNNING 階段可能已分批寫入的暫存子列，保留失敗快照紀錄且不影響先前已發布快照。
       await withShortTx(db, async () => {
+        await db.query('DELETE FROM snapshot_summary WHERE snapshot_id=$1', [id]);
         await db.query('DELETE FROM policy_targets WHERE snapshot_id=$1', [id]);
         await db.query('DELETE FROM user_policies WHERE snapshot_id=$1', [id]);
         await db.query('DELETE FROM policies WHERE snapshot_id=$1', [id]);

@@ -21,6 +21,21 @@ export function StatusBadge({
   return <span class={`badge badge-${tone}${className ? ' ' + className : ''}`}>{text}</span>;
 }
 
+export function FlagCell({
+  value,
+  className = '',
+}: {
+  value: string;
+  className?: string;
+}) {
+  const classes = className ? `flag-cell ${className}` : 'flag-cell';
+  return (
+    <td class={classes} aria-label={value === '未知' ? value : value ? '是' : '否'}>
+      {value === '未知' ? value : value ? <span class="flag-check" aria-hidden="true">✓</span> : ''}
+    </td>
+  );
+}
+
 interface DataTableProps {
   caption: string;
   headers: string[];
@@ -35,7 +50,7 @@ export function DataTable({ caption, headers, rows, rawKeys, rawRows, actionRend
 
   return (
     <div class="table-region" role="region" aria-label={caption} tabIndex={0}>
-      <table ref={tableRef}>
+      <table ref={tableRef} class="flat-table">
         <caption>{caption}</caption>
         <thead>
           <tr>
@@ -58,11 +73,7 @@ export function DataTable({ caption, headers, rows, rawKeys, rawRows, actionRend
                   }
                   const key = rawKeys?.[cIdx];
                   if (key && booleanFlagKeys.has(key)) {
-                    return (
-                      <td key={cIdx} class="flag-cell" aria-label={val === '未知' ? val : val ? '是' : '否'}>
-                        {val === '未知' ? val : val ? <span class="flag-check" aria-hidden="true">✓</span> : ''}
-                      </td>
-                    );
+                    return <FlagCell key={cIdx} value={val} />;
                   }
                   const raw = rawRows?.[rIdx]?.[cIdx] ?? val;
                   return (
@@ -82,13 +93,17 @@ export function DataTable({ caption, headers, rows, rawKeys, rawRows, actionRend
   );
 }
 
-export function DetailTable({ caption, keys, records }: { caption: string; keys: string[]; records: Record<string, unknown>[] }) {
+function readField(record: object, key: string): unknown {
+  return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
+}
+
+export function DetailTable({ caption, keys, records }: { caption: string; keys: string[]; records: readonly object[] }) {
   const headers = keys.map(key => labels[key] ?? key);
   const rawRows: (string | undefined)[][] = [];
   const rows = records.map(row => {
     const rawRow: (string | undefined)[] = [];
     const displayRow = keys.map(key => {
-      const raw = row[key];
+      const raw = readField(row, key);
       rawRow.push(typeof raw === 'string' ? raw : undefined);
       if (key === 'is_admin' && raw == null) return '未知';
       if (booleanFlagKeys.has(key)) return raw === true ? '✓' : '';

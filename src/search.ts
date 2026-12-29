@@ -296,9 +296,9 @@ export async function serverDetail(pool: QueryClient, id: string, host: string):
   if (!vm) return { key: host, vm: null, capacity: null, entries: [], grants: [], members: [], admins: [], roles: [], targets: [] };
   const args = [id, vm.vm_id];
   const [entries, grants, members, admins, roles, targets, limits] = await Promise.all([
-    pool.query(`SELECT p.principal_name, p.principal_kind, p.principal_source, p.sid, count(m.user_key)::int AS member_count
-      FROM rdp_principals p LEFT JOIN v_vm_user m USING (snapshot_id, vm_id, sid)
-      WHERE p.snapshot_id=$1 AND p.vm_id=$2 GROUP BY p.snapshot_id, p.vm_id, p.sid ORDER BY p.principal_name`, args),
+    pool.query(`SELECT p.principal_name, p.principal_kind, p.principal_source, p.sid, p.member_count
+      FROM rdp_principals p
+      WHERE p.snapshot_id=$1 AND p.vm_id=$2 ORDER BY p.principal_name`, args),
     pool.query<{ user_key: string }>(`SELECT * FROM v_explorer_grant WHERE snapshot_id=$1 AND vm_id=$2 AND record_source='snapshot' AND user_key IS NOT NULL
       ORDER BY policy_name, principal_name, member_name, user_key`, args),
     pool.query(`SELECT principal_name, principal_kind, username, user_key FROM v_vm_user
@@ -442,21 +442,50 @@ export async function openGrantExport(pool: Pool, id: string, filters: Filters) 
   }
 }
 
-export async function summary(pool: QueryClient, id: string, includeSDP = false) {
-  const snapshot = (await pool.query(`WITH pt AS (
+const SNAPSHOT_SUMMARY_FIELDS = `policies, servers, rdp_principals, authorized_users, members, ad_members, local_members,
+  user_policies, access_grants, orphan_targets, policy_targets, group_links, grant_rows,
+  policy_distribution, target_distribution, object_distribution, principal_distribution`;
+
+const COMPUTE_SUMMARY_CTE = `WITH pt AS (
       SELECT vm_id, target_match_status FROM policy_targets WHERE snapshot_id=$1
     ),
     rp AS (
       SELECT principal_kind, coalesce(principal_source,'未知') AS src FROM rdp_principals WHERE snapshot_id=$1
     ),
+    win_users AS (
+      SELECT
+        count(*)::int AS members,
+        count(*) FILTER (WHERE u.account_key NOT LIKE 'local:%')::int AS ad_members,
+        count(*) FILTER (WHERE u.account_key LIKE 'local:%')::int AS local_members
+      FROM users u
+      WHERE u.snapshot_id=$1
+        AND (
+          EXISTS (SELECT 1 FROM rdp_principals p WHERE p.snapshot_id=$1 AND p.user_key=u.account_key)
+          OR EXISTS (SELECT 1 FROM rdp_group_users g WHERE g.snapshot_id=$1 AND g.user_key=u.account_key)
+        )
+    ),
+    auth_users AS (
+      SELECT count(DISTINCT up.user_key)::int AS authorized_users
+      FROM policy_targets t
+      JOIN user_policies up ON (up.snapshot_id, up.policy_id) = (t.snapshot_id, t.policy_id)
+      WHERE t.snapshot_id=$1 AND t.vm_id IS NOT NULL
+        AND (
+          EXISTS (SELECT 1 FROM rdp_principals rp2 WHERE rp2.snapshot_id=$1 AND rp2.vm_id=t.vm_id AND rp2.user_key=up.user_key)
+          OR EXISTS (SELECT 1 FROM rdp_group_users g2 WHERE g2.snapshot_id=$1 AND g2.vm_id=t.vm_id AND g2.user_key=up.user_key)
+        )
+    ),
     ag AS (
       SELECT count(*)::int AS grant_rows, count(user_key)::int AS access_grants FROM v_access_grant WHERE snapshot_id=$1
-    )
-    SELECT
+    )`;
+
+const COMPUTE_SUMMARY_SELECT = `SELECT
       (SELECT count(*)::int FROM policies WHERE snapshot_id=$1) AS policies,
       (SELECT count(*)::int FROM vms WHERE snapshot_id=$1) AS servers,
       (SELECT count(*)::int FROM rp) AS rdp_principals,
-      (SELECT count(DISTINCT user_key)::int FROM v_vm_user WHERE snapshot_id=$1) AS members,
+      (SELECT authorized_users FROM auth_users) AS authorized_users,
+      (SELECT members FROM win_users) AS members,
+      (SELECT ad_members FROM win_users) AS ad_members,
+      (SELECT local_members FROM win_users) AS local_members,
       (SELECT count(*)::int FROM user_policies WHERE snapshot_id=$1) AS user_policies,
       (SELECT access_grants FROM ag) AS access_grants,
       (SELECT count(*) FILTER (WHERE vm_id IS NULL)::int FROM pt) AS orphan_targets,
@@ -466,7 +495,58 @@ export async function summary(pool: QueryClient, id: string, includeSDP = false)
       (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT policy_match_status k,count(*)::int n FROM v_policy_status WHERE snapshot_id=$1 GROUP BY k) x) AS policy_distribution,
       (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT target_match_status k,count(*)::int n FROM pt GROUP BY k) x) AS target_distribution,
       (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT principal_kind k,count(*)::int n FROM rp GROUP BY k) x) AS object_distribution,
-      (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT src k,count(*)::int n FROM rp GROUP BY k) x) AS principal_distribution`, [id])).rows[0];
+      (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT src k,count(*)::int n FROM rp GROUP BY k) x) AS principal_distribution`;
+
+/** 精確計算並持久化已發布快照的摘要統計（含去重的已授權使用者與 AD／本機 Windows 成員拆解）。 */
+export async function refreshSnapshotSummary(db: QueryClient, id: string) {
+  const { rows } = await db.query(
+    `${COMPUTE_SUMMARY_CTE},
+    computed AS (${COMPUTE_SUMMARY_SELECT})
+    INSERT INTO snapshot_summary (
+      snapshot_id, ${SNAPSHOT_SUMMARY_FIELDS}, computed_at
+    )
+    SELECT $1::bigint, ${SNAPSHOT_SUMMARY_FIELDS}, clock_timestamp()
+    FROM computed
+    ON CONFLICT (snapshot_id) DO UPDATE SET
+      policies = excluded.policies,
+      servers = excluded.servers,
+      rdp_principals = excluded.rdp_principals,
+      authorized_users = excluded.authorized_users,
+      members = excluded.members,
+      ad_members = excluded.ad_members,
+      local_members = excluded.local_members,
+      user_policies = excluded.user_policies,
+      access_grants = excluded.access_grants,
+      orphan_targets = excluded.orphan_targets,
+      policy_targets = excluded.policy_targets,
+      group_links = excluded.group_links,
+      grant_rows = excluded.grant_rows,
+      policy_distribution = excluded.policy_distribution,
+      target_distribution = excluded.target_distribution,
+      object_distribution = excluded.object_distribution,
+      principal_distribution = excluded.principal_distribution,
+      computed_at = excluded.computed_at
+    RETURNING ${SNAPSHOT_SUMMARY_FIELDS}`,
+    [id],
+  );
+  return rows[0];
+}
+
+export async function summary(pool: QueryClient, id: string, includeSDP = false) {
+  const cached = await pool.query(
+    `SELECT ${SNAPSHOT_SUMMARY_FIELDS} FROM snapshot_summary WHERE snapshot_id=$1`,
+    [id],
+  );
+  let snapshot = cached.rows[0];
+  if (!snapshot) {
+    try {
+      snapshot = await refreshSnapshotSummary(pool, id);
+    } catch (error) {
+      const code = typeof error === 'object' && error && 'code' in error ? error.code : undefined;
+      if (code !== '25006' && code !== '42501') throw error;
+      snapshot = (await pool.query(`${COMPUTE_SUMMARY_CTE} ${COMPUTE_SUMMARY_SELECT}`, [id])).rows[0];
+    }
+  }
   if (!includeSDP) return snapshot;
   const sdp = (await pool.query(`SELECT count(*)::int AS sdp_pairs,count(DISTINCT request_id)::int AS sdp_requests,
     count(DISTINCT user_key)::int AS sdp_accounts,count(DISTINCT host_key)::int AS sdp_vms,

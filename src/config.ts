@@ -136,7 +136,12 @@ export function loadAppConfig(
     ?? (yaml.ad?.managedGroups !== undefined
       ? yaml.ad.managedGroups.map(s => s.trim()).filter(Boolean)
       : [...DEFAULT_AD_MANAGED_GROUPS]);
-  const managedGroups = [...new Set(rawManagedGroups)];
+  const managedGroupMap = new Map<string, string>();
+  for (const group of rawManagedGroups) {
+    const key = group.toLowerCase();
+    if (!managedGroupMap.has(key)) managedGroupMap.set(key, group);
+  }
+  const managedGroups = [...managedGroupMap.values()];
 
   const onlineField = env.ZENTERA_ONLINE_FIELD?.trim() || yaml.zentera?.onlineField?.trim() || '';
   const onlineValue = (env.ZENTERA_ONLINE_VALUE?.trim() || yaml.zentera?.onlineValue?.trim() || 'online').toLowerCase();
@@ -145,9 +150,9 @@ export function loadAppConfig(
   const insecureTls = parseBoolEnv(env.DDP_ZCENTER_INSECURE_TLS) ?? yaml.zentera?.insecureTls ?? false;
 
   const rawProfileUrl = env.DDP_USER_INFO_URL?.trim() || yaml.profile?.userInfoUrl?.trim() || '';
-  const userInfoUrl = rawProfileUrl ? new URL(rawProfileUrl) : null;
-  if (userInfoUrl && !['https:', 'http:'].includes(userInfoUrl.protocol)) {
-    throw new Error('人員目錄網址須使用 HTTPS 或 HTTP');
+  const userInfoUrl = rawProfileUrl ? URL.parse(rawProfileUrl) : null;
+  if (rawProfileUrl && (!userInfoUrl || !['https:', 'http:'].includes(userInfoUrl.protocol))) {
+    throw new Error('人員目錄網址須使用有效的 HTTPS 或 HTTP URL');
   }
 
   const allowRemote = parseBoolEnv(env.DDP_INTEGRATION_ALLOW_REMOTE) ?? yaml.integration?.allowRemote ?? false;

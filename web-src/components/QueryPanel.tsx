@@ -4,7 +4,7 @@ import { SEARCH_TERM_DELIMITER } from '../../src/search-shared.ts';
 import { bindCheck, bindSelect } from '../signals.ts';
 import { bindTableSelection } from '../table-selection.ts';
 import {
-  accountKeys,
+  accountKeySet,
   accountRows,
   activeFilterCount,
   badgeTone,
@@ -57,7 +57,7 @@ import {
 } from '../store.ts';
 import type { SearchFieldState } from '../store.ts';
 import type { AccountGroupRow, BgOption, GrantRelation, MatchMode, ProfileData, SourceKind } from '../types.ts';
-import { StatusBadge } from './DataTable.tsx';
+import { FlagCell, StatusBadge } from './DataTable.tsx';
 import { ChevronIcon, DownloadIcon } from './Icons.tsx';
 
 const EXPORT_FORMATS: readonly { format: 'csv' | 'xlsx'; label: string }[] = [
@@ -228,9 +228,9 @@ function ProfileDisclosure({ account }: { account: AccountGroupRow }) {
   return (
     <details class="profile" onToggle={onToggle}>
       <summary>人員資料</summary>
-      <div role="status" class="profile-card">
-        {st === 'queued' && <p class="muted-text">等待查詢…</p>}
-        {st === 'loading' && <p class="muted-text">正在查詢人員資料…</p>}
+      <div class="profile-card">
+        {st === 'queued' && <p class="muted-text" role="status">等待查詢…</p>}
+        {st === 'loading' && <p class="muted-text" role="status">正在查詢人員資料…</p>}
         {(st === 'idle' || st === 'loaded' || st === 'error') && (
           <dl>
             <dt>AD Name</dt><dd class="mono">{p?.name || '-'}</dd>
@@ -243,7 +243,7 @@ function ProfileDisclosure({ account }: { account: AccountGroupRow }) {
           </dl>
         )}
         {st === 'error' && (
-          <div class="profile-retry">
+          <div class="profile-retry" role="status">
             <span>人員資料暫不可用。</span>
             <button type="button" class="btn btn-secondary btn-xs" onClick={load}>重試</button>
           </div>
@@ -258,6 +258,8 @@ interface GroupedRowModel {
   relations: GrantRelation[];
   vmDisplay: string;
   unmatched: boolean;
+  hasSdp: boolean;
+  distinctRoleCount: number;
   isFirstForAccount: boolean;
   accountVmCount: number;
   cellTexts: string[];
@@ -283,12 +285,19 @@ function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: 
     }
     let first = true;
     for (const rels of vms.values()) {
-      const unmatched = rels.every(r => !r.matched);
+      let unmatched = true;
+      let hasSdp = false;
+      const roleNames = new Set<string | null>();
+      for (const rel of rels) {
+        if (rel.matched) unmatched = false;
+        if (rel.record_source === 'sdp_request') hasSdp = true;
+        roleNames.add(rel.policy_name);
+      }
       const vmDisplay = rels[0].ps_computer_name ?? rels[0].target_server_raw ?? '';
       const combined = (k: string) =>
         [...new Set(rels.map(r => readField(r, k)).filter(v => v != null))].map(v => displayValues[String(v)] ?? String(v)).join(', ');
       const cellTexts = keys.map(k => {
-        if ((accountKeys as readonly string[]).includes(k)) {
+        if (accountKeySet.has(k)) {
           const val = readField(account, k);
           if (Array.isArray(val)) return val.join(', ');
           if (k === 'sdp_updated_at') return fmt(val);
@@ -308,6 +317,8 @@ function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: 
         relations: rels,
         vmDisplay,
         unmatched,
+        hasSdp,
+        distinctRoleCount: roleNames.size,
         isFirstForAccount: first,
         accountVmCount: vms.size,
         cellTexts,
@@ -317,6 +328,8 @@ function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: 
   }
   return { rows, copyRows };
 }
+
+const groupedQueryModel = computed(() => buildGroupedRows(accountRows.value, visibleCols.value));
 
 function singleRawValue(relations: GrantRelation[], key: 'policy_match_status' | 'target_match_status' | 'record_source'): string | null {
   const uniq = [...new Set(relations.map(r => r[key]).filter(v => v != null))];
@@ -392,7 +405,7 @@ function QueryForm() {
                 <span>選項</span>
               </button>
               {activeCount > 0 && (
-                <span class="filter-count-pill" role="status">{`已啟用 ${activeCount} 項篩選`}</span>
+                <span class="filter-count-pill">{`已啟用 ${activeCount} 項篩選`}</span>
               )}
             </div>
 
@@ -498,8 +511,7 @@ function QueryForm() {
 
 function QueryResultsTable() {
   const keys = visibleCols.value;
-  const accounts = accountRows.value;
-  const { rows: groupedRows, copyRows } = buildGroupedRows(accounts, keys);
+  const { rows: groupedRows } = groupedQueryModel.value;
   const filters = columnFilters.value;
   const currentSort = sortDir.value;
   const currentPage = page.value;
@@ -521,203 +533,197 @@ function QueryResultsTable() {
     void runQuery();
   };
 
-  const tableRef = bindTableSelection(() => copyRows);
+  const tableRef = bindTableSelection(() => groupedQueryModel.value.copyRows);
 
   return (
     <div class="card table-card">
-        <div class="table-region" role="region" aria-labelledby="query-caption" tabIndex={0}>
-          <table id="query-table" ref={tableRef}>
-            <caption id="query-caption">Policy 與 Windows RDP 授權</caption>
-            <thead>
+      <div class="table-region" role="region" aria-labelledby="query-caption" tabIndex={0}>
+        <table id="query-table" ref={tableRef}>
+          <caption id="query-caption">Policy 與 Windows RDP 授權</caption>
+          <thead>
+            <tr>
+              {keys.map(key => {
+                const isFiltered = Object.hasOwn(filters, key);
+                return (
+                  <th
+                    key={key}
+                    scope="col"
+                    aria-sort={key === 'member_name' ? (currentSort === 'asc' ? 'ascending' : 'descending') : undefined}
+                  >
+                    <div class="th-inner">
+                      {key === 'member_name' ? (
+                        <button
+                          type="button"
+                          class="sort-btn"
+                          onClick={toggleSort}
+                        >
+                          <span>{labels[key]}</span>
+                          <span class="sort-icon" aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <span class="th-label">{labels[key] ?? key}</span>
+                      )}
+                      {filterableKeys.has(key) && (
+                        <button
+                          type="button"
+                          class={`filter-btn${isFiltered ? ' filter-btn-active' : ''}`}
+                          data-column={key}
+                          aria-label={`${labels[key]}${isFiltered ? ' 已套用篩選' : ' 篩選'}`}
+                          onClick={() => { filterDialogColumn.value = key; }}
+                        >
+                          {isFiltered ? '已篩選' : '篩選'}
+                        </button>
+                      )}
+                    </div>
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {!groupedRows.length ? (
               <tr>
-                {keys.map(key => {
-                  const isFiltered = Object.hasOwn(filters, key);
-                  return (
-                    <th
-                      key={key}
-                      scope="col"
-                      aria-sort={key === 'member_name' ? (currentSort === 'asc' ? 'ascending' : 'descending') : undefined}
-                    >
-                      <div class="th-inner">
-                        {key === 'member_name' ? (
-                          <button
-                            type="button"
-                            class="sort-btn"
-                            aria-description="可排序"
-                            onClick={toggleSort}
-                          >
-                            <span>{labels[key]}</span>
-                            <span class="sort-icon" aria-hidden="true" />
-                          </button>
-                        ) : (
-                          <span class="th-label">{labels[key] ?? key}</span>
-                        )}
-                        {filterableKeys.has(key) && (
-                          <button
-                            type="button"
-                            class={`filter-btn${isFiltered ? ' filter-btn-active' : ''}`}
-                            data-column={key}
-                            aria-label={`${labels[key]}${isFiltered ? ' 已套用篩選' : ' 篩選'}`}
-                            onClick={() => { filterDialogColumn.value = key; }}
-                          >
-                            {isFiltered ? '已篩選' : '篩選'}
-                          </button>
-                        )}
-                      </div>
-                    </th>
-                  );
-                })}
+                <td colSpan={Math.max(1, keys.length)} class="empty-cell">沒有資料</td>
               </tr>
-            </thead>
-            <tbody>
-              {!groupedRows.length ? (
-                <tr>
-                  <td colSpan={Math.max(1, keys.length)} class="empty-cell">沒有資料</td>
-                </tr>
-              ) : (
-                groupedRows.map((item, rIdx) => (
-                  <tr key={`${item.account.user_key}-${rIdx}`} class={item.unmatched ? 'row-unmatched' : undefined}>
-                    {keys.map((key, cIdx) => {
-                      const text = item.cellTexts[cIdx];
-                      if ((accountKeys as readonly string[]).includes(key)) {
-                        if (!item.isFirstForAccount) return null;
-                        if (key === 'member_name') {
-                          return (
-                            <th
-                              key={key}
-                              scope="row"
-                              rowSpan={item.accountVmCount}
-                              class="account-cell"
-                              title={item.account.user_key}
-                            >
-                              <div class="account-head">
-                                <span class="mono account-name">{text || '-'}</span>
-                                <span class="account-vm-count">{`${item.accountVmCount} 台 VM 關聯`}</span>
-                              </div>
-                              {isLocal && <ProfileDisclosure account={item.account} />}
-                            </th>
-                          );
-                        }
-                        if (key === 'status' && item.account.status) {
-                          const tone = badgeTone(item.account.status);
-                          return (
-                            <td key={key} rowSpan={item.accountVmCount} class="account-meta">
-                              {statusEditable ? (
-                                <button
-                                  type="button"
-                                  class={`badge badge-${tone || 'muted'} badge-btn mono`}
-                                  onClick={() => { statusDialogAccount.value = item.account; }}
-                                >
-                                  {item.account.status}
-                                </button>
-                              ) : (
-                                <StatusBadge raw={item.account.status} fallbackTone="muted" className="mono" />
-                              )}
-                            </td>
-                          );
-                        }
+            ) : (
+              groupedRows.map((item, rIdx) => (
+                <tr key={`${item.account.user_key}-${rIdx}`} class={item.unmatched ? 'row-unmatched' : undefined}>
+                  {keys.map((key, cIdx) => {
+                    const text = item.cellTexts[cIdx];
+                    if (accountKeySet.has(key)) {
+                      if (!item.isFirstForAccount) return null;
+                      if (key === 'member_name') {
                         return (
-                          <td
+                          <th
                             key={key}
+                            scope="row"
                             rowSpan={item.accountVmCount}
-                            class={`account-meta${key === 'sdp_request_ids' || key === 'nb_hostnames' ? ' mono' : ''}`}
-                            title={text || undefined}
+                            class="account-cell"
+                            title={item.account.user_key}
                           >
-                            {text || '-'}
-                          </td>
+                            <div class="account-head">
+                              <span class="mono account-name">{text || '-'}</span>
+                              <span class="account-vm-count">{`${item.accountVmCount} 台 VM 關聯`}</span>
+                            </div>
+                            {isLocal && <ProfileDisclosure account={item.account} />}
+                          </th>
                         );
                       }
-
-                      const classes = [
-                        item.unmatched ? 'unmatched' : '',
-                        monoKeys.has(key) ? 'mono' : '',
-                      ].filter(Boolean).join(' ') || undefined;
-
-                      if (key === 'member_names') {
-                        const principals = [...new Map(
-                          item.relations.filter(rel => rel.rdp_id && rel.vm_id).map(rel => [rel.rdp_id!, rel]),
-                        ).values()];
+                      if (key === 'status' && item.account.status) {
+                        const tone = badgeTone(item.account.status);
                         return (
-                          <td key={key} class={classes}>
-                            {principals.length ? (
-                              <div class="inline-actions">
-                                {principals.map(p => (
-                                  <button
-                                    key={p.rdp_id!}
-                                    type="button"
-                                    class="btn btn-secondary btn-xs"
-                                    onClick={() => {
-                                      memberNamesDialogState.value = { vmId: p.vm_id!, rdpId: p.rdp_id!, key: ++memberNamesKey };
-                                    }}
-                                  >
-                                    查看成員名單
-                                  </button>
-                                ))}
-                              </div>
-                            ) : '-'}
+                          <td key={key} rowSpan={item.accountVmCount} class="account-meta">
+                            {statusEditable ? (
+                              <button
+                                type="button"
+                                class={`badge badge-${tone || 'muted'} badge-btn mono`}
+                                onClick={() => { statusDialogAccount.value = item.account; }}
+                              >
+                                {item.account.status}
+                              </button>
+                            ) : (
+                              <StatusBadge raw={item.account.status} fallbackTone="muted" className="mono" />
+                            )}
                           </td>
                         );
                       }
-
-                      if (key === 'policy_name' && (item.relations.length > 1 || item.relations.some(r => r.record_source === 'sdp_request'))) {
-                        const distinctRoles = new Set(item.relations.map(r => r.policy_name)).size;
-                        const hasSdp = item.relations.some(r => r.record_source === 'sdp_request');
-                        return (
-                          <td key={key} class={classes} title={text || undefined}>
-                            <button
-                              type="button"
-                              class={`btn btn-xs ${hasSdp ? 'btn-warn-soft' : 'btn-secondary'}`}
-                              onClick={() => { roleDialogState.value = { vm: item.vmDisplay, relations: item.relations }; }}
-                            >
-                              {distinctRoles > 1 ? `${distinctRoles} 項 Role` : `${text} · 明細`}
-                            </button>
-                          </td>
-                        );
-                      }
-
-                      if (booleanFlagKeys.has(key)) {
-                        const flagClasses = ['flag-cell', item.unmatched ? 'unmatched' : ''].filter(Boolean).join(' ');
-                        return (
-                          <td key={key} class={flagClasses} aria-label={text === '未知' ? text : text ? '是' : '否'}>
-                            {text === '未知' ? text : text ? <span class="flag-check" aria-hidden="true">✓</span> : ''}
-                          </td>
-                        );
-                      }
-
-                      const rawSingle = (key === 'policy_match_status' || key === 'target_match_status' || key === 'record_source')
-                        ? singleRawValue(item.relations, key)
-                        : null;
-
                       return (
-                        <td key={key} class={classes} title={text || undefined}>
-                          <StatusBadge raw={rawSingle} label={text} />
-                          {key === 'ps_computer_name' && item.unmatched && (
-                            <span class="badge badge-muted unmatched-tag">Role 未命中</span>
-                          )}
+                        <td
+                          key={key}
+                          rowSpan={item.accountVmCount}
+                          class={`account-meta${key === 'sdp_request_ids' || key === 'nb_hostnames' ? ' mono' : ''}`}
+                          title={text || undefined}
+                        >
+                          {text || '-'}
                         </td>
                       );
-                    })}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                    }
 
-        <footer class="pagination-bar">
-          <div class="pagination-info">
-            <p id="query-status" role="status">{queryStatusText}</p>
-            <span class="copy-hint">拖曳或 Shift+方向鍵選取儲存格以複製至 Excel</span>
+                    const classes = [
+                      item.unmatched ? 'unmatched' : '',
+                      monoKeys.has(key) ? 'mono' : '',
+                    ].filter(Boolean).join(' ') || undefined;
+
+                    if (key === 'member_names') {
+                      const principals = [...new Map(
+                        item.relations
+                          .filter((rel): rel is GrantRelation & { rdp_id: string; vm_id: string } => Boolean(rel.rdp_id && rel.vm_id))
+                          .map(rel => [rel.rdp_id, rel] as const),
+                      ).values()];
+                      return (
+                        <td key={key} class={classes}>
+                          {principals.length ? (
+                            <div class="inline-actions">
+                              {principals.map(p => (
+                                <button
+                                  key={p.rdp_id}
+                                  type="button"
+                                  class="btn btn-secondary btn-xs"
+                                  onClick={() => {
+                                    memberNamesDialogState.value = { vmId: p.vm_id, rdpId: p.rdp_id, key: ++memberNamesKey };
+                                  }}
+                                >
+                                  查看成員名單
+                                </button>
+                              ))}
+                            </div>
+                          ) : '-'}
+                        </td>
+                      );
+                    }
+
+                    if (key === 'policy_name' && (item.relations.length > 1 || item.hasSdp)) {
+                      return (
+                        <td key={key} class={classes} title={text || undefined}>
+                          <button
+                            type="button"
+                            class={`btn btn-xs ${item.hasSdp ? 'btn-warn-soft' : 'btn-secondary'}`}
+                            onClick={() => { roleDialogState.value = { vm: item.vmDisplay, relations: item.relations }; }}
+                          >
+                            {item.distinctRoleCount > 1 ? `${item.distinctRoleCount} 項 Role` : `${text} · 明細`}
+                          </button>
+                        </td>
+                      );
+                    }
+
+                    if (booleanFlagKeys.has(key)) {
+                      return <FlagCell key={key} value={text} className={item.unmatched ? 'unmatched' : ''} />;
+                    }
+
+                    const rawSingle = (key === 'policy_match_status' || key === 'target_match_status' || key === 'record_source')
+                      ? singleRawValue(item.relations, key)
+                      : null;
+
+                    return (
+                      <td key={key} class={classes} title={text || undefined}>
+                        <StatusBadge raw={rawSingle} label={text} />
+                        {key === 'ps_computer_name' && item.unmatched && (
+                          <span class="badge badge-muted unmatched-tag">Role 未命中</span>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <footer class="pagination-bar">
+        <div class="pagination-info">
+          <p id="query-status" role="status">{queryStatusText}</p>
+          <span class="copy-hint">拖曳或 Shift+方向鍵選取儲存格以複製至 Excel</span>
+        </div>
+        {total > 0 && (
+          <div class="actions" id="pagination-actions">
+            <button id="first" type="button" class="btn btn-secondary btn-sm" disabled={currentPage <= 1} onClick={() => goToPage(1)}>首頁</button>
+            <button id="previous" type="button" class="btn btn-secondary btn-sm" disabled={currentPage <= 1} onClick={() => goToPage(currentPage - 1)}>上一頁</button>
+            <span class="page-indicator mono">{`${currentPage} / ${maxPage}`}</span>
+            <button id="next" type="button" class="btn btn-secondary btn-sm" disabled={currentPage >= maxPage} onClick={() => goToPage(currentPage + 1)}>下一頁</button>
+            <button id="last" type="button" class="btn btn-secondary btn-sm" disabled={currentPage >= maxPage} onClick={() => goToPage(maxPage)}>末頁</button>
           </div>
-          {total > 0 && (
-            <div class="actions" id="pagination-actions">
-              <button id="first" type="button" class="btn btn-secondary btn-sm" disabled={currentPage <= 1} onClick={() => goToPage(1)}>首頁</button>
-              <button id="previous" type="button" class="btn btn-secondary btn-sm" disabled={currentPage <= 1} onClick={() => goToPage(currentPage - 1)}>上一頁</button>
-              <span class="page-indicator mono">{`${currentPage} / ${maxPage}`}</span>
-              <button id="next" type="button" class="btn btn-secondary btn-sm" disabled={currentPage >= maxPage} onClick={() => goToPage(currentPage + 1)}>下一頁</button>
-              <button id="last" type="button" class="btn btn-secondary btn-sm" disabled={currentPage >= maxPage} onClick={() => goToPage(maxPage)}>末頁</button>
-            </div>
-          )}
+        )}
       </footer>
     </div>
   );

@@ -131,6 +131,7 @@ export function enableTableSelection(table: HTMLTableElement, values: string[][]
   }
 
   function drag() {
+    frame = null;
     if (!pointer || !table.isConnected || !table.getClientRects().length) { stopDrag(); return; }
     const rect = wrapper!.getBoundingClientRect();
     const left = Math.max(0, rect.left + wrapper!.clientLeft);
@@ -139,14 +140,14 @@ export function enableTableSelection(table: HTMLTableElement, values: string[][]
     const bottom = Math.min(document.documentElement.clientHeight, rect.top + wrapper!.clientTop + wrapper!.clientHeight);
     const dx = pointer.x < left + 24 ? -16 : pointer.x > right - 24 ? 16 : 0;
     const dy = pointer.y < top + 24 ? -16 : pointer.y > bottom - 24 ? 16 : 0;
-    wrapper!.scrollLeft += dx;
-    wrapper!.scrollTop += dy;
+    if (dx !== 0) wrapper!.scrollLeft += dx;
+    if (dy !== 0) wrapper!.scrollTop += dy;
     const cell = dataCell(document.elementFromPoint(
       Math.max(left + 1, Math.min(right - 1, pointer.x)),
       Math.max(top + 1, Math.min(bottom - 1, pointer.y)),
     ));
     if (cell) select(cell, true, false, pointerPosition(cell, pointer.y));
-    frame = requestAnimationFrame(drag);
+    if (dx !== 0 || dy !== 0) frame = requestAnimationFrame(drag);
   }
 
   listen('pointerdown', event => {
@@ -232,5 +233,14 @@ export function enableTableSelection(table: HTMLTableElement, values: string[][]
     event.preventDefault();
   });
 
-  return () => { events.abort(); stopDrag(); };
+  return () => {
+    events.abort();
+    stopDrag();
+    for (const cell of positions.keys()) {
+      cell.removeAttribute('aria-selected');
+      cell.classList.remove('cell-anchor');
+      cell.removeAttribute('tabindex');
+    }
+    selected.clear();
+  };
 }

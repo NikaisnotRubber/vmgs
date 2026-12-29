@@ -1,18 +1,17 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { PassThrough, Readable } from 'node:stream';
 import { Hono } from 'hono';
 import { compress } from 'hono/compress';
 import { getCookie, setCookie } from 'hono/cookie';
 import { createFactory } from 'hono/factory';
-import { stream } from 'hono/streaming';
+import { secureHeaders } from 'hono/secure-headers';
 import type { Context } from 'hono';
-import ExcelJS from 'exceljs';
 import type { Pool } from 'pg';
 import * as v from 'valibot';
 import { createAccess } from './access.ts';
 import { jobLimits, saveJobLimit, serverInventory } from './inventory.ts';
-import type { AccessRole } from './api-contract.ts';
+import type { AccessRole, SnapshotDiagnostics } from './api-contract.ts';
+import { createExportBatchFormatter, streamCsvExport, streamXlsxExport } from './export.ts';
 import { createIntegrationApp } from './integration/app.ts';
 import type { IntegrationOptions } from './integration/app.ts';
 import {
@@ -30,10 +29,8 @@ import {
   snapshotIdSchema,
   sqlConsoleBodySchema,
 } from './schemas.ts';
-import { EXPORT_HEADERS, memberDetail, memberNames, openGrantExport, parsePolicyRole, queryGrants, queryUsers, queryValues, report, searchFilters, serverDetail, summary, updateServerRole } from './search.ts';
-import type { Grant } from './search.ts';
-import { directoryProfile, lookupDirectory } from './profile.ts';
-import type { Profile } from './profile.ts';
+import { memberDetail, memberNames, openGrantExport, queryGrants, queryUsers, queryValues, report, searchFilters, serverDetail, summary, updateServerRole } from './search.ts';
+import { directoryProfile, directoryProfiles } from './profile.ts';
 import { Conflict, editRequest, listRequests, updateUserStatus } from './sdp.ts';
 import { syncResult } from './ad-group.ts';
 import type { AdGroupSyncResult } from './ad-group.ts';
@@ -42,6 +39,8 @@ import { sessionTtlSeconds } from './session.ts';
 import type { Credentials, Session, Sessions } from './session.ts';
 import type { CollectionState, SnapshotResult } from './snapshot.ts';
 import type { ZenteraUserDirectoryEntry } from './zentera.ts';
+
+export { createExportBatchFormatter };
 
 const PUBLIC_API_PATHS: ReadonlySet<string> = new Set([
   '/api/health',
@@ -145,18 +144,23 @@ function setSessionCookie(c: HttpContext, name: string, secure: boolean, id?: st
   });
 }
 
-function bearer(req: Request, token?: string) {
+function bearer(req: Request, expectedDigest: Buffer | null) {
   const supplied = req.headers.get('authorization');
-  if (!token || !supplied?.startsWith('Bearer ')) return false;
-  const digest = (value: string) => createHash('sha256').update(value).digest();
-  return timingSafeEqual(digest(supplied.slice(7)), digest(token));
+  if (!expectedDigest || !supplied?.startsWith('Bearer ')) return false;
+  const suppliedDigest = createHash('sha256').update(supplied.slice(7)).digest();
+  return timingSafeEqual(suppliedDigest, expectedDigest);
 }
 
 async function readBody(req: Request, limit: number, malformed: string, tooLong: string) {
   if (req.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new InvalidRequest(malformed);
   }
+  const declaredLength = Number(req.headers.get('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > limit) {
+    throw new InvalidRequest(tooLong);
+  }
   let data = '';
+  let bytes = 0;
   const decoder = new TextDecoder();
   const reader = req.body?.getReader();
   if (!reader) return data;
@@ -164,14 +168,14 @@ async function readBody(req: Request, limit: number, malformed: string, tooLong:
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      data += decoder.decode(value, { stream: true });
-      if (data.length > limit) {
+      bytes += value.byteLength;
+      if (bytes > limit) {
         await reader.cancel();
         throw new InvalidRequest(tooLong);
       }
+      data += decoder.decode(value, { stream: true });
     }
     data += decoder.decode();
-    if (data.length > limit) throw new InvalidRequest(tooLong);
   } finally {
     reader.releaseLock();
   }
@@ -207,6 +211,15 @@ async function readJson(req: Request): Promise<Record<string, unknown>> {
   throw new InvalidRequest('無效的操作資料');
 }
 
+type SnapshotRunRow = {
+  id: string;
+  scheduled_for: string | null;
+  started_at: Date;
+  finished_at: Date | null;
+  status: string;
+  diagnostics: SnapshotDiagnostics;
+};
+
 async function selectedSnapshot(pool: Pool, current: unknown) {
   if (current != null) parseOrThrow(snapshotIdSchema, current, '無效的快照 ID');
   return (await pool.query<{ id: string }>(`SELECT id FROM snapshots
@@ -232,96 +245,12 @@ async function runSql(pool: Pool, { sql, limit }: Awaited<ReturnType<typeof read
   }
 }
 
-function csv(value: unknown) {
-  const text = value instanceof Date ? value.toISOString() : String(value ?? '');
-  const safe = /^\s*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
-  return '"' + safe.replaceAll('"', '""') + '"';
-}
-
-function formatChineseName(firstName: string | undefined, lastName: string | undefined): string {
-  const last = (lastName ?? '').trim();
-  const first = (firstName ?? '').trim();
-  return last || first ? `${last}${first}` : '';
-}
-
-// 同一匯出的所有批次共用補全時限。共用的 zCenter 請求可以繼續，但本次匯出不再等待。
-export function createExportBatchFormatter(
-  options: Pick<Options, 'profile' | 'zenteraUsers'>, request: AbortSignal, budgetMs = 20_000,
-) {
-  const signal = AbortSignal.any([request, AbortSignal.timeout(budgetMs)]);
-  const profileCache = new Map<string, Profile | null>();
-  const profileDomain = options.profile?.domain.toLowerCase() ?? '';
-  let zenteraMap: ReadonlyMap<string, ZenteraUserDirectoryEntry> | undefined;
-
-  return async (batch: Grant[]): Promise<string[][]> => {
-    if (!zenteraMap) {
-      const empty = new Map<string, ZenteraUserDirectoryEntry>();
-      zenteraMap = empty;
-      if (options.zenteraUsers && !signal.aborted) {
-        const { promise, resolve } = Promise.withResolvers<typeof empty>();
-        const stop = () => resolve(empty);
-        signal.addEventListener('abort', stop, { once: true });
-        try {
-          zenteraMap = await Promise.race([options.zenteraUsers().catch(() => empty), promise]);
-        } finally {
-          signal.removeEventListener('abort', stop);
-        }
-      }
-    }
-    const directory = zenteraMap;
-
-    if (options.profile && !signal.aborted) {
-      const missing = new Set<string>();
-      for (const row of batch) {
-        const account = typeof row.member_name === 'string' ? row.member_name.trim() : '';
-        const userKey = typeof row.user_key === 'string' ? row.user_key.toLowerCase() : '';
-        if (!account || userKey.startsWith('local:')) continue;
-        if (userKey.includes('\\') && profileDomain && !userKey.startsWith(profileDomain + '\\')) continue;
-        const cacheKey = account.toLowerCase();
-        if (!profileCache.has(cacheKey)) missing.add(account);
-      }
-      const pending = [...missing];
-      for (let offset = 0; offset < pending.length && !signal.aborted; offset += 4) {
-        const chunk = pending.slice(offset, offset + 4);
-        const results = await Promise.all(chunk.map(async account => {
-          const result = await lookupDirectory(account, options.profile!.domain, options.profile!.url, signal);
-          return [account.toLowerCase(), result.status === 'ok' ? result.data : null] as const;
-        }));
-        for (const [key, data] of results) profileCache.set(key, data);
-      }
-    }
-
-    return batch.map(row => {
-      const account = typeof row.member_name === 'string' ? row.member_name : '';
-      const userKey = typeof row.user_key === 'string' ? row.user_key.toLowerCase() : '';
-      const zentera = (userKey ? directory.get(userKey) : undefined) ?? (account ? directory.get(account.toLowerCase()) : undefined);
-      const profile = account ? profileCache.get(account.toLowerCase()) ?? null : null;
-      const chineseName = formatChineseName(zentera?.firstName, zentera?.lastName)
-        || formatChineseName(profile?.firstName, profile?.lastName);
-      const bu = profile?.bu ?? '';
-      const policyName = typeof row.policy_name === 'string' ? row.policy_name : '';
-      const role = parsePolicyRole(policyName);
-      return [
-        account,
-        chineseName,
-        bu,
-        role,
-        typeof row.group_name === 'string' ? row.group_name : '',
-        policyName,
-        typeof row.ps_computer_name === 'string' ? row.ps_computer_name : '',
-        typeof row.from_role === 'string' ? row.from_role : '',
-        typeof row.target_server_raw === 'string' ? row.target_server_raw : '',
-        row.is_leader === true ? 'V' : '',
-        row.is_deputy === true ? 'V' : '',
-        row.is_admin == null ? '未知' : row.is_admin === true ? 'V' : '',
-      ];
-    });
-  };
-}
-
 export function createApp(pool: Pool, options: Options) {
   const collection = options.collection;
   const sessions = collection?.sessions;
+  const operatorDigest = options.operatorToken
+    ? createHash('sha256').update(options.operatorToken).digest()
+    : null;
   const access = createAccess(pool, options.domain ?? options.profile?.domain ?? '', options.systemAdmin);
   const origin = collection ? httpsOrigin(options.publicOrigin) : undefined;
   const secure = Boolean(origin);
@@ -358,11 +287,25 @@ export function createApp(pool: Pool, options: Options) {
 
   const base = new Hono<HttpEnv>();
 
-  base.use('*', defineMiddleware(async (c, next) => {
-    c.header('X-Content-Type-Options', 'nosniff');
-    c.header('Referrer-Policy', 'same-origin');
-    c.header('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
-    await next();
+  base.use('*', secureHeaders({
+    contentSecurityPolicy: {
+      defaultSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      frameAncestors: ["'none'"],
+      baseUri: ["'none'"],
+      formAction: ["'self'"],
+    },
+    referrerPolicy: 'same-origin',
+    xContentTypeOptions: 'nosniff',
+    crossOriginOpenerPolicy: false,
+    crossOriginResourcePolicy: false,
+    originAgentCluster: false,
+    strictTransportSecurity: false,
+    xDnsPrefetchControl: false,
+    xDownloadOptions: false,
+    xFrameOptions: false,
+    xPermittedCrossDomainPolicies: false,
+    xXssProtection: false,
   }));
 
   // 壓縮 JSON 與 CSV 響應；略過已壓縮的 XLSX 匯出。
@@ -392,7 +335,10 @@ export function createApp(pool: Pool, options: Options) {
   // 拒絕 GUI 與舊 API 上非 GET／POST 的 HTTP 方法。
   base.use('*', defineMiddleware(async (c, next) => {
     if (c.req.path.startsWith('/api/v1')) return next();
-    if (!['GET', 'POST'].includes(c.req.raw.method)) return c.json({ error: '不支援此方法' }, 405);
+    if (c.req.raw.method !== 'GET' && c.req.raw.method !== 'POST') {
+      c.header('Allow', 'GET, POST');
+      return c.json({ error: '不支援此方法' }, 405);
+    }
     const id = sessions ? sessionId(c, cookie) : undefined;
     c.set('sessionId', id);
     c.set('session', sessions?.get(id));
@@ -418,8 +364,8 @@ export function createApp(pool: Pool, options: Options) {
   }
 
   const requireOperator = defineMiddleware(async (c, next) => {
-    if (options.operatorToken && c.get('session') && !c.req.raw.headers.has('authorization')) return next();
-    if (!bearer(c.req.raw, options.operatorToken)) return c.json({ error: '操作權杖無效' }, 403);
+    if (operatorDigest && c.get('session') && !c.req.raw.headers.has('authorization')) return next();
+    if (!bearer(c.req.raw, operatorDigest)) return c.json({ error: '操作權杖無效' }, 403);
     await next();
   });
 
@@ -489,17 +435,10 @@ export function createApp(pool: Pool, options: Options) {
 
   const handleDirectoryBatch = (source: 'snapshot' | 'sdp') => withSnapshotPost(async (c, snapshot, body) => {
     const accounts = parseOrThrow(directoryAccountsSchema, body.accounts, '無效的人員查詢帳號');
-    const profiles: (readonly [string, Awaited<ReturnType<typeof directoryProfile>>])[] = [];
-    const unique = [...new Set(accounts)];
-    const signal = c.req.raw.signal;
-    for (let offset = 0; offset < unique.length; offset += 4) {
-      if (signal.aborted) break;
-      profiles.push(...await Promise.all(unique.slice(offset, offset + 4).map(async account => [
-        account,
-        options.profile ? await directoryProfile(pool, snapshot, account, options.profile.domain, options.profile.url, source, signal) : null,
-      ] as const)));
-    }
-    return c.json({ users: Object.fromEntries(profiles), ttlSeconds: 300 }, 200);
+    const users = options.profile
+      ? await directoryProfiles(pool, snapshot, accounts, options.profile.domain, options.profile.url, source, c.req.raw.signal)
+      : Object.fromEntries([...new Set(accounts)].map(account => [account, null]));
+    return c.json({ users, ttlSeconds: 300 }, 200);
   });
 
   const requireLookupKey = (params: URLSearchParams) =>
@@ -577,8 +516,10 @@ export function createApp(pool: Pool, options: Options) {
     .get('/api/access/candidates', requireSystemAdmin, candidateQuery, async c =>
       c.json(await access.candidates(c.req.valid('query').prefix), 200))
     .post('/api/access', requireSystemAdmin, jsonInput(accessMemberSchema), async c => {
-      const member = await access.assign(c.get('session')!.credentials.username, c.req.valid('json'));
-      sessions!.revokeAccount(member.username);
+      const session = c.get('session');
+      if (!session || !sessions) return c.json({ error: '僅限 System admin 操作' }, 403);
+      const member = await access.assign(session.credentials.username, c.req.valid('json'));
+      sessions.revokeAccount(member.username);
       return c.json(member, 200);
     })
     .post('/api/session/schedule', defineHandler(requireOperator, c => {
@@ -619,12 +560,13 @@ export function createApp(pool: Pool, options: Options) {
     .post('/api/snapshot/user-status', requireStatusEdit, withSnapshotPost(async (c, snapshot, body) => {
       const session = c.get('session');
       const adGroups = options.adGroups;
+      const addUser = adGroups?.addUser;
       const onDeactivate = adGroups && session
         ? (userKey: string) => adGroups.removeUser(session.credentials, userKey)
         : async (userKey: string): Promise<AdGroupSyncResult> =>
           syncResult('remove', 'skipped', userKey, '目前未啟用 AD 連線，已儲存狀態並略過 AD 群組移除');
-      const onActivate = adGroups?.addUser && session
-        ? (userKey: string, groups: readonly string[]) => adGroups.addUser!(session.credentials, userKey, groups)
+      const onActivate = addUser && session
+        ? (userKey: string, groups: readonly string[]) => addUser(session.credentials, userKey, groups)
         : async (userKey: string): Promise<AdGroupSyncResult> =>
           syncResult('add', 'skipped', userKey, '目前未啟用 AD 連線，已儲存狀態並略過 AD 群組恢復');
       return c.json(await updateUserStatus(
@@ -649,7 +591,7 @@ export function createApp(pool: Pool, options: Options) {
     .post('/api/snapshot/users', requireLocalPost, handleDirectoryBatch('snapshot'))
     .post('/api/sdp/users', requireLocalPost, handleDirectoryBatch('sdp'))
     .get('/api/datasets', defineHandler(async c => {
-      const { rows } = await pool.query(`SELECT id, scheduled_for, started_at, finished_at, status, diagnostics
+      const { rows } = await pool.query<SnapshotRunRow>(`SELECT id, scheduled_for, started_at, finished_at, status, diagnostics
         FROM snapshots WHERE status IN ('SUCCESS', 'PARTIAL') ORDER BY id DESC LIMIT 500`);
       return c.json({ datasets: rows }, 200);
     }))
@@ -657,7 +599,7 @@ export function createApp(pool: Pool, options: Options) {
       if (c.req.query('progress') === '1') {
         return c.json({ progress: options.collectionProgress?.() ?? null, now: Date.now() }, 200);
       }
-      const { rows } = await pool.query(`SELECT id, scheduled_for, started_at, finished_at, status, diagnostics
+      const { rows } = await pool.query<SnapshotRunRow>(`SELECT id, scheduled_for, started_at, finished_at, status, diagnostics
         FROM snapshots ORDER BY id DESC LIMIT 25`);
       const canManage = canOperate(c);
       const local = canManage && localRequest(c.req.raw, c.env?.peer, false);
@@ -698,63 +640,13 @@ export function createApp(pool: Pool, options: Options) {
     .get('/api/reports/multi_server_members', withSnapshotGet(async (c, ctx) =>
       c.json({ rows: await report(pool, ctx.snapshot, 'multi_server_members') }, 200),
     ))
-    // CSV 串流匯出：透過 PostgreSQL cursor 分批讀取並於客戶端中斷時立即釋放連線。
     .get('/api/export.csv', withSnapshotGet(async (c, ctx) => {
-      const filters = searchFilters(ctx.params);
-      const exporter = await openGrantExport(pool, ctx.snapshot, filters);
-      const formatBatch = createExportBatchFormatter(ctx.local ? options : {}, c.req.raw.signal);
-      c.header('Content-Type', 'text/csv; charset=utf-8');
-      c.header('Content-Disposition', 'attachment; filename="access_grant.csv"');
-      return stream(c, async s => {
-        s.onAbort(() => { void exporter.close(); });
-        try {
-          await s.write('\ufeff' + EXPORT_HEADERS.map(csv).join(',') + '\r\n');
-          for (;;) {
-            const batch = await exporter.nextBatch();
-            if (!batch.length) break;
-            const formatted = await formatBatch(batch);
-            await s.write(formatted.map(row => row.map(csv).join(',')).join('\r\n') + '\r\n');
-          }
-        } finally {
-          await exporter.close();
-        }
-      });
+      const exporter = await openGrantExport(pool, ctx.snapshot, searchFilters(ctx.params));
+      return streamCsvExport(c, exporter, ctx.local ? options : {});
     }))
     .get('/api/export.xlsx', withSnapshotGet(async (c, ctx) => {
-      const filters = searchFilters(ctx.params);
-      const exporter = await openGrantExport(pool, ctx.snapshot, filters);
-      const formatBatch = createExportBatchFormatter(ctx.local ? options : {}, c.req.raw.signal);
-      c.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      c.header('Content-Disposition', 'attachment; filename="access_grant.xlsx"');
-      const pass = new PassThrough();
-      const signal = c.req.raw.signal;
-      const onDisconnect = () => {
-        pass.destroy();
-        void exporter.close();
-      };
-      pass.once('close', () => { void exporter.close(); });
-      signal.addEventListener('abort', onDisconnect, { once: true });
-      const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: pass });
-      const sheet = workbook.addWorksheet('access_grant');
-      sheet.columns = EXPORT_HEADERS.map(header => ({ header, width: Math.max(18, header.length + 4) }));
-      void (async () => {
-        try {
-          for (;;) {
-            if (pass.destroyed || signal.aborted) break;
-            const batch = await exporter.nextBatch();
-            if (!batch.length || pass.destroyed || signal.aborted) break;
-            const formatted = await formatBatch(batch);
-            for (const row of formatted) sheet.addRow(row).commit();
-          }
-          if (!pass.destroyed && !signal.aborted) await workbook.commit();
-        } catch (error) {
-          if (!pass.destroyed) pass.destroy(error instanceof Error ? error : new Error('匯出失敗'));
-        } finally {
-          signal.removeEventListener('abort', onDisconnect);
-          await exporter.close();
-        }
-      })();
-      return c.body(Readable.toWeb(pass) as unknown as ReadableStream<Uint8Array>);
+      const exporter = await openGrantExport(pool, ctx.snapshot, searchFilters(ctx.params));
+      return streamXlsxExport(c, exporter, ctx.local ? options : {});
     }))
     .get('/api/server/inventory', inventoryQuery, async c => {
       const query = c.req.valid('query');

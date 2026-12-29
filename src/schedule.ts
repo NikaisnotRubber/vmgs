@@ -155,6 +155,34 @@ function matchesDate(spec: CronSpec, month: number, day: number, dayOfWeek: numb
   return domMatch || dowMatch;
 }
 
+function parseOffsetMinutes(offset: string): number {
+  const match = /^([+-])(\d{2}):(\d{2})$/.exec(offset);
+  if (!match) return 0;
+  const sign = match[1] === '-' ? -1 : 1;
+  return sign * (Number(match[2]) * 60 + Number(match[3]));
+}
+
+function slotOffsetAt(
+  readParts: (date: Date) => LocalDateParts,
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  fallbackOffset: string,
+): string {
+  // 以 fallbackOffset 推估 slot 對應的 UTC 時刻，再反讀該時刻在目標時區的實際偏移（最多收斂兩次以處理夏令時間切換）。
+  const wallUtcMs = Date.UTC(year, month - 1, day, hour, minute, 0);
+  let guess = fallbackOffset;
+  for (let i = 0; i < 2; i++) {
+    const candidate = new Date(wallUtcMs - parseOffsetMinutes(guess) * 60_000);
+    const actual = readParts(candidate).offset;
+    if (actual === guess) return actual;
+    guess = actual;
+  }
+  return guess;
+}
+
 export function createSchedule(config?: {
   crons?: readonly string[];
   timezone?: string;
@@ -186,12 +214,15 @@ export function createSchedule(config?: {
         }
       }
       if (latestMinuteOfDay < 0) return null;
-      const slotHour = String(Math.floor(latestMinuteOfDay / 60)).padStart(2, '0');
-      const slotMinute = String(latestMinuteOfDay % 60).padStart(2, '0');
+      const slotHourNum = Math.floor(latestMinuteOfDay / 60);
+      const slotMinuteNum = latestMinuteOfDay % 60;
+      const offset = slotOffsetAt(readParts, local.year, local.month, local.day, slotHourNum, slotMinuteNum, local.offset);
+      const slotHour = String(slotHourNum).padStart(2, '0');
+      const slotMinute = String(slotMinuteNum).padStart(2, '0');
       const yyyy = String(local.year).padStart(4, '0');
       const mm = String(local.month).padStart(2, '0');
       const dd = String(local.day).padStart(2, '0');
-      return `${yyyy}-${mm}-${dd}T${slotHour}:${slotMinute}:00${local.offset}`;
+      return `${yyyy}-${mm}-${dd}T${slotHour}:${slotMinute}:00${offset}`;
     },
   };
 }

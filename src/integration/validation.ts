@@ -27,6 +27,14 @@ export function normalizedHost(value: string, suffix: string, field: string): Ho
   return host as HostKey;
 }
 
+const DATASET_NAME_RE = /^snapshot-([1-9]\d{0,18})$/;
+
+/** 解析 `snapshot-<id>` 名稱並回傳快照 ID；格式無效回傳 null。 */
+export function parseDatasetName(name: string): string | null {
+  const match = DATASET_NAME_RE.exec(name);
+  return match ? match[1] : null;
+}
+
 export type Normalization = { domain: string; dnsSuffix: string };
 
 export function normalizeGrantLookups(parsed: GrantLookupsBody, normalization: Normalization) {

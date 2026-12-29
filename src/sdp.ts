@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { syncResult, taipeiDateString } from './ad-group.ts';
 import type { AdGroupSyncResult } from './ad-group.ts';
+import { withAdvisoryLock, withTransaction } from './db.ts';
 import {
   AD_NAME_PATTERN,
   InvalidRequest,
@@ -10,13 +11,41 @@ import {
   sdpEditMetaSchema,
   userStatusInputSchema,
 } from './schemas.ts';
-import type { AccountStatus, ParsedLoaDate } from './schemas.ts';
+import type { AccountStatus, ParsedLoaDate, SdpEditFields } from './schemas.ts';
 import { accountKey, hostKey } from './zentera.ts';
 
 export class Conflict extends Error {}
 
-function normalizedFields(raw: unknown, domain: string, suffix: string, original: { account: string; user_key: string; hostname: string; host_key: string }) {
-  const parsed = parseOrThrow(sdpEditFieldsSchema, raw, '無效的編輯資料');
+interface SdpRequestViewRow {
+  snapshot_id: string;
+  request_id: string;
+  user_key: string;
+  account: string;
+  bg: string;
+  bu: string;
+  hostname: string;
+  host_key: string;
+  policy_name: string;
+  group_name: string;
+  nb_hostnames: string[];
+  updated_at: Date | string;
+  imported_at: Date | string;
+  match_id: string | number;
+  version: number;
+  user_version: number;
+}
+
+const MERGE_REMOVED_GROUPS_EXPR = `(
+  SELECT COALESCE(array_agg(DISTINCT g ORDER BY g), '{}'::text[])
+  FROM unnest(removed_ad_groups || $2::text[]) AS g
+)`;
+
+function normalizedFields(
+  parsed: SdpEditFields,
+  domain: string,
+  suffix: string,
+  original: { account: string; user_key: string; hostname: string; host_key: string },
+) {
   const sameAccount = parsed.account.toLowerCase() === original.account.toLowerCase();
   const originalDomain = original.user_key.split('\\')[0];
   const namespace = AD_NAME_PATTERN.test(originalDomain) && original.user_key.includes('\\') ? originalDomain : domain;
@@ -40,21 +69,15 @@ function normalizedFields(raw: unknown, domain: string, suffix: string, original
   };
 }
 
-async function transaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>) {
-  const db = await pool.connect();
+async function sdpTransaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>, lockSdp = false) {
   try {
-    await db.query('BEGIN');
-    await db.query('SELECT pg_advisory_xact_lock(154213, 3)');
-    const result = await work(db);
-    await db.query('COMMIT');
-    return result;
+    return await withTransaction(pool, work, lockSdp ? { advisoryXactLock: [154213, 3] } : undefined);
   } catch (error) {
-    await db.query('ROLLBACK');
     if (typeof error === 'object' && error && 'code' in error && error.code === '23505') {
       throw new Conflict('此工單配對已存在，請重新載入');
     }
     throw error;
-  } finally { db.release(); }
+  }
 }
 
 type NormalizedFields = ReturnType<typeof normalizedFields>;
@@ -73,20 +96,20 @@ async function storeIdentity(db: PoolClient, snapshot: string, requestId: string
 
 /** 已確認申請依匯入時間排序，回傳編輯版本以拒絕過期畫面。 */
 export async function listRequests(pool: Pool, snapshot: string) {
-  const { rows } = await pool.query(`SELECT * FROM v_sdp_request WHERE snapshot_id=$1 ORDER BY imported_at DESC, match_id DESC`, [snapshot]);
+  const { rows } = await pool.query<SdpRequestViewRow>(`SELECT * FROM v_sdp_request WHERE snapshot_id=$1 ORDER BY imported_at DESC, match_id DESC`, [snapshot]);
   return { rows: rows.map(({ match_id, version, user_version, ...row }) => ({ ...row, edit: { match_id: String(match_id), version, user_version } })) };
 }
 
 /** 修改一筆待開通配對。帳號、BG 的 NB 清單由同一身分共用。 */
 export async function editRequest(pool: Pool, snapshot: string, edit: unknown, raw: unknown, domain: string, suffix: string) {
   const meta = parseOrThrow(sdpEditMetaSchema, edit, '無效的編輯識別資料');
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new InvalidRequest('無效的編輯識別資料');
-  return transaction(pool, async db => {
-    const { rows } = await db.query(`SELECT v.*, m.request_fk FROM v_sdp_request v JOIN sdp_request_match m ON m.id=v.match_id
+  const parsedFields = parseOrThrow(sdpEditFieldsSchema, raw, '無效的編輯識別資料');
+  return sdpTransaction(pool, async db => {
+    const { rows } = await db.query<SdpRequestViewRow & { request_fk: string }>(`SELECT v.*, m.request_fk FROM v_sdp_request v JOIN sdp_request_match m ON m.id=v.match_id
       WHERE v.snapshot_id=$1 AND v.match_id=$2`, [snapshot, meta.match_id]);
     const original = rows[0];
     if (!original || original.version !== meta.version || original.user_version !== meta.user_version) throw new Conflict('申請已變更，請重新載入後再編輯');
-    const fields = normalizedFields(raw, domain, suffix, original);
+    const fields = normalizedFields(parsedFields, domain, suffix, original);
     const identityChanged = original.user_key !== fields.userKey || original.bg !== fields.bg;
     const nbChanged = JSON.stringify(original.nb_hostnames) !== JSON.stringify(fields.names);
     if (identityChanged && nbChanged) throw new InvalidRequest('變更帳號或 BG 後，請另行編輯 NB Hostname');
@@ -102,7 +125,7 @@ export async function editRequest(pool: Pool, snapshot: string, edit: unknown, r
       WHERE snapshot_id=$1 AND user_key=$2 AND bg=$3`, [snapshot, fields.userKey, fields.bg, fields.names, fields.account]);
     await db.query('DELETE FROM sdp_request WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM sdp_request_match WHERE request_fk=$1)', [original.request_fk]);
     return { ok: true };
-  });
+  }, true);
 }
 
 /** 新快照僅擷取最後一次已確認來源，跨 BG 歧義則保持空值。 */
@@ -187,7 +210,7 @@ export async function updateUserStatus(
   }, '無效的帳號狀態');
   const today = taipeiDateString(options?.now ?? new Date());
 
-  const committed = await transaction(pool, async db => {
+  const committed = await sdpTransaction(pool, async db => {
     const exists = await db.query('SELECT 1 FROM users WHERE snapshot_id=$1 AND account_key=$2', [snapshot, key]);
     if (!exists.rowCount) throw new InvalidRequest('所選快照沒有此帳號');
 
@@ -309,10 +332,7 @@ export async function updateUserStatus(
         const appliedDate = shouldMarkApplied ? committed.loa_start_date : null;
         const merged = await pool.query<{ version: number }>(
           `UPDATE explorer_user
-           SET removed_ad_groups=(
-             SELECT COALESCE(array_agg(DISTINCT g ORDER BY g), '{}'::text[])
-             FROM unnest(removed_ad_groups || $2::text[]) AS g
-           ),
+           SET removed_ad_groups=${MERGE_REMOVED_GROUPS_EXPR},
                loa_start_applied_date=COALESCE($4::date, loa_start_applied_date),
                version=version+1,
                updated_at=clock_timestamp()
@@ -356,33 +376,6 @@ export interface ReinstatementRunSummary {
   readonly results: readonly { readonly userKey: string; readonly sync: AdGroupSyncResult; readonly updated: boolean }[];
 }
 
-async function withAdvisoryLock<T>(
-  pool: Pool,
-  lockId: number,
-  work: () => Promise<T>,
-  onBusy: () => T,
-): Promise<T> {
-  const lockClient = await pool.connect();
-  let acquired = false;
-  let unlockFailed = false;
-  try {
-    const lock = await lockClient.query<{ locked: boolean }>(
-      'SELECT pg_try_advisory_lock(154213, $1) AS locked',
-      [lockId],
-    );
-    acquired = Boolean(lock.rows[0]?.locked);
-    if (!acquired) return onBusy();
-    return await work();
-  } finally {
-    if (acquired) {
-      await lockClient.query('SELECT pg_advisory_unlock(154213, $1)', [lockId]).catch(() => {
-        unlockFailed = true;
-      });
-    }
-    lockClient.release(unlockFailed);
-  }
-}
-
 /** 掃描台北日期 loa_end_date <= 今天 的停用／待處理帳號，執行 AD 群組恢復並以樂觀鎖切回 Active。 */
 export async function reinstateDueUsers(
   pool: Pool,
@@ -393,7 +386,7 @@ export async function reinstateDueUsers(
   const today = taipeiDateString(now);
   return withAdvisoryLock<ReinstatementRunSummary>(
     pool,
-    4,
+    [154213, 4],
     async () => {
       const { rows } = await pool.query<DueReinstatementRow>(
         `SELECT user_key, status, loa_end_date::text AS loa_end_date, removed_ad_groups, version
@@ -494,7 +487,7 @@ export async function deactivateDueUsers(
   const today = taipeiDateString(now);
   return withAdvisoryLock<DeactivationRunSummary>(
     pool,
-    5,
+    [154213, 5],
     async () => {
       const { rows } = await pool.query<DueDeactivationRow>(
         `SELECT user_key, status, loa_start_date::text AS loa_start_date, removed_ad_groups, version
@@ -526,10 +519,7 @@ export async function deactivateDueUsers(
           if (sync.changedGroups.length > 0) {
             await pool.query(
               `UPDATE explorer_user
-               SET removed_ad_groups=(
-                 SELECT COALESCE(array_agg(DISTINCT g ORDER BY g), '{}'::text[])
-                 FROM unnest(removed_ad_groups || $2::text[]) AS g
-               ),
+               SET removed_ad_groups=${MERGE_REMOVED_GROUPS_EXPR},
                    version=version+1,
                    updated_at=clock_timestamp()
                WHERE user_key=$1
@@ -545,10 +535,7 @@ export async function deactivateDueUsers(
 
         const updated = await pool.query(
           `UPDATE explorer_user
-           SET removed_ad_groups=(
-             SELECT COALESCE(array_agg(DISTINCT g ORDER BY g), '{}'::text[])
-             FROM unnest(removed_ad_groups || $2::text[]) AS g
-           ),
+           SET removed_ad_groups=${MERGE_REMOVED_GROUPS_EXPR},
                loa_start_applied_date=$4::date,
                version=version+1,
                updated_at=clock_timestamp()

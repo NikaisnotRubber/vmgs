@@ -6,12 +6,12 @@ import { bindInput } from './signals.ts';
 import {
   activePanel,
   errorMessage,
+  isSystemAdmin,
   loadSession,
   loginStatusText,
   logoutStatusText,
   rpc,
   sessionView,
-  sessionStatus,
   showExplorer,
   snapshotMessage,
   unwrap,
@@ -21,7 +21,12 @@ import { AccessPanel } from './components/AccessPanel.tsx';
 import { JobLimitsPanel } from './components/JobLimitsPanel.tsx';
 import { Header } from './components/Header.tsx';
 import { QueryPanel } from './components/QueryPanel.tsx';
-import { MemberPanel, ReportsPanel, SdpPanel, ServerPanel, SqlPanel, StatusPanel } from './components/AdminPanels.tsx';
+import { ServerPanel } from './components/ServerPanel.tsx';
+import { MemberPanel } from './components/MemberPanel.tsx';
+import { ReportsPanel } from './components/ReportsPanel.tsx';
+import { SqlPanel } from './components/SqlPanel.tsx';
+import { StatusPanel } from './components/StatusPanel.tsx';
+import { SdpPanel } from './components/SdpPanel.tsx';
 import { FilterDialog, MemberNamesDialog, RoleDialog, SdpEditDialog, StatusDialog } from './components/Dialogs.tsx';
 
 function LoginGate() {
@@ -109,11 +114,16 @@ function NoticeBanner({ id, message }: { id: string; message: Signal<string> }) 
 
 function PanelSlot({ panel, children }: PropsWithChildren<{ panel: PanelId }>) {
   const hidden = computed(() => activePanel.value !== panel);
-  return <div hidden={hidden}>{children}</div>;
+  return (
+    <div id={`panel-${panel}`} role="tabpanel" aria-labelledby={`tab-${panel}`} hidden={hidden}>
+      {children}
+    </div>
+  );
 }
 
 function ExplorerWorkspace() {
   const view = sessionView.value;
+  const admin = isSystemAdmin.value;
   const limitRevision = signal(0);
 
   if (view !== 'explorer') return <LoginGate />;
@@ -123,14 +133,14 @@ function ExplorerWorkspace() {
         <NoticeBanner id="logout-status" message={logoutStatusText} />
         <NoticeBanner id="snapshot-message" message={snapshotMessage} />
         <PanelSlot panel="query"><QueryPanel /></PanelSlot>
-        <PanelSlot panel="server"><ServerPanel key={limitRevision.value} /></PanelSlot>
+        <PanelSlot panel="server"><ServerPanel limitRevision={limitRevision} /></PanelSlot>
         <PanelSlot panel="member"><MemberPanel /></PanelSlot>
         <PanelSlot panel="reports"><ReportsPanel /></PanelSlot>
         <PanelSlot panel="sql"><SqlPanel /></PanelSlot>
         <PanelSlot panel="status"><StatusPanel /></PanelSlot>
-        {sessionStatus.value?.role === 'system_admin' && <PanelSlot panel="access"><AccessPanel /></PanelSlot>}
-        {sessionStatus.value?.role === 'system_admin' && (
-          <PanelSlot panel="limits"><JobLimitsPanel onSaved={() => limitRevision.value++} /></PanelSlot>
+        {admin && <PanelSlot panel="access"><AccessPanel /></PanelSlot>}
+        {admin && (
+          <PanelSlot panel="limits"><JobLimitsPanel onSaved={() => { limitRevision.value++; }} /></PanelSlot>
         )}
         <PanelSlot panel="sdp"><SdpPanel /></PanelSlot>
       </main>

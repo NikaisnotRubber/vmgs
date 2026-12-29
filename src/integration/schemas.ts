@@ -21,7 +21,7 @@ const trimmedIdentifier = v.pipe(nonEmptyId, v.trim());
 
 const uuidSchema = v.pipe(
   v.string(),
-  v.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, '無效的 snapshot_revision'),
+  v.uuid('無效的 snapshot_revision'),
   v.toLowerCase(),
   v.brand('SnapshotRevision'),
 );
@@ -49,14 +49,15 @@ const rawFilterValueSchema = v.union([
   v.literal(''),
   v.pipe(
     v.string(),
-    v.check(value => value.length <= 256 && !value.includes('\0') && value.trim().length > 0, '無效的篩選值'),
+    v.maxLength(256, '無效的篩選值'),
+    v.check(value => !value.includes('\0') && value.trim().length > 0, '無效的篩選值'),
   ),
 ]);
 
 const rawFilterArraySchema = boundedArray(rawFilterValueSchema);
 const policyMatchStatusFilterSchema = boundedArray(v.pipe(trimmedIdentifier, v.picklist(policyMatchStatuses)));
 const targetMatchStatusFilterSchema = boundedArray(v.pipe(trimmedIdentifier, v.picklist(targetMatchStatuses)));
-const requestIdFilterSchema = boundedArray(v.pipe(trimmedIdentifier, v.regex(/^\d+$/, '無效的工單編號')));
+const requestIdFilterSchema = boundedArray(v.pipe(trimmedIdentifier, v.digits('無效的工單編號')));
 
 const grantConditionsSchema = plainStrictObject({
   groups: identifierFilter,

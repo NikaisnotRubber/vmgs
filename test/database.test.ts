@@ -607,3 +607,78 @@ test('Administrator 只有完整採集能證明「否」，舊快照與失敗為
     await pool.end();
   }
 });
+
+test('migration 011 預計算精確去重使用者摘要並以觸發器維護 member_count 與 host_results 去重', {
+  skip: !process.env.DDP_TEST_POSTGRES,
+}, async () => {
+  const { memberships } = await import('../src/integration/queries.ts');
+  const pool = database();
+  try {
+    await migrate(pool);
+    const result = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
+    if (!('id' in result)) throw new Error('快照未建立');
+
+    // 驗證預計算摘要表已寫入，且精確區分授權使用者（Policy ∩ Windows）與全部 Windows 成員（AD / 本機）
+    const cached = await pool.query<{
+      authorized_users: number;
+      members: number;
+      ad_members: number;
+      local_members: number;
+    }>(
+      'SELECT authorized_users, members, ad_members, local_members FROM snapshot_summary WHERE snapshot_id=$1',
+      [result.id],
+    );
+    assert.equal(cached.rows.length, 1);
+    const s = await summary(pool, result.id, false);
+    assert.equal(s.authorized_users, 2); // john.doe + mary.doe
+    assert.equal(s.ad_members, 2);
+    assert.equal(s.local_members, 1); // local:vm2\mary.doe
+    assert.equal(s.members, 3);
+    assert.deepEqual(cached.rows[0], {
+      authorized_users: 2,
+      members: 3,
+      ad_members: 2,
+      local_members: 1,
+    });
+
+    // 驗證 rdp_principals.member_count 觸發器在 INSERT / DELETE 時保持精確
+    const before = await pool.query<{ member_count: number }>(
+      `SELECT member_count FROM rdp_principals WHERE snapshot_id=$1 AND vm_id='server-1' AND sid=$2`,
+      [result.id, group.sid],
+    );
+    assert.equal(before.rows[0]?.member_count, 1);
+    await pool.query(
+      `INSERT INTO rdp_group_users (snapshot_id, vm_id, group_sid, user_key) VALUES ($1, 'server-1', $2, $3)`,
+      [result.id, group.sid, mary.accountKey],
+    );
+    const afterIns = await pool.query<{ member_count: number }>(
+      `SELECT member_count FROM rdp_principals WHERE snapshot_id=$1 AND vm_id='server-1' AND sid=$2`,
+      [result.id, group.sid],
+    );
+    assert.equal(afterIns.rows[0]?.member_count, 2);
+    await pool.query(
+      `DELETE FROM rdp_group_users WHERE snapshot_id=$1 AND vm_id='server-1' AND group_sid=$2 AND user_key=$3`,
+      [result.id, group.sid, mary.accountKey],
+    );
+    const afterDel = await pool.query<{ member_count: number }>(
+      `SELECT member_count FROM rdp_principals WHERE snapshot_id=$1 AND vm_id='server-1' AND sid=$2`,
+      [result.id, group.sid],
+    );
+    assert.equal(afterDel.rows[0]?.member_count, 1);
+
+    // 驗證 memberships() 對重複輸入主機去重 host_results
+    const { membershipsBodySchema } = await import('../src/integration/schemas.ts');
+    const v = await import('valibot');
+    const memInput = v.parse(membershipsBodySchema, {
+      snapshot_revision: '00000000-0000-0000-0000-000000000000',
+      filters: { hosts: ['VM1', 'vm1.example.test', 'missing', 'MISSING'] },
+      page: 1,
+      page_size: 50,
+    });
+    const mem = await memberships(pool, result.id, memInput, { domain: 'ad', dnsSuffix: 'example.test' });
+    assert.equal(mem.host_results?.length, 2);
+    assert.deepEqual(mem.host_results?.map(item => item.server_key), ['VM1', 'MISSING']);
+  } finally {
+    await pool.end();
+  }
+});

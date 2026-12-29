@@ -1,0 +1,201 @@
+import { signal } from 'hono/jsx/signal';
+import {
+  collectionProgress,
+  displayValues,
+  errorMessage,
+  fmt,
+  formatCount,
+  formatDiagnostics,
+  getExplorerSignal,
+  loadDatasets,
+  manualEnabled,
+  phaseLabels,
+  refreshStatus,
+  rpc,
+  scheduleEnabled,
+  scheduleReady,
+  scheduleStatusText,
+  statusRuns,
+  summaryData,
+  summaryLabels,
+  unwrap,
+} from '../store.ts';
+import { DataTable } from './DataTable.tsx';
+import { ReloadIcon } from './Icons.tsx';
+
+function waitMs(ms: number, abortSignal?: AbortSignal): Promise<void> {
+  if (abortSignal?.aborted) return Promise.reject(abortSignal.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortSignal?.reason);
+    };
+    const timer = setTimeout(() => {
+      abortSignal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function CollectionProgressCard() {
+  const progressInfo = collectionProgress.value;
+  if (!progressInfo) return null;
+
+  let progressStage = '';
+  let progressTime = '';
+  let showBar = false;
+  let barValue = 0;
+  let barMax = 1;
+  if (progressInfo.error) {
+    progressStage = progressInfo.error;
+  } else if (progressInfo.progress) {
+    const p = progressInfo.progress;
+    const finished = p.status !== 'RUNNING';
+    const phase = phaseLabels[p.phase] ?? p.phase;
+    if (finished) {
+      progressStage = p.status === 'FAILED'
+        ? `${phase} · 採集失敗，請查看${p.snapshotId ? '採集紀錄' : '服務日誌'}`
+        : p.snapshotId ? `快照 #${p.snapshotId} · ${displayValues[p.status] ?? p.status}`
+          : p.status === 'BUSY' ? '已有另一筆採集正在執行' : '此排程時段已有採集紀錄';
+      progressTime = `總耗時 ${Math.floor((p.updatedAt - p.startedAt) / 1000)} 秒`;
+    } else {
+      progressStage = phase + (p.counts
+        ? ` · 已處理 ${p.counts.processed} / ${p.counts.total}${p.counts.problems ? ` · ${p.counts.problems} 項有問題` : ''}`
+        : '');
+      if (p.counts?.total) {
+        showBar = true;
+        barMax = p.counts.total;
+        barValue = p.counts.processed;
+      }
+      const wait = Math.floor((progressInfo.now - p.updatedAt) / 1000);
+      progressTime = `已耗時 ${Math.floor((progressInfo.now - p.startedAt) / 1000)} 秒 · 本階段 ${Math.floor((progressInfo.now - p.phaseStartedAt) / 1000)} 秒${wait >= 30 ? ` · 此階段已有 ${wait} 秒未回報新進度` : ''}`;
+    }
+  }
+
+  return (
+    <div id="collection-progress" class="progress-card">
+      <p id="collection-stage" role="status">{progressStage}</p>
+      {showBar && <progress id="collection-bar" aria-labelledby="collection-stage" max={barMax} value={barValue} />}
+      {progressTime && <p id="collection-time" class="mono muted-text">{progressTime}</p>}
+    </div>
+  );
+}
+
+export function StatusPanel() {
+  const collectStatus = signal('');
+  const collectBusy = signal(false);
+
+  const runs = statusRuns.value;
+  const summary = summaryData.value;
+  const canManual = manualEnabled.value;
+  const canSchedule = scheduleEnabled.value;
+  const isScheduleReady = scheduleReady.value;
+
+  const submitOperator = async (mode: 'collect' | 'schedule') => {
+    if (collectBusy.peek()) return;
+    collectBusy.value = true;
+    const signalAbort = getExplorerSignal();
+    try {
+      if (mode === 'schedule') {
+        await unwrap(rpc.api.session.schedule.$post({ json: {} }), '操作失敗');
+        collectStatus.value = '已授權目前登入供排程採集';
+        await refreshStatus();
+        return;
+      }
+      const { jobId } = await unwrap(rpc.api.snapshot.collect.$post({ json: {} }), '操作失敗');
+      collectStatus.value = '採集已啟動';
+      void refreshStatus();
+      let run: { status: string; id?: string };
+      do {
+        await waitMs(2000, signalAbort);
+        run = await unwrap(rpc.api.snapshot.collect[':jobId'].$get({ param: { jobId } }), '操作失敗');
+      } while (run.status === 'RUNNING');
+      if (run.status === 'SUCCESS' || run.status === 'PARTIAL') {
+        collectStatus.value = '';
+        await loadDatasets(run.id);
+      } else {
+        collectStatus.value = run.status === 'BUSY' ? '已有另一筆採集正在執行' : '手動採集失敗，請查看採集紀錄';
+      }
+      if (!signalAbort?.aborted) await refreshStatus();
+    } catch (error) {
+      if (!signalAbort?.aborted) collectStatus.value = errorMessage(error, '操作失敗');
+    } finally {
+      if (!signalAbort?.aborted) collectBusy.value = false;
+    }
+  };
+
+  return (
+    <section id="status" class="card" aria-labelledby="status-title">
+      <div class="section-title">
+        <h2 id="status-title">採集狀態</h2>
+        <button id="refresh-status" type="button" class="btn btn-secondary btn-sm" onClick={() => void refreshStatus()}>
+          <ReloadIcon />
+          <span>更新狀態</span>
+        </button>
+      </div>
+      <p id="schedule-status" role="status">{scheduleStatusText}</p>
+
+      {canManual && (
+        <form
+          class="actions form-end"
+          id="collect-form"
+          aria-labelledby="status-title"
+          onSubmit={(e: Event) => { e.preventDefault(); void submitOperator('collect'); }}
+        >
+          <button type="submit" class="btn btn-primary" disabled={collectBusy}>立即採集快照</button>
+          {canSchedule && !isScheduleReady && (
+            <button
+              id="authorize-schedule"
+              type="button"
+              class="btn btn-secondary"
+              disabled={collectBusy}
+              onClick={() => void submitOperator('schedule')}
+            >
+              授權本次登入供排程採集
+            </button>
+          )}
+        </form>
+      )}
+      {canSchedule && !canManual && <p id="collect-help">請先在部署設定填入 DDP_OPERATOR_TOKEN。</p>}
+      <p id="collect-status" role="status">{collectStatus}</p>
+
+      <CollectionProgressCard />
+
+      {summary && (
+        <dl id="summary" class="summary-grid">
+          {Object.entries(summary).map(([key, value]) => (
+            <div key={key} class="summary-tile">
+              <dt>{summaryLabels[key] ?? key}</dt>
+              <dd class="mono">
+                {value && typeof value === 'object' ? (
+                  Object.entries(value).map(([name, count]) => (
+                    <div key={name}>{`${displayValues[name] || name}：${formatCount(count)}`}</div>
+                  ))
+                ) : (
+                  key === 'sdp_confirmed_at' ? (fmt(value) || '尚未匯入') : formatCount(value)
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+
+      <div id="runs" class="tables">
+        <DataTable
+          caption="最近採集紀錄"
+          headers={['排程時段', '開始時間', '完成時間', '狀態', '採集結果']}
+          rawKeys={['scheduled_for', 'started_at', 'finished_at', 'status', 'diagnostics']}
+          rawRows={runs.map(run => [undefined, undefined, undefined, run.status, undefined])}
+          rows={runs.map(run => [
+            fmt(run.scheduled_for) || '手動',
+            fmt(run.started_at),
+            fmt(run.finished_at),
+            displayValues[run.status] ?? run.status,
+            formatDiagnostics(run.diagnostics),
+          ])}
+        />
+      </div>
+    </section>
+  );
+}

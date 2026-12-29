@@ -98,3 +98,13 @@ test('fails fast on missing explicit config path or invalid YAML types', () => {
   assert.throws(() => loadAppConfig({ DDP_CONFIG_FILE: '/nonexistent/vmgs-config.yml' }));
   assert.throws(() => parseYamlConfig('collection:\n  enabled: "not-a-boolean"\n'));
 });
+
+test('computes slot UTC offset at the slot instant across DST transitions', () => {
+  // 2026-03-08 in America/New_York: 02:00 EST jumps to 03:00 EDT.
+  // At 08:00 UTC (04:00 EDT), the 01:30 local slot happened before spring-forward (-05:00), not -04:00.
+  const schedule = createSchedule({ timezone: 'America/New_York', crons: ['30 1 * * *'] });
+  assert.equal(schedule.dueSlot(new Date('2026-03-08T08:00:00Z')), '2026-03-08T01:30:00-05:00');
+  // After spring-forward, a 03:30 local slot uses EDT (-04:00).
+  const postDst = createSchedule({ timezone: 'America/New_York', crons: ['30 3 * * *'] });
+  assert.equal(postDst.dueSlot(new Date('2026-03-08T08:00:00Z')), '2026-03-08T03:30:00-04:00');
+});

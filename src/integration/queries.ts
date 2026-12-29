@@ -134,8 +134,6 @@ function buildFilterClause<T extends Record<string, FilterEntryValue>>(
 
 const pagedTargetCount = (snapshot: ReturnType<typeof sql.param>) =>
   sql`(SELECT count(*)::int FROM policy_targets tc WHERE (tc.snapshot_id,tc.policy_id)=(${snapshot},paged.policy_id))`;
-const pagedMemberCount = (snapshot: ReturnType<typeof sql.param>) =>
-  sql`CASE WHEN paged.rdp_id IS NULL THEN NULL WHEN paged.object_class='User' THEN 1 ELSE (SELECT count(*)::int FROM rdp_group_users mc WHERE (mc.snapshot_id,mc.vm_id,mc.group_sid)=(${snapshot},paged.vm_id,paged.rdp_id)) END`;
 const pagedAccountPolicy = (snapshot: ReturnType<typeof sql.param>) =>
   sql`EXISTS (SELECT 1 FROM user_policies up WHERE (up.snapshot_id,up.user_key,up.policy_id)=(${snapshot},paged.member_key,paged.policy_id))`;
 const pagedPolicyCount = (snapshot: ReturnType<typeof sql.param>) =>
@@ -151,7 +149,7 @@ export async function relations(db: QueryClient, snapshot: string, body: Relatio
     p.policy_name,p.role_name AS from_role,'Remote Desktop Access' AS access_policy_type,p.policy_status,ps.policy_match_status,t.target_match_status,
     t.target_server_raw,upper(t.target_server_key) AS target_server_key,v.hostname AS ps_computer_name,upper(v.host_key) AS server_key,v.scan_status,
     ${sql.raw(groupName)} AS group_name,upper(${sql.raw(groupName)}) AS group_key,r.principal_name,${sql.raw(objectClass)} AS object_class,r.principal_source,
-    m.username AS member_name,m.user_key AS member_key
+    r.member_count,m.username AS member_name,m.user_key AS member_key
     ${sql.raw(policyFrom)}
     LEFT JOIN rdp_principals r ON (r.snapshot_id,r.vm_id)=(v.snapshot_id,v.vm_id)
     LEFT JOIN ${vmMember} WHERE p.snapshot_id=${snap}${where}
@@ -161,7 +159,7 @@ export async function relations(db: QueryClient, snapshot: string, body: Relatio
     paged.target_server_raw,paged.target_server_key,paged.ps_computer_name,paged.server_key,paged.scan_status,
     paged.group_name,paged.group_key,paged.principal_name,paged.object_class,paged.principal_source,
     paged.member_name,paged.member_key,CASE WHEN paged.member_key IS NULL THEN NULL ELSE ${pagedAccountPolicy(snap)} END AS has_account_policy,
-    ${pagedMemberCount(snap)} AS member_count,${pagedTargetCount(snap)} AS target_count,NULL::int AS policy_row_no,NULL::int AS target_seq
+    CASE WHEN paged.rdp_id IS NULL THEN NULL ELSE paged.member_count END AS member_count,${pagedTargetCount(snap)} AS target_count,NULL::int AS policy_row_no,NULL::int AS target_seq
     ${sql.raw(raw ? ',NULL::text AS name_list_raw,NULL::text AS to_raw' : '')}`;
   return {
     record_source: 'snapshot',
@@ -177,19 +175,20 @@ export async function memberships(db: QueryClient, snapshot: string, body: Membe
   const base = sql`SELECT 'snapshot' AS record_source,v.vm_id,r.sid AS rdp_id,
     v.hostname AS ps_computer_name,upper(v.host_key) AS server_key,v.scan_status,r.principal_name,
     ${sql.raw(groupName)} AS group_name,upper(${sql.raw(groupName)}) AS group_key,${sql.raw(objectClass)} AS object_class,r.principal_source,
-    m.username AS member_name,m.user_key AS member_key
+    r.member_count,m.username AS member_name,m.user_key AS member_key
     FROM vms v JOIN rdp_principals r USING(snapshot_id,vm_id)
     LEFT JOIN ${vmMember}
     WHERE v.snapshot_id=${snap}${where}`;
   const outerSelect = sql`paged.record_source,paged.vm_id,paged.rdp_id,NULL::int AS rdp_row_no,
     paged.ps_computer_name,paged.server_key,paged.scan_status,paged.principal_name,
     paged.group_name,paged.group_key,paged.object_class,paged.principal_source,
-    paged.member_name,paged.member_key,${pagedMemberCount(snap)} AS member_count,${pagedPolicyCount(snap)} AS policy_count
+    paged.member_name,paged.member_key,paged.member_count,${pagedPolicyCount(snap)} AS policy_count
     ${sql.raw(raw ? ',NULL::text AS name_list_raw' : '')}`;
   const result = await queryPage(db, base, 'server_key,rdp_id,member_key NULLS FIRST,vm_id', body, outerSelect);
-  const host_results = normalizedHosts ? (await db.query(`SELECT upper(h.key) AS server_key,v.vm_id,v.scan_status
+  const uniqueHosts = normalizedHosts ? [...new Set(normalizedHosts)] : undefined;
+  const host_results = uniqueHosts ? (await db.query<{ server_key: string; vm_id: string | null; scan_status: string | null }>(`SELECT upper(h.key) AS server_key,v.vm_id,v.scan_status
     FROM unnest($2::text[]) WITH ORDINALITY AS h(key,ord) LEFT JOIN vms v ON v.snapshot_id=$1 AND v.host_key=h.key ORDER BY h.ord`,
-    [snapshot, normalizedHosts])).rows : undefined;
+    [snapshot, uniqueHosts])).rows : undefined;
   return { record_source: 'snapshot', ...result, ...(host_results ? { host_results } : {}) };
 }
 

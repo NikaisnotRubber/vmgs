@@ -1,4 +1,5 @@
 import { computed, effect, signal } from 'hono/jsx/signal';
+import { readStorage, writeStorage } from './storage.ts';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -6,19 +7,11 @@ const THEME_STORAGE_KEY = 'vmgs-color-scheme';
 
 /** 讀取已儲存的主題偏好，預設為光明模式。 */
 function readStoredTheme(): ThemeMode {
-  try {
-    return window.localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
-  } catch {
-    return 'light';
-  }
+  return readStorage(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
 }
 
 function persistTheme(mode: ThemeMode): void {
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, mode);
-  } catch {
-    // 瀏覽器停用儲存空間時仍可即時切換當前頁面的主題。
-  }
+  writeStorage(THEME_STORAGE_KEY, mode);
 }
 
 export const themeMode = signal<ThemeMode>('light');

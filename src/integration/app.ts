@@ -24,7 +24,7 @@ import {
   snapshotUsersBodySchema,
 } from './schemas.ts';
 import type { SnapshotRevision } from './schemas.ts';
-import { ArgumentError } from './validation.ts';
+import { ArgumentError, parseDatasetName } from './validation.ts';
 import type { Normalization } from './validation.ts';
 
 export type IntegrationOptions = Normalization & {
@@ -54,6 +54,8 @@ const REQUIRED_RELATIONS = [
   'snapshot_user_sdp', 'explorer_user', 'v_sdp_request',
 ] as const;
 
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
 class ApiError extends Error {
   readonly status: ContentfulStatusCode;
   readonly code: string;
@@ -78,7 +80,10 @@ function send<T extends QueryOutput | { datasets: unknown[] }>(c: Ctx, payload: 
     : 'datasets' in payload ? payload.datasets.length
     : payload.results.reduce((sum, item) => sum + (item.rows?.length ?? 1), 0);
   c.set('resultCount', count);
-  if (Buffer.byteLength(body) > 16 * 1024 * 1024) throw new ApiError(422, 'RESULT_LIMIT_EXCEEDED', '請縮小查詢範圍');
+  // UTF-8 單字元最長 3 個位元組（BMP，代理對 2 code unit 對應 4 bytes），小於上限 1/3 時免掃描。
+  if (body.length * 3 > MAX_RESPONSE_BYTES && Buffer.byteLength(body) > MAX_RESPONSE_BYTES) {
+    throw new ApiError(422, 'RESULT_LIMIT_EXCEEDED', '請縮小查詢範圍');
+  }
   return c.body(body, 200, { 'Content-Type': 'application/json; charset=utf-8' });
 }
 
@@ -207,7 +212,7 @@ export function createIntegrationApp(options: IntegrationOptions) {
     c.set('trace', trace);
     c.header('X-Request-Id', trace);
     c.header('Cache-Control', 'no-store');
-    const path = new URL(c.req.url).pathname.replace(/^\/api\/v1(?=\/|$)/, '');
+    const path = c.req.path.replace(/^\/api\/v1(?=\/|$)/, '');
     const normalizedRoute = path.replace(/^\/datasets\/[^/]+\//, '/datasets/:dataset/');
     const method = ROUTE_METHODS.get(normalizedRoute);
     const account = authenticate(c.req.header('authorization') ?? null, options.accounts);
@@ -244,7 +249,7 @@ export function createIntegrationApp(options: IntegrationOptions) {
         trace_id: trace,
         service: account.id,
         endpoint: matched,
-        dataset: /^snapshot-[1-9]\d{0,18}$/.test(datasetName) ? datasetName : undefined,
+        dataset: parseDatasetName(datasetName) ? datasetName : undefined,
         rows: c.get('resultCount'),
         status: c.res.status,
         duration_ms: Date.now() - start,
@@ -270,12 +275,13 @@ export function createIntegrationApp(options: IntegrationOptions) {
     run: (db: QueryClient, snapshot: string, input: TInput, normalization: Normalization) => Promise<QueryOutput>,
     observed = false,
   ) {
-    const name = c.req.param('dataset') ?? '';
+    const datasetId = parseDatasetName(c.req.param('dataset') ?? '');
+    if (!datasetId) throw new ApiError(404, 'DATASET_NOT_FOUND', '找不到已發布資料集');
     return transaction(reader(options), async db => {
       const { rows } = await db.query<DatasetRow & { observed_at: Date }>(
         `SELECT id,revision,finished_at,status,diagnostics,transaction_timestamp() AS observed_at FROM snapshots
          WHERE id=$1 AND status IN ('SUCCESS','PARTIAL')`,
-        [name.slice(9)],
+        [datasetId],
       );
       const row = rows[0];
       if (!row) throw new ApiError(404, 'DATASET_NOT_FOUND', '找不到已發布資料集');
@@ -328,7 +334,9 @@ export function createIntegrationApp(options: IntegrationOptions) {
     }))
     .get('/datasets', requireScopes(['snapshot:read', 'sdp:read'], true), async c => {
       const account = c.get('account');
-      const ids = [...account.datasets].map(name => name.slice(9));
+      const ids = [...account.datasets]
+        .map(name => parseDatasetName(name))
+        .filter((id): id is string => id !== null);
       const { rows } = await transaction(reader(options), db => db.query<DatasetRow>(
         `SELECT id,revision,finished_at,status,diagnostics FROM snapshots
          WHERE status IN ('SUCCESS','PARTIAL') AND id=ANY($1::bigint[])
@@ -359,7 +367,7 @@ export function createIntegrationApp(options: IntegrationOptions) {
       requireScopes(['directory:read']),
       enforceBodyLimit,
       requireUtf8Json,
-      async (c, { json }) => send(c, await directoryLookups(json.lookups, options.profile)),
+      async (c, { json }) => send(c, await directoryLookups(json.lookups, options.profile, c.req.raw.signal)),
     ))
     .post('/datasets/:dataset/grant-lookups', defineHandler({ json: grantLookupsBodySchema })(
       ...datasetGuards(['snapshot:read']),

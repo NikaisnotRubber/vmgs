@@ -1,10 +1,6 @@
-import { execFile } from 'node:child_process';
-import { isIPv4 } from 'node:net';
-import { promisify } from 'node:util';
-import { rpcPasswordMaxBytes, SAMBA_ERROR_STATUS_RE } from './rpc.ts';
+import { assertSambaAddress, assertSambaCredentials, runSambaCommand, SAMBA_ERROR_STATUS_RE } from './samba.ts';
+import { AD_SHORT_ACCOUNT_PATTERN } from './schemas.ts';
 import type { Credentials } from './session.ts';
-
-const exec = promisify(execFile);
 
 export interface NetRpcOutput {
   readonly ok: boolean;
@@ -62,7 +58,6 @@ type SingleGroupOutcome =
   | { readonly kind: 'group_not_found' }
   | { readonly kind: 'failed'; readonly reason: string };
 
-const SAFE_ACCOUNT_RE = /^[a-z0-9_.-]{1,64}$/i;
 const SAFE_GROUP_RE = /^[a-z0-9_.\- $]{1,128}$/i;
 
 /** 從 user_key（例如 domain\alice 或 alice）擷取 AD 短帳號；本機帳號或跨網域帳號回傳 null。 */
@@ -73,51 +68,37 @@ export function extractAdUsername(userKey: string, expectedDomain?: string): str
   if (slash >= 0) {
     const ns = trimmed.slice(0, slash).trim();
     const user = trimmed.slice(slash + 1).trim();
-    if (!ns || !SAFE_ACCOUNT_RE.test(user)) return null;
+    if (!ns || !AD_SHORT_ACCOUNT_PATTERN.test(user)) return null;
     if (expectedDomain && ns.toLowerCase() !== expectedDomain.trim().toLowerCase()) return null;
     return user;
   }
-  return SAFE_ACCOUNT_RE.test(trimmed) ? trimmed : null;
+  return AD_SHORT_ACCOUNT_PATTERN.test(trimmed) ? trimmed : null;
 }
 
 /** 建立透過 Samba `net` 呼叫遠端 AD DC 的執行器，密碼僅由 PASSWD_FD=0 傳入。 */
 export function createNetRpc(config: AdGroupConnection): NetRpcRunner {
-  if (!/^[a-z0-9_.-]+$/i.test(config.domain) ||
-      !SAFE_ACCOUNT_RE.test(config.credentials.username) ||
-      !config.credentials.password ||
-      Buffer.byteLength(config.credentials.password) > rpcPasswordMaxBytes ||
-      /[\r\n\0]/.test(config.credentials.password)) {
-    throw new Error('INVALID_RPC_CREDENTIALS');
-  }
-  if (!isIPv4(config.dcIp)) {
-    throw new Error('INVALID_RPC_ADDRESS');
-  }
+  const creds = { domain: config.domain, ...config.credentials };
+  assertSambaCredentials(creds);
+  assertSambaAddress(config.dcIp);
 
   return async (args, timeout = 25_000): Promise<NetRpcOutput> => {
-    const pending = exec('net', [
-      '--use-kerberos=off',
-      '--client-protection=sign',
-      '-U', `${config.domain}/${config.credentials.username}`,
-      '-I', config.dcIp,
-      ...args,
-    ], {
-      timeout,
-      killSignal: 'SIGKILL',
-      maxBuffer: 4 * 1024 * 1024,
-      env: { PATH: process.env.PATH, LC_ALL: 'C', PASSWD_FD: '0' },
-    });
-    pending.child.stdin?.on('error', () => {});
-    pending.child.stdin?.end(config.credentials.password + '\n');
     try {
-      const output = await pending;
+      const output = await runSambaCommand({
+        binary: 'net',
+        credentials: creds,
+        address: config.dcIp,
+        args,
+        timeout,
+        maxBuffer: 4 * 1024 * 1024,
+      });
       return { ok: true, stdout: output.stdout, stderr: output.stderr };
-    } catch (error) {
-      const err = error as { stdout?: string; stderr?: string; message?: string };
-      return {
-        ok: false,
-        stdout: typeof err.stdout === 'string' ? err.stdout : '',
-        stderr: typeof err.stderr === 'string' ? err.stderr : (err.message ?? 'NET_RPC_FAILED'),
-      };
+    } catch (error: unknown) {
+      const err = error && typeof error === 'object' ? error : null;
+      const stdout = err && 'stdout' in err && typeof err.stdout === 'string' ? err.stdout : '';
+      const stderr = err && 'stderr' in err && typeof err.stderr === 'string'
+        ? err.stderr
+        : (err && 'message' in err && typeof err.message === 'string' ? err.message : 'NET_RPC_FAILED');
+      return { ok: false, stdout, stderr };
     }
   };
 }
@@ -169,7 +150,7 @@ async function runGroupSync(
   groups: readonly string[],
 ): Promise<AdGroupSyncResult> {
   const account = username.trim();
-  if (!SAFE_ACCOUNT_RE.test(account)) {
+  if (!AD_SHORT_ACCOUNT_PATTERN.test(account)) {
     return syncResult(action, 'skipped', account, `帳號格式不適用於 AD 群組${action === 'remove' ? '移除' : '恢復'}`);
   }
 
@@ -185,9 +166,7 @@ async function runGroupSync(
   const failedGroups: string[] = [];
   let userNotFound = false;
 
-  for (const group of targetGroups) {
-    const output = await runner(['rpc', 'group', subcommand, group, account]);
-    const outcome = classifyOutput(action, output);
+  const recordOutcome = (group: string, outcome: SingleGroupOutcome) => {
     switch (outcome.kind) {
       case 'changed':
         changedGroups.push(group);
@@ -209,7 +188,27 @@ async function runGroupSync(
         throw new Error(`Unhandled outcome: ${String(_exhaustive)}`);
       }
     }
-    if (userNotFound) break;
+  };
+
+  // 先執行首個群組以保留 userNotFound 短路效果，其餘群組以受控併發（3）加速 DC RPC 同步。
+  const firstGroup = targetGroups[0];
+  recordOutcome(firstGroup, classifyOutput(action, await runner(['rpc', 'group', subcommand, firstGroup, account])));
+  if (!userNotFound && targetGroups.length > 1) {
+    const remaining = targetGroups.slice(1);
+    const outcomes = new Array<SingleGroupOutcome>(remaining.length);
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < remaining.length && !userNotFound) {
+        const idx = cursor++;
+        const outcome = classifyOutput(action, await runner(['rpc', 'group', subcommand, remaining[idx], account]));
+        outcomes[idx] = outcome;
+        if (outcome.kind === 'user_not_found') userNotFound = true;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, remaining.length) }, worker));
+    for (let i = 0; i < remaining.length; i++) {
+      if (outcomes[i]) recordOutcome(remaining[i], outcomes[i]);
+    }
   }
 
   const groupsDetail = { changedGroups, unchangedGroups, missingGroups, failedGroups };
@@ -284,14 +283,14 @@ export function addAdUser(
   return runGroupSync('add', runner, username, groups);
 }
 
+const taipeiDateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Taipei',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 /** 依台北時區取得日期字串 YYYY-MM-DD。 */
 export function taipeiDateString(date: Date): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Taipei',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date);
-  const map = new Map(parts.map(p => [p.type, p.value]));
-  return `${map.get('year')}-${map.get('month')}-${map.get('day')}`;
+  return taipeiDateFormatter.format(date);
 }

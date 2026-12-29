@@ -47,8 +47,10 @@ export type DirectoryLookupOutcome =
 export async function directoryLookups(
   input: DirectoryLookupsBody['lookups'],
   options?: { domain: string; url: URL },
+  requestSignal?: AbortSignal,
 ): Promise<{ ttl_seconds: 300; results: DirectoryLookupOutcome[] }> {
-  const signal = AbortSignal.timeout(35_000);
+  const timeout = AbortSignal.timeout(35_000);
+  const signal = requestSignal ? AbortSignal.any([requestSignal, timeout]) : timeout;
   const results: DirectoryLookupOutcome[] = await Promise.all(input.map(async (item): Promise<DirectoryLookupOutcome> => {
     const unverified = (): DirectoryLookupOutcome => ({
       id: item.id, status: 'unverified', profile: null, account_key: null, fetched_at: null, cached: false,

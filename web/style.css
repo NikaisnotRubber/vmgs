@@ -79,6 +79,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+html:has(dialog:modal) { overflow: hidden; }
 :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 body { margin: 0; background: var(--surface); color: var(--on-surface); -webkit-font-smoothing: antialiased; }
 ::selection { background: var(--primary-container); color: var(--on-primary-container); }
@@ -90,7 +91,7 @@ body { margin: 0; background: var(--surface); color: var(--on-surface); -webkit-
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .muted-text { color: var(--muted); }
 
-.app-shell { min-block-size: 100vh; display: flex; flex-direction: column; background: var(--surface); }
+.app-shell { min-block-size: 100dvh; display: flex; flex-direction: column; background: var(--surface); }
 .shell { max-inline-size: 100%; inline-size: 100%; margin-inline: auto; padding-inline: 20px; }
 
 /* Persistent Header */
@@ -141,7 +142,7 @@ h2 { margin: 0 0 12px; font-size: 15px; line-height: 22px; font-weight: 600; }
 .pill-warn dt, .pill-warn dd { color: var(--warning); }
 .summary-hint { margin: 0; font-size: 12px; color: var(--on-surface-variant); }
 
-/* 7 Horizontal Navigation Tabs */
+/* Horizontal Navigation Tabs */
 .nav-bar { background: var(--surface-low); border-block-end: 1px solid var(--outline); }
 .nav-tabs { display: flex; align-items: center; gap: 4px; overflow-x: auto; }
 .nav-tab {
@@ -181,7 +182,8 @@ input, select, textarea, button {
   border: 1px solid var(--outline-variant); background: var(--surface);
 }
 input, select, textarea { padding: 6px 8px; min-block-size: 32px; }
-input:focus, select:focus, textarea:focus { border-color: var(--primary); outline: none; }
+input:focus, select:focus, textarea:focus { border-color: var(--primary); }
+input:focus:not(:focus-visible), select:focus:not(:focus-visible), textarea:focus:not(:focus-visible) { outline: none; }
 input::placeholder, textarea::placeholder { color: var(--muted); }
 textarea { resize: vertical; inline-size: 100%; }
 
@@ -309,11 +311,12 @@ th[aria-sort="descending"] .sort-icon::after { content: "↓"; color: var(--prim
 
 td { max-inline-size: 24rem; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
 tbody tr { transition: background-color var(--t-state); }
+.flat-table tbody tr { content-visibility: auto; contain-intrinsic-size: auto 34px; }
 tbody tr:hover { background: var(--row-hover); }
 tbody tr.row-unmatched { background: var(--row-unmatched); }
 :is(td, th)[aria-selected="true"] { background: var(--primary-container) !important; color: var(--on-surface); }
 td.cell-anchor, th.cell-anchor { outline: 2px solid var(--primary); outline-offset: -2px; }
-td:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+td:focus-visible, th:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 
 #query-table thead th:first-child { position: sticky; inset-inline-start: 0; z-index: 6; background: var(--surface-container); min-inline-size: 10.5rem; }
 #query-table .account-cell {
@@ -452,9 +455,6 @@ dialog h2 { margin-block-end: 12px; }
 .vm-inventory { container-type: inline-size; }
 .vm-inventory h3 { font-size: 1.1rem; margin: 0; }
 .vm-inventory :is(select, input[type=search]), .vm-limits input { max-inline-size: 100%; min-inline-size: 0; }
-.vm-inventory :is(input, select):focus-visible, .vm-limits input:focus-visible {
-  outline: 2px solid var(--primary); outline-offset: 2px;
-}
 .vm-limits .field { max-inline-size: 100%; }
 .vm-capacity { padding: 10px 12px; background: var(--surface); border: 1px solid var(--outline); border-radius: var(--radius); }
 .vm-filters { margin-block: 14px 8px; }
@@ -462,7 +462,7 @@ dialog h2 { margin-block-end: 12px; }
 .vm-table tbody th, .vm-limits tbody th {
   position: sticky; inset-inline-start: 0; background: var(--surface-low); z-index: 1;
 }
-.vm-table thead th:first-child, .vm-limits thead th:first-child { position: sticky; inset-inline-start: 0; }
+.vm-table thead th:first-child, .vm-limits thead th:first-child { position: sticky; inset-inline-start: 0; z-index: 6; }
 .vm-table tbody th { padding: 2px 6px; }
 .vm-table th button {
   color: var(--primary); text-decoration: underline; text-underline-offset: 3px;

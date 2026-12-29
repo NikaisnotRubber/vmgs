@@ -28,7 +28,7 @@ export function database(env: NodeJS.ProcessEnv = process.env, readOnly = false)
     ...basePoolConfig(env),
     user: readOnly ? 'ddp_sql_reader' : env.POSTGRES_USER ?? 'ddp_app',
     password: readOnly ? env.DDP_SQL_PASSWORD : env.POSTGRES_PASSWORD,
-    options: '-c search_path=ddp,pg_catalog -c statement_timeout=' + (readOnly ? '3000' : '30000'),
+    options: '-c search_path=ddp,pg_catalog -c idle_in_transaction_session_timeout=30000 -c statement_timeout=' + (readOnly ? '3000' : '30000'),
     max: readOnly ? 2 : 10,
   });
 }
@@ -38,9 +38,73 @@ export function integrationDatabase(env: NodeJS.ProcessEnv = process.env) {
     ...basePoolConfig(env),
     user: 'ddp_integration_reader',
     password: env.DDP_INTEGRATION_DB_PASSWORD,
-    options: '-c search_path=ddp,pg_catalog -c statement_timeout=30000 -c default_transaction_read_only=on',
+    options: '-c search_path=ddp,pg_catalog -c idle_in_transaction_session_timeout=30000 -c statement_timeout=30000 -c default_transaction_read_only=on',
     max: 10,
   });
+}
+
+export interface TransactionOptions {
+  readonly readOnly?: boolean;
+  readonly repeatableRead?: boolean;
+  readonly advisoryXactLock?: readonly [number, number];
+}
+
+/** 共用交易包裝器：確保 ROLLBACK 失敗不覆蓋原始錯誤，且受損連線會以 release(true) 銷毀。 */
+export async function withTransaction<T>(
+  pool: Pool,
+  work: (client: PoolClient) => Promise<T>,
+  options?: TransactionOptions,
+): Promise<T> {
+  const client = await pool.connect();
+  let destroy = false;
+  try {
+    const begin = options?.repeatableRead
+      ? (options.readOnly ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN ISOLATION LEVEL REPEATABLE READ')
+      : (options?.readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
+    await client.query(begin);
+    if (options?.advisoryXactLock) {
+      await client.query('SELECT pg_advisory_xact_lock($1, $2)', [options.advisoryXactLock[0], options.advisoryXactLock[1]]);
+    }
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { destroy = true; }
+    throw error;
+  } finally {
+    client.release(destroy);
+  }
+}
+
+/** 共用非阻塞會話級 advisory lock 包裝器：釋放鎖失敗時銷毀連線，防止鎖殘留於連線池。 */
+export async function withAdvisoryLock<T>(
+  pool: Pool,
+  lockKey: readonly [number, number],
+  work: (client: PoolClient) => Promise<T>,
+  onBusy: () => T,
+): Promise<T> {
+  const client = await pool.connect();
+  let acquired = false;
+  let destroy = false;
+  try {
+    const lock = await client.query<{ locked: boolean }>(
+      'SELECT pg_try_advisory_lock($1, $2) AS locked',
+      [lockKey[0], lockKey[1]],
+    );
+    acquired = Boolean(lock.rows[0]?.locked);
+    if (!acquired) return onBusy();
+    return await work(client);
+  } catch (error) {
+    destroy = true;
+    throw error;
+  } finally {
+    if (acquired && !destroy) {
+      await client.query('SELECT pg_advisory_unlock($1, $2)', [lockKey[0], lockKey[1]]).catch(() => {
+        destroy = true;
+      });
+    }
+    client.release(destroy);
+  }
 }
 
 const MIGRATIONS = [
@@ -54,6 +118,7 @@ const MIGRATIONS = [
   { version: 8, file: '../db/008_access_roles.sql' },
   { version: 9, file: '../db/009_admin_scan_coverage.sql' },
   { version: 10, file: '../db/010_vm_job_limits.sql' },
+  { version: 11, file: '../db/011_performance_and_stats.sql' },
 ] as const;
 
 const INTEGRATION_READER_RELATIONS = `schema_migrations, snapshots, vms, users, rdp_principals, rdp_group_users,

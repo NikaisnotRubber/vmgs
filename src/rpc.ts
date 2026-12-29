@@ -1,11 +1,11 @@
-import { execFile } from 'node:child_process';
 import { resolve4 } from 'node:dns/promises';
 import { isIPv4 } from 'node:net';
-import { promisify } from 'node:util';
+import { assertSambaCredentials, rpcPasswordMaxBytes, runSambaCommand, SAMBA_ERROR_STATUS_RE } from './samba.ts';
 import { accountKey } from './zentera.ts';
 import type { Account } from './zentera.ts';
 
-const exec = promisify(execFile);
+export { rpcPasswordMaxBytes, SAMBA_ERROR_STATUS_RE };
+
 const sidShape = 'S-\\d+(?:-\\d+){2,}';
 const ALIAS_SID_PATTERN = new RegExp('^\\s*sid:\\s*\\[\\s*(' + sidShape + ')\\s*\\]\\s*$', 'i');
 const DOMAIN_SID_PATTERN = new RegExp('Domain Sid:\\s*(' + sidShape + ')', 'i');
@@ -27,28 +27,21 @@ export type ServerScan = {
 type Expansion = { users: Account[]; issues: string[] };
 type RPC = (address: string, command: string, timeout?: number) => Promise<string>;
 
-// Samba 4.17 的 PASSWD_FD 讀取緩衝區為 128 bytes，其中一個 byte 保留給結尾。
-export const rpcPasswordMaxBytes = 127;
-export const SAMBA_ERROR_STATUS_RE = /\b(?:NT_STATUS_(?!OK\b)[A-Z0-9_]+|WERR_(?!OK\b)[A-Z0-9_]+)\b/;
-
 export function createRpc(config: { domain: string; username: string; password: string }): RPC {
-  if (!/^[a-z0-9_.-]+$/i.test(config.domain) || !/^[a-z0-9_.-]+$/i.test(config.username) ||
-      !config.password || Buffer.byteLength(config.password) > rpcPasswordMaxBytes ||
-      /[\r\n\0]/.test(config.password)) throw new Error('INVALID_RPC_CREDENTIALS');
+  assertSambaCredentials(config);
   return async (address, command, timeout = 25_000) => {
-    if (!isIPv4(address)) throw new Error('INVALID_RPC_ADDRESS');
-    const pending = exec('rpcclient', [
-      '--use-kerberos=off', '--client-protection=sign', '-U', config.domain + '/' + config.username,
-      '-I', address, '-c', command, address,
-    ], { timeout, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024,
-      env: { PATH: process.env.PATH, LC_ALL: 'C', PASSWD_FD: '0' } });
-    // Samba 直接讀取 stdin 的描述元，密碼不會出現在程序參數、環境或認證檔。
-    pending.child.stdin?.on('error', () => {});
-    pending.child.stdin?.end(config.password + '\n');
-    let output: Awaited<typeof pending>;
+    let output: { stdout: string; stderr: string };
     try {
-      output = await pending;
-    } catch {
+      output = await runSambaCommand({
+        binary: 'rpcclient',
+        credentials: config,
+        address,
+        args: ['-c', command, address],
+        timeout,
+        maxBuffer: 8 * 1024 * 1024,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'INVALID_RPC_ADDRESS') throw error;
       throw new Error('RPC_EXEC_FAILED');
     }
     if (SAMBA_ERROR_STATUS_RE.test(output.stdout + '\n' + output.stderr)) {
@@ -87,9 +80,12 @@ function parseSamDomainSid(raw: string) {
 function scopedUser(server: ServerScan, item: Resolved): Account {
   const parts = item.name.split('\\');
   if (parts.length !== 2) throw new Error('INVALID_RPC_ACCOUNT');
+  const domainPart = parts[0].toLowerCase();
+  const netbiosHost = server.hostKey.length > 15 ? server.hostKey.slice(0, 15) : server.hostKey;
   const local = !item.sid.startsWith(server.adSid + '-') &&
     ((Boolean(server.localSid) && item.sid.startsWith(server.localSid + '-')) ||
-      parts[0].toLowerCase() === server.hostKey);
+      domainPart === server.hostKey ||
+      domainPart === netbiosHost);
   const namespace = local ? 'local:' + server.hostKey : parts[0];
   return { accountKey: accountKey(namespace, parts[1]), username: parts[1] };
 }

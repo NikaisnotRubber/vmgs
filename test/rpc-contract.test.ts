@@ -546,3 +546,76 @@ test('管理員登出後不將本機 SDP 查詢範圍沿用至下一個帳號', 
   assert.equal(localOperations.value, false);
   assert.equal(source.value, 'snapshot');
 });
+
+test('readBody 依 UTF-8 位元組上限拒收多位元組 JSON，非 GET/POST 回傳 Allow 標頭', async () => {
+  const pool = { query: async () => ({ rows: [] }) } as unknown as Pool;
+  const app = createApp(pool, {
+    isCollecting: () => false,
+    collection: {
+      sessions: new Sessions(),
+      verify: async () => {},
+      start: () => null,
+    },
+  });
+
+  const methodNotAllowed = await app.request('http://localhost/api/health', { method: 'DELETE' }, { peer: '127.0.0.1' });
+  assert.equal(methodNotAllowed.status, 405);
+  assert.equal(methodNotAllowed.headers.get('allow'), 'GET, POST');
+
+  // 2000 個中文字在 JS 字串僅 2000 code unit，但 UTF-8 為 6000 bytes（超過登入 4096 bytes 上限）。
+  const cjkPayload = JSON.stringify({ username: 'a', password: '中'.repeat(2000) });
+  assert.ok(cjkPayload.length < 4096);
+  assert.ok(Buffer.byteLength(cjkPayload, 'utf8') > 4096);
+  const res = await app.request('http://localhost/api/session/login', {
+    method: 'POST',
+    headers: {
+      host: 'localhost',
+      origin: 'http://localhost',
+      'content-type': 'application/json',
+    },
+    body: cjkPayload,
+  }, { peer: '127.0.0.1' });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { error: '登入資料過長' });
+});
+
+test('directoryProfiles 以單次批次查詢與 in-flight 去重避免重複呼叫上游目錄', async () => {
+  const { directoryProfiles } = await import('../src/profile.ts');
+  let upstreamCalls = 0;
+  let dbCalls = 0;
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: async req => {
+      upstreamCalls++;
+      const acct = new URL(req.url).searchParams.get('action') ?? '';
+      await new Promise(resolve => setTimeout(resolve, 25));
+      return new Response(
+        `<dl><dt>帳號</dt><dd>${acct}</dd><dt>CN</dt><dd>${acct} Name</dd><dt>信箱</dt><dd>${acct}@example.test</dd></dl>`,
+        { headers: { 'content-type': 'text/html; charset=utf-8' } },
+      );
+    },
+  });
+  try {
+    const db = {
+      query: async (_sql: string, values?: unknown[]) => {
+        dbCalls++;
+        const keys = (values?.[1] as string[]) ?? [];
+        return {
+          rows: keys.map(key => ({ user_key: key, username: key.split('\\')[1] })),
+        };
+      },
+    } as unknown as Pool;
+    const [first, second] = await Promise.all([
+      directoryProfiles(db, '1', ['dedup.user.a', 'DEDUP.USER.A'], 'ad', server.url),
+      directoryProfiles(db, '1', ['dedup.user.a'], 'ad', server.url),
+    ]);
+    assert.equal(dbCalls, 2);
+    assert.equal(upstreamCalls, 1);
+    assert.equal(first['dedup.user.a']?.email, 'dedup.user.a@example.test');
+    assert.equal(first['DEDUP.USER.A']?.email, 'dedup.user.a@example.test');
+    assert.equal(second['dedup.user.a']?.email, 'dedup.user.a@example.test');
+  } finally {
+    await server.stop(true);
+  }
+});

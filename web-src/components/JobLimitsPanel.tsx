@@ -1,4 +1,4 @@
-import { batch, effect, signal } from 'hono/jsx/signal';
+import { batch, computed, effect, signal } from 'hono/jsx/signal';
 import { bindInput, useStableRef } from '../signals.ts';
 import { activePanel, errorMessage, rpc, unwrap } from '../store.ts';
 import type { JobLimitsResponse } from '../types.ts';
@@ -11,32 +11,56 @@ export function JobLimitsPanel({ onSaved }: { onSaved: () => void }) {
   const saving = signal(false);
   const message = signal('');
   const revision = signal(0);
-  const data = settings.value;
-  const selected = job.value.trim().toUpperCase();
-  const current = data?.rows.find(item => item.job === selected)?.user_limit;
+
+  const selectedJob = computed(() => job.value.trim().toUpperCase());
+  const currentOverride = computed(() => {
+    const code = selectedJob.value;
+    return settings.value?.rows.find(item => item.job === code)?.user_limit ?? null;
+  });
+  const resetHidden = computed(() => currentOverride.value == null);
+  const saveLabel = computed(() => (saving.value ? '儲存中…' : '儲存上限'));
+  const jobHint = computed(() => {
+    const data = settings.value;
+    if (!data) return '';
+    const code = selectedJob.value;
+    const cur = currentOverride.value;
+    return code
+      ? `${code} 目前上限 ${cur ?? data.default_limit} 人${cur == null ? '（預設）' : ''}`
+      : '清單包含最新已發布快照的職系與已設定的職系。也可輸入新代碼。';
+  });
 
   effect(() => {
     if (activePanel.value !== 'limits') return;
     void revision.value;
-    let valid = true;
-    void unwrap(rpc.api['job-limits'].$get()).then(result => {
-      if (valid) settings.value = result;
+    const controller = new AbortController();
+    void unwrap(rpc.api['job-limits'].$get(undefined, { init: { signal: controller.signal } })).then(result => {
+      if (!controller.signal.aborted) settings.value = result;
     }).catch(error => {
-      if (valid) {
-        settings.value = null;
-        message.value = errorMessage(error, '載入職系上限失敗');
+      if (!controller.signal.aborted) {
+        batch(() => {
+          settings.value = null;
+          message.value = errorMessage(error, '載入職系上限失敗');
+        });
       }
     });
-    return () => { valid = false; };
+    return () => controller.abort();
   });
 
   async function save(value: number | null) {
-    if (saving.peek() || !data) return;
-    saving.value = true;
-    message.value = '';
+    const data = settings.peek();
+    const code = selectedJob.peek();
+    if (saving.peek() || !data || !code) return;
+    if (value !== null && (!Number.isSafeInteger(value) || value < 1 || value > 2147483647)) {
+      message.value = '人數上限須為 1 至 2147483647 的整數';
+      return;
+    }
+    batch(() => {
+      saving.value = true;
+      message.value = '';
+    });
     try {
       const saved = await unwrap(rpc.api['job-limits'].$post({
-        json: { job: selected, user_limit: value },
+        json: { job: code, user_limit: value },
       }), '更新職系上限失敗');
       batch(() => {
         message.value = saved.job + (value === null ? ' 已恢復預設上限' : ' 已更新上限') +
@@ -52,6 +76,8 @@ export function JobLimitsPanel({ onSaved }: { onSaved: () => void }) {
       saving.value = false;
     }
   }
+
+  const data = settings.value;
 
   return (
     <section class="card vm-limits" aria-labelledby="limits-title">
@@ -77,17 +103,16 @@ export function JobLimitsPanel({ onSaved }: { onSaved: () => void }) {
             <input ref={setLimitInput} id="limit-number" name="user_limit" type="number" inputMode="numeric" min={1} max={2147483647}
               step={1} required aria-describedby="limits-help" disabled={saving} {...bindInput(limit)} />
           </div>
-          <button type="submit" class="btn btn-primary" disabled={saving}>{saving.value ? '儲存中…' : '儲存上限'}</button>
-          {current != null && <button type="button" class="btn btn-secondary" disabled={saving}
-            onClick={() => void save(null)}>恢復預設 {data.default_limit} 人</button>}
+          <button type="submit" class="btn btn-primary" disabled={saving}>{saveLabel}</button>
+          <button type="button" class="btn btn-secondary" hidden={resetHidden} disabled={saving}
+            onClick={() => void save(null)}>恢復預設 {data.default_limit} 人</button>
         </form>
-        <p class="muted-text">{selected
-          ? selected + ' 目前上限 ' + (current ?? data.default_limit) + ' 人' + (current == null ? '（預設）' : '')
-          : '清單包含最新已發布快照的職系與已設定的職系。也可輸入新代碼。'}</p>
+        <p class="muted-text">{jobHint}</p>
       </>}
       <p role="status">{message}</p>
       {data && <div class="table-region" role="region" aria-label="職系人數上限清單" tabIndex={0}>
-        <table>
+        <table class="flat-table">
+          <caption class="sr-only">職系人數上限清單</caption>
           <thead><tr><th scope="col">職系</th><th scope="col">每台上限</th><th scope="col">來源</th><th scope="col">操作</th></tr></thead>
           <tbody>
             {!data.rows.length && <tr><td colSpan={4}>尚無職系，所有 VM 使用預設上限。</td></tr>}
@@ -98,9 +123,11 @@ export function JobLimitsPanel({ onSaved }: { onSaved: () => void }) {
                 <td>{item.user_limit === null ? '預設' : '自訂'}</td>
                 <td><button class="btn btn-secondary btn-sm" type="button" disabled={saving}
                   aria-label={'編輯 ' + item.job + ' 上限'} onClick={() => {
-                    job.value = item.job;
-                    limit.value = String(item.user_limit ?? data.default_limit);
-                    message.value = '';
+                    batch(() => {
+                      job.value = item.job;
+                      limit.value = String(item.user_limit ?? data.default_limit);
+                      message.value = '';
+                    });
                     // 等 signal 將新值寫入輸入框後再全選，避免打字時接在舊值後方。
                     requestAnimationFrame(() => limitInput.peek()?.select());
                   }}>編輯</button></td>

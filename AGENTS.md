@@ -13,10 +13,18 @@
 ## Hono v5 與迭代開發策略
 
 - **前後端單一事實來源與型別安全 RPC**：GUI API DTO 與路由契約集中定義於純型別、零 Node/DB 相依的 `src/api-contract.ts`（`web-src/types.ts` 僅重匯出，維持 `tsconfig.web.json` 的 `"types": []`）。後端 `src/http.ts` 以 `createFactory<HttpEnv>()`（`defineHandler`／`defineMiddleware`）、`hono/cookie` 與鏈式路由註冊並匯出 `AppType`；前端統一透過 `web-src/api.ts`（`hc<GuiApiApp>` + `parseResponse` + `DetailedError`）存取 API，不得散落手寫 `fetch` 或任意 `as T` 轉型。新／改 GUI 路由須由 `test/rpc-contract.test.ts` 的編譯期型別檢查與 `testClient` 驗證覆蓋。
-- **Hono v5 `/jsx/signal` 與 `/jsx/dom` 去樣板化**：優先復用 `web-src/signals.ts` 的 `useStableRef`、`bindInput`、`bindSelect`、`bindCheck`、`useIndeterminate` 與 `useDialogController`；善用 Hono v5 原生接受 `SignalLike` 屬性與元件作用域 `signal()`／`effect()`（登出卸載自動清理敏感草稿與操作權杖），避免新增全域 `document.getElementById`、`document.addEventListener` 或重複的事件轉型樣板。頂層介面維持以 `ErrorBoundary` 保護。
-- **穩定 ref 與 DOM 副作用**：傳給 `effect`／`bindTableSelection` 的 ref 回呼須以 `useStableRef` 固定參考；清理函式須完整還原所寫入的 DOM 屬性與樣式，避免重繪時殘留狀態。
+- **Hono v5 中介層邊界與驗證契約**：GUI 路由採用 `hono/secure-headers`（明確限定 CSP、`Referrer-Policy: same-origin`、`X-Content-Type-Options: nosniff` 並停用本地 HTTP 不適用的預設標頭）、`hono/compress`（略過已壓縮的 `/api/export.xlsx`）與 UTF-8 位元組上限讀取；整合 API `/api/v1` 採用 `hono/body-limit` 與 Valibot 1.6 Standard Schema，但**不得**在 `/api/v1` 套用 `hono/method-not-allowed`（其自動放行 `HEAD` 會違反 `HEAD /api/v1/health` 須回 405 之契約）與 `hono/request-id`（其信任客戶端標頭會違反伺服器主導 `trace_id` 規範）。Valibot 物件與日期驗證保留非陣列檢核（`plainObject`／`plainStrictObject`）及 UTC 日曆檢核。
+- **共用後端原語與模組邊界**：Samba `PASSWD_FD=0` 執行與憑證檢核集中於 `src/samba.ts`；CSV／XLSX 串流匯出與背壓控制集中於 `src/export.ts`；交易與 Advisory Lock 連線清理集中於 `src/db.ts`（`withTransaction`／`withAdvisoryLock`）；批次人員目錄查詢統一走 `src/profile.ts` 的 `directoryProfiles()`（單次 `ANY($2::text[])` 查詢、`inFlight` 去重與 4 併發信號量）。PostgreSQL 客戶端維持使用 `pg`（需 `rowMode: 'array'`、cursor 與 `release(destroy)`），排程維持 `src/schedule.ts`（依時段當下計算 UTC offset 以支援跨 DST）。
+- **Hono v5 `/jsx/signal` 與前端模組化**：各業務面板獨立成元件（`ServerPanel`、`MemberPanel`、`ReportsPanel`、`StatusPanel`、`SqlPanel`、`SdpPanel` 等），共用 `web-src/storage.ts`、`FlagCell`、`runDatasetQuery` 與 `web-src/signals.ts` 原語（`useStableRef`、`bindInput`、`bindSelect`、`bindCheck`、`useIndeterminate`、`useDialogController`）。派生表格資料（主查詢分組列、VM 盤點篩選）須以 `computed()` 快取；表單輸入使用元件作用域個別 `signal()`，避免單鍵輸入重繪整張表格。登出卸載自動清理敏感草稿與操作權杖，頂層介面維持以 `ErrorBoundary` 保護。
+- **穩定 ref、Modern Web Guidance 與無障礙**：傳給 `effect`／`bindTableSelection` 的 ref 回呼須以 `useStableRef` 固定參考；`enableTableSelection` 清理函式須完整還原 `aria-selected`、`.cell-anchor` 與 `tabindex`，拖曳僅在捲動邊界啟用 `requestAnimationFrame`。遵循 Modern Web Guidance：`aria-pressed`／`aria-selected` 顯式傳字串、`role="tablist"`／`role="tabpanel"` 支援 `ArrowLeft`/`ArrowRight`/`Home`/`End`、`input:focus` 僅於 `:not(:focus-visible)` 移除 outline、原生 `<dialog>` 搭配 `html:has(dialog:modal) { overflow: hidden; }`、純平表格列於 `.flat-table tbody tr` 套用 `content-visibility: auto`。
 - **主題與可讀性**：全站預設光明模式（`<meta name="color-scheme" content="light">`），色票統一於 `web/style.css` 的 `:root` 定義光明預設值，並於 `:root[data-theme="dark"]` 與 `:root:has(> head > meta[name="color-scheme"][content="dark"])` 直接覆寫黑暗色票（避免在嵌合 WebView 中依賴 `light-dark()` 間接解析）；主題狀態與跨分頁同步由 `web-src/theme.ts` 集中維護。
 - **窄欄排版與最小化迭代**：變更採最小化可行修改（先減去冗餘複雜度再新增）；修 UI 問題時同時更新獨立預覽檔並驗證語法、`pnpm check`、`pnpm test`、`git diff --check`。若使用者要求「先報告不修改」，僅輸出根因與修正建議，未確認前不得直接更動程式。
+
+## PostgreSQL 與託管資料庫效能規範
+
+- **外部託管資料庫相容性**：所有 migration 須同時相容自架 Docker PostgreSQL 與外部託管服務（AWS RDS／Aurora、GCP Cloud SQL／AlloyDB、Azure Flexible Server、Supabase）。僅允許內建或 `trusted` 擴充（如 `pg_trgm`），且建立擴充與其 GIN 索引須透過 `DO $$` 偵測既有安裝 schema 並容錯 `insufficient_privilege`／`undefined_file`，禁止依賴非標準或近似統計擴充（如 `postgresql-hll`、`roaringbitmap`）。
+- **精確去重使用者統計**：快照摘要區分 `authorized_users`（Policy ∩ Windows RDP 交集去重帳號數）、`members`（所有 VM 的 Windows RDP 去重成員數）、`ad_members` 與 `local_members`（本機逐機帳號數），避免與未交集之廣域 AD 群組或本機帳號混淆。由 `snapshot_summary` 於發布交易內（`ANALYZE` 之後）預計算並提供 O(1) 查詢；舊快照缺列時自動以精確半連接查詢回填。
+- **查詢計畫與連線治理**：`rdp_principals.member_count` 由語句級 trigger 維護，禁止在 `v_explorer_grant` 等寬 view 中加入逐列相關子查詢或雙重 `EXISTS`。連線池與資料庫容器統一設定 `idle_in_transaction_session_timeout=30000`；新增或改寫熱點 SQL 須於隔離 PostgreSQL 以 `EXPLAIN (ANALYZE, BUFFERS)` 實測驗證。
 
 ## 權限與資料完整性
 

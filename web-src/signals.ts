@@ -69,6 +69,9 @@ export function useDialogController(
   closedby: 'any' | 'closerequest',
 ): (el: HTMLDialogElement | null) => void {
   const [dialogEl, setRef] = useStableRef<HTMLDialogElement>();
+  const latest = signal({ onClose, closedby }).peek();
+  latest.onClose = onClose;
+  latest.closedby = closedby;
 
   effect(() => {
     const dialog = dialogEl.value;
@@ -80,12 +83,12 @@ export function useDialogController(
   effect(() => {
     const dialog = dialogEl.value;
     if (!dialog) return;
-    const handleClose = () => onClose();
+    const handleClose = () => latest.onClose();
     dialog.addEventListener('close', handleClose);
 
-    const needsBackdropFallback = closedby === 'any' && !('closedBy' in HTMLDialogElement.prototype);
+    const needsBackdropFallback = !('closedBy' in HTMLDialogElement.prototype);
     const handleBackdropClick = (event: MouseEvent) => {
-      if (event.target !== dialog) return;
+      if (latest.closedby !== 'any' || event.target !== dialog) return;
       const rect = dialog.getBoundingClientRect();
       const inside = rect.top <= event.clientY && event.clientY <= rect.top + rect.height &&
         rect.left <= event.clientX && event.clientX <= rect.left + rect.width;

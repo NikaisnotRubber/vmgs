@@ -1,4 +1,5 @@
-import { effect, signal } from 'hono/jsx/signal';
+import { computed, effect, signal } from 'hono/jsx/signal';
+import type { ReadonlySignal } from 'hono/jsx/signal';
 import { bindCheck, bindInput, bindSelect, useStableRef } from '../signals.ts';
 import { activePanel, displayValues, errorMessage, rpc, unwrap } from '../store.ts';
 import { bindTableSelection } from '../table-selection.ts';
@@ -105,13 +106,23 @@ interface ListProps {
 
 function InventoryTable({ rows, focus, compare, open, scale }: ListProps & { scale: number }) {
   const headers = ['VM 主機名稱', '職系', '可訪問人數', '上限', '使用率', '負載', '掃描', ...(focus ? ['共用人數', '重疊率'] : []), '關聯圖'];
-  const tableRef = bindTableSelection(() => rows.map(({ hostname, capacity: c, scan_status, shared_count, similarity, host_key }) => [
-    hostname, jobLabel(c), String(c.access_count), String(c.user_limit), percent.format(c.ratio), loadLabel(c),
-    displayValues[scan_status] ?? scan_status, ...(focus ? (focus === host_key ? ['基準', '基準'] : [String(shared_count), percent.format(similarity)]) : []), '',
-  ]));
+  const rowsSig = signal(rows);
+  rowsSig.value = rows;
+  const focusSig = signal(focus);
+  focusSig.value = focus;
+  const tableRef = bindTableSelection(() => {
+    const activeFocus = focusSig.value;
+    return rowsSig.value.map(({ hostname, capacity: c, scan_status, shared_count, similarity, host_key }) => [
+      hostname, jobLabel(c), String(c.access_count), String(c.user_limit), percent.format(c.ratio), loadLabel(c),
+      displayValues[scan_status] ?? scan_status,
+      ...(activeFocus ? (activeFocus === host_key ? ['基準', '基準'] : [String(shared_count), percent.format(similarity)]) : []),
+      '',
+    ]);
+  });
   return (
     <div class="table-region vm-table" role="region" aria-label="VM 盤點清單" tabIndex={0}>
-      <table ref={tableRef}>
+      <table ref={tableRef} class="flat-table">
+        <caption class="sr-only">VM 盤點清單</caption>
         <thead><tr>{headers.map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>
           {rows.map(({ host_key, hostname, scan_status, capacity: c, shared_count, similarity }) => (
@@ -138,37 +149,57 @@ function InventoryTable({ rows, focus, compare, open, scale }: ListProps & { sca
 }
 
 function InventoryList({ rows, focus, compare, open }: ListProps) {
+  const rowsSig = signal(rows);
+  rowsSig.value = rows;
   const keyword = signal('');
   const overloaded = signal(false);
   const page = signal(1);
   const pageSize = 100;
-  const filter = keyword.value.trim().toLowerCase();
-  const visible = rows.filter(row => (!overloaded.value || row.capacity.state === 'overloaded') &&
-    (!filter || [row.hostname, row.host_key, row.capacity.job].some(value => value?.toLowerCase().includes(filter))));
+
+  const visibleSig = computed(() => {
+    const filter = keyword.value.trim().toLowerCase();
+    const onlyOverloaded = overloaded.value;
+    return rowsSig.value.filter(row =>
+      (!onlyOverloaded || row.capacity.state === 'overloaded') &&
+      (!filter || [row.hostname, row.host_key, row.capacity.job].some(value => value?.toLowerCase().includes(filter))),
+    );
+  });
+  const scaleSig = computed(() => rowsSig.value.reduce((max, row) => Math.max(max, row.capacity.ratio), 1.25));
+
+  const visible = visibleSig.value;
   const maxPage = Math.ceil(visible.length / pageSize);
-  const scale = rows.reduce((max, row) => Math.max(max, row.capacity.ratio), 1.25);
-  const current = visible.slice((page.value - 1) * pageSize, page.value * pageSize);
+  const safePage = maxPage > 0 ? Math.min(page.value, maxPage) : 1;
+  const current = visible.slice((safePage - 1) * pageSize, safePage * pageSize);
+
   return (
     <>
-      <search class="actions vm-filters" onInput={() => page.value = 1}>
+      <search class="actions vm-filters" onInput={() => { page.value = 1; }}>
         <label for="vm-filter">篩選清單</label>
         <input id="vm-filter" type="search" placeholder="主機名稱或職系" {...bindInput(keyword)} />
         <label><input type="checkbox" {...bindCheck(overloaded)} /> 只看超載</label>
         <span class="muted-text">{visible.length} 台 · 依{focus ? '重疊率' : '使用率'}排序</span>
         {maxPage > 1 && <>
-          <button type="button" class="btn btn-secondary btn-sm" disabled={page.value <= 1} onClick={() => page.value--}>上一頁</button>
-          <span class="page-indicator mono">{page.value} / {maxPage}</span>
-          <button type="button" class="btn btn-secondary btn-sm" disabled={page.value >= maxPage} onClick={() => page.value++}>下一頁</button>
+          <button type="button" class="btn btn-secondary btn-sm" disabled={safePage <= 1} onClick={() => { page.value = safePage - 1; }}>上一頁</button>
+          <span class="page-indicator mono">{safePage} / {maxPage}</span>
+          <button type="button" class="btn btn-secondary btn-sm" disabled={safePage >= maxPage} onClick={() => { page.value = safePage + 1; }}>下一頁</button>
         </>}
       </search>
       {current.length
-        ? <InventoryTable key={page.value + ':' + filter + ':' + overloaded.value} rows={current} scale={scale} focus={focus} compare={compare} open={open} />
+        ? <InventoryTable rows={current} scale={scaleSig.value} focus={focus} compare={compare} open={open} />
         : <p role="status">沒有符合篩選條件的 VM。</p>}
     </>
   );
 }
 
-export function Inventory({ dataset, open }: { dataset: string; open: SelectVm }) {
+export function Inventory({
+  dataset,
+  limitRevision,
+  open,
+}: {
+  dataset: string;
+  limitRevision?: ReadonlySignal<number>;
+  open: SelectVm;
+}) {
   const focus = signal('');
   const refresh = signal(0);
   const [heading, setHeading] = useStableRef<HTMLHeadingElement>();
@@ -182,6 +213,7 @@ export function Inventory({ dataset, open }: { dataset: string; open: SelectVm }
   effect(() => {
     if (activePanel.value !== 'server' || !dataset) return;
     void refresh.value;
+    void limitRevision?.value;
     const controller = new AbortController();
     const query = { dataset, focus: focus.value || undefined };
     result.value = { kind: 'loading' };
@@ -215,7 +247,7 @@ export function Inventory({ dataset, open }: { dataset: string; open: SelectVm }
           <span class="badge badge-danger">超載 {rows.filter(row => row.capacity.state === 'overloaded').length} 台</span>
           <span class="badge badge-warn">滿額 {rows.filter(row => row.capacity.state === 'full').length} 台</span>
         </>}
-        <button type="button" class="btn btn-secondary btn-sm" onClick={() => refresh.value++}>重新整理</button>
+        <button type="button" class="btn btn-secondary btn-sm" onClick={() => { refresh.value++; }}>重新整理</button>
         {focus.value && <button type="button" class="btn btn-secondary btn-sm" onClick={() => compare('')}>結束比對</button>}
       </div>
       <p class="muted-text">可訪問人數只計入同時符合 Policy 和 Windows 授權的帳號，每台各自去重。掃描不完整時，人數可能偏低。</p>
