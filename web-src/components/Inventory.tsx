@@ -1,6 +1,6 @@
-import { computed, effect, signal } from 'hono/jsx/signal';
+import { computed, signal } from 'hono/jsx/signal';
 import type { ReadonlySignal } from 'hono/jsx/signal';
-import { bindCheck, bindInput, bindSelect, useStableRef } from '../signals.ts';
+import { bindCheck, bindInput, bindSelect, useAbortEffect, useStableRef } from '../signals.ts';
 import { rpc, unwrap } from '../api.ts';
 import { displayValues, errorMessage } from '../format.ts';
 import { activePanel } from '../state/session.ts';
@@ -108,19 +108,14 @@ interface ListProps {
 
 function InventoryTable({ rows, focus, compare, open, scale }: ListProps & { scale: number }) {
   const headers = ['VM 主機名稱', '職系', '可訪問人數', '上限', '使用率', '負載', '掃描', ...(focus ? ['共用人數', '重疊率'] : []), '關聯圖'];
-  const rowsSig = signal(rows);
-  rowsSig.value = rows;
-  const focusSig = signal(focus);
-  focusSig.value = focus;
-  const tableRef = bindTableSelection(() => {
-    const activeFocus = focusSig.value;
-    return rowsSig.value.map(({ hostname, capacity: c, scan_status, shared_count, similarity, host_key }) => [
+  const tableRef = bindTableSelection(() =>
+    rows.map(({ hostname, capacity: c, scan_status, shared_count, similarity, host_key }) => [
       hostname, jobLabel(c), String(c.access_count), String(c.user_limit), percent.format(c.ratio), loadLabel(c),
       displayValues[scan_status] ?? scan_status,
-      ...(activeFocus ? (activeFocus === host_key ? ['基準', '基準'] : [String(shared_count), percent.format(similarity)]) : []),
+      ...(focus ? (focus === host_key ? ['基準', '基準'] : [String(shared_count), percent.format(similarity)]) : []),
       '',
-    ]);
-  });
+    ]),
+  );
   return (
     <div class="table-region vm-table" role="region" aria-label="VM 盤點清單" tabIndex={0}>
       <table ref={tableRef} class="flat-table">
@@ -151,8 +146,6 @@ function InventoryTable({ rows, focus, compare, open, scale }: ListProps & { sca
 }
 
 function InventoryList({ rows, focus, compare, open }: ListProps) {
-  const rowsSig = signal(rows);
-  rowsSig.value = rows;
   const keyword = signal('');
   const overloaded = signal(false);
   const page = signal(1);
@@ -161,12 +154,12 @@ function InventoryList({ rows, focus, compare, open }: ListProps) {
   const visibleSig = computed(() => {
     const filter = keyword.value.trim().toLowerCase();
     const onlyOverloaded = overloaded.value;
-    return rowsSig.value.filter(row =>
+    return rows.filter(row =>
       (!onlyOverloaded || row.capacity.state === 'overloaded') &&
       (!filter || [row.hostname, row.host_key, row.capacity.job].some(value => value?.toLowerCase().includes(filter))),
     );
   });
-  const scaleSig = computed(() => rowsSig.value.reduce((max, row) => Math.max(max, row.capacity.ratio), 1.25));
+  const scaleSig = computed(() => rows.reduce((max, row) => Math.max(max, row.capacity.ratio), 1.25));
 
   const visible = visibleSig.value;
   const maxPage = Math.ceil(visible.length / pageSize);
@@ -212,24 +205,22 @@ export function Inventory({
   >({ kind: 'loading' });
   const hosts = signal<Pick<InventoryRow, 'host_key' | 'hostname'>[]>([]);
 
-  effect(() => {
+  useAbortEffect(abortSignal => {
     if (activePanel.value !== 'server' || !dataset) return;
     void refresh.value;
     void limitRevision?.value;
-    const controller = new AbortController();
     const query = { dataset, focus: focus.value || undefined };
     result.value = { kind: 'loading' };
-    void unwrap(rpc.api.server.inventory.$get({ query }, { init: { signal: controller.signal } }), '盤點失敗')
+    void unwrap(rpc.api.server.inventory.$get({ query }, { init: { signal: abortSignal } }), '盤點失敗')
       .then(({ rows }) => {
-        if (controller.signal.aborted) return;
+        if (abortSignal.aborted) return;
         // 同一份已發布快照的主機固定，切換比對基準時保留選單和鍵盤焦點。
         if (!hosts.peek().length) hosts.value = rows.toSorted((a, b) => a.host_key.localeCompare(b.host_key));
         result.value = { kind: 'ready', rows };
       })
       .catch(reason => {
-        if (!controller.signal.aborted) result.value = { kind: 'failed', message: errorMessage(reason, '盤點失敗') };
+        if (!abortSignal.aborted) result.value = { kind: 'failed', message: errorMessage(reason, '盤點失敗') };
       });
-    return () => controller.abort();
   });
 
   function compare(key: string) {

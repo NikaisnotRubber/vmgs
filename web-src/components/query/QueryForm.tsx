@@ -9,15 +9,13 @@ import {
   columnFilters,
   exportingFormat,
   exportQuery,
-  groupField,
   includeItAdmin,
-  memberField,
   optionsOpen,
   page,
   pageSize,
-  psField,
   resetQueryForm,
   runQuery,
+  SEARCH_FIELDS,
   SNAPSHOT_FILTERS,
   toggleOptionalColumn,
   totalAccounts,
@@ -45,9 +43,7 @@ export function QueryForm() {
   const onSubmit = (event: Event) => {
     event.preventDefault();
     batch(() => {
-      commitField(memberField, true);
-      commitField(psField, true);
-      commitField(groupField, true);
+      for (const spec of SEARCH_FIELDS) commitField(spec.signal, true);
       page.value = 1;
     });
     void runQuery();
@@ -59,9 +55,15 @@ export function QueryForm() {
       <search>
         <form id="query-form" aria-labelledby="query-title" onSubmit={onSubmit}>
           <div class="search-grid">
-            <SearchField id="filter-member" label={labels.member_name} placeholder="輸入帳號（Enter／逗號新增多筆）" fieldSignal={memberField} />
-            <SearchField id="filter-ps" label={labels.ps_computer_name} placeholder="例如 VM-APP-（Enter／逗號新增）" fieldSignal={psField} />
-            <SearchField id="filter-group" label={labels.group_name} placeholder="例如 G-APP-RDP（Enter／逗號新增）" fieldSignal={groupField} />
+            {SEARCH_FIELDS.map(spec => (
+              <SearchField
+                key={spec.key}
+                id={spec.id}
+                label={labels[spec.labelKey]}
+                placeholder={spec.placeholder}
+                fieldSignal={spec.signal}
+              />
+            ))}
             <div class="field">
               <label for="filter-bg">BG</label>
               <select

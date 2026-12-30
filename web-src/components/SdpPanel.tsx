@@ -5,15 +5,15 @@ import { DataTable } from './DataTable.tsx';
 import { ReloadIcon } from './Icons.tsx';
 
 const SDP_FIELDS = ['request_id', 'account', 'bg', 'bu', 'group_name', 'hostname', 'policy_name', 'nb_hostnames', 'updated_at', 'imported_at'] as const;
+const SDP_HEADERS = [
+  '操作',
+  ...SDP_FIELDS.map(key => labels[key] || (key === 'updated_at' ? '人員更新時間' : key)),
+  'AD Name', 'FirstName', 'LastName', 'Mail',
+];
 
 export function SdpPanel() {
   const rows = sdpRows.value;
   const profiles = sdpProfiles.value;
-  const headers = [
-    '操作',
-    ...SDP_FIELDS.map(key => labels[key] || (key === 'updated_at' ? '人員更新時間' : key)),
-    'AD Name', 'FirstName', 'LastName', 'Mail',
-  ];
   const tableRows = rows.map(row => {
     const profile = profiles[row.user_key];
     return [
@@ -45,7 +45,7 @@ export function SdpPanel() {
       <div class="tables" id="sdp-data">
         <DataTable
           caption="已確認的待開通配對"
-          headers={headers}
+          headers={SDP_HEADERS}
           rows={tableRows}
           actionRender={index => (
             <button

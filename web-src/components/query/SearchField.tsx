@@ -3,7 +3,7 @@ import { mergeSearchTerms, SEARCH_TERM_DELIMITER, splitSearchTerms } from '../..
 import type { SearchFieldState } from '../../state/query.ts';
 import type { MatchMode } from '../../types.ts';
 
-export function splitInputToTags(cur: SearchFieldState, rawText: string, all = false): SearchFieldState {
+function splitInputToTags(cur: SearchFieldState, rawText: string, all = false): SearchFieldState {
   const parts = rawText.split(SEARCH_TERM_DELIMITER);
   const tail = all ? '' : (parts.pop() ?? '');
   return { ...cur, text: tail, tags: mergeSearchTerms(cur.tags, splitSearchTerms(parts.join(','))) };

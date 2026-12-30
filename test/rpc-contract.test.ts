@@ -673,3 +673,30 @@ test('directoryProfiles 以單次批次查詢與 in-flight 去重避免重複呼
     await server.stop(true);
   }
 });
+
+test('useAbortEffect aborts stale AbortSignal on reactive rerun and formatBooleanFlag preserves tri-state semantics', async () => {
+  const { useAbortEffect } = await import('../web-src/signals.ts');
+  const { formatBooleanFlag, readField } = await import('../web-src/format.ts');
+  const trigger = signal(0);
+  const seen: AbortSignal[] = [];
+  useAbortEffect(abortSignal => {
+    void trigger.value;
+    seen.push(abortSignal);
+  });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].aborted, false);
+  trigger.value = 1;
+  await Promise.resolve();
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].aborted, true);
+  assert.equal(seen[1].aborted, false);
+
+  assert.equal(formatBooleanFlag('is_admin', true), '✓');
+  assert.equal(formatBooleanFlag('is_admin', false), '');
+  assert.equal(formatBooleanFlag('is_admin', null), '未知');
+  assert.equal(formatBooleanFlag('is_leader', true), '✓');
+  assert.equal(formatBooleanFlag('is_leader', false), '');
+  assert.equal(formatBooleanFlag('is_leader', null), '');
+  assert.equal(readField({ a: 1 }, 'a'), 1);
+  assert.equal(readField({ a: 1 }, 'toString'), undefined);
+});

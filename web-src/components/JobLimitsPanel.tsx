@@ -1,5 +1,5 @@
-import { batch, computed, effect, signal } from 'hono/jsx/signal';
-import { bindInput, useStableRef } from '../signals.ts';
+import { batch, computed, signal } from 'hono/jsx/signal';
+import { bindInput, useAbortEffect, useStableRef } from '../signals.ts';
 import { rpc, unwrap } from '../api.ts';
 import { errorMessage } from '../format.ts';
 import { activePanel } from '../state/session.ts';
@@ -31,21 +31,19 @@ export function JobLimitsPanel({ onSaved }: { onSaved: () => void }) {
       : '清單包含最新已發布快照的職系與已設定的職系。也可輸入新代碼。';
   });
 
-  effect(() => {
+  useAbortEffect(abortSignal => {
     if (activePanel.value !== 'limits') return;
     void revision.value;
-    const controller = new AbortController();
-    void unwrap(rpc.api['job-limits'].$get(undefined, { init: { signal: controller.signal } })).then(result => {
-      if (!controller.signal.aborted) settings.value = result;
+    void unwrap(rpc.api['job-limits'].$get(undefined, { init: { signal: abortSignal } })).then(result => {
+      if (!abortSignal.aborted) settings.value = result;
     }).catch(error => {
-      if (!controller.signal.aborted) {
+      if (!abortSignal.aborted) {
         batch(() => {
           settings.value = null;
           message.value = errorMessage(error, '載入職系上限失敗');
         });
       }
     });
-    return () => controller.abort();
   });
 
   async function save(value: number | null) {

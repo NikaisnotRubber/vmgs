@@ -156,6 +156,15 @@ export function formatExportTimestamp(date = new Date()): string {
   return exportDatetime.format(date).replace(/\D/g, '');
 }
 
+export function readField(record: object, key: string): unknown {
+  return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
+}
+
+export function formatBooleanFlag(key: string, value: unknown): string {
+  if (key === 'is_admin' && value == null) return '未知';
+  return value === true ? '✓' : '';
+}
+
 export function cellValue(value: unknown): string {
   if (value === null || value === undefined) return '';
   return typeof value === 'object' ? JSON.stringify(value) : String(value);

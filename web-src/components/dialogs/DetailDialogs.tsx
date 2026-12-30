@@ -1,6 +1,7 @@
-import { batch, effect, signal } from 'hono/jsx/signal';
+import { batch, signal } from 'hono/jsx/signal';
 import { rpc, unwrap } from '../../api.ts';
 import { cellValue, displayValues, errorMessage, labels } from '../../format.ts';
+import { useAbortEffect } from '../../signals.ts';
 import { selectedDatasetId } from '../../state/dataset.ts';
 import { memberNamesDialogState, roleDialogState } from '../../state/dialogs.ts';
 import { DataTable } from '../DataTable.tsx';
@@ -43,7 +44,7 @@ export function MemberNamesDialog() {
   const memberNamesStatus = signal('');
   const memberNamesText = signal('');
 
-  effect(() => {
+  useAbortEffect(abortSignal => {
     const current = memberNamesDialogState.value;
     if (!current) {
       batch(() => {
@@ -52,7 +53,6 @@ export function MemberNamesDialog() {
       });
       return;
     }
-    const controller = new AbortController();
     batch(() => {
       memberNamesStatus.value = '載入中…';
       memberNamesText.value = '';
@@ -60,12 +60,12 @@ export function MemberNamesDialog() {
     void unwrap(
       rpc.api.query['name-list'].$get(
         { query: { dataset: selectedDatasetId.peek(), vm_id: current.vmId, rdp_id: current.rdpId } },
-        { init: { signal: controller.signal } },
+        { init: { signal: abortSignal } },
       ),
       '載入失敗',
     )
       .then(result => {
-        if (!controller.signal.aborted && memberNamesDialogState.peek()) {
+        if (!abortSignal.aborted && memberNamesDialogState.peek()) {
           batch(() => {
             memberNamesText.value = result.value;
             memberNamesStatus.value = '';
@@ -73,11 +73,10 @@ export function MemberNamesDialog() {
         }
       })
       .catch(error => {
-        if (!controller.signal.aborted && memberNamesDialogState.peek()) {
+        if (!abortSignal.aborted && memberNamesDialogState.peek()) {
           memberNamesStatus.value = errorMessage(error, '載入失敗');
         }
       });
-    return () => controller.abort();
   });
 
   const req = memberNamesDialogState.value;

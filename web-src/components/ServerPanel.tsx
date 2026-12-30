@@ -1,4 +1,4 @@
-import { batch, effect, signal } from 'hono/jsx/signal';
+import { batch, signal } from 'hono/jsx/signal';
 import type { ReadonlySignal } from 'hono/jsx/signal';
 import { bindInput, bindSelect } from '../signals.ts';
 import { rpc, unwrap } from '../api.ts';
@@ -9,7 +9,7 @@ import { canEditStatus } from '../state/session.ts';
 import type { GrantRecord, ServerDetailResponse, VmRole, VmRoleAssignment } from '../types.ts';
 import { DetailTable } from './DataTable.tsx';
 import { CapacitySummary, Inventory } from './Inventory.tsx';
-import { runDatasetQuery } from './panel-utils.ts';
+import { useDatasetQuery } from './panel-utils.ts';
 
 function syncGrantRoleFlags(
   grants: readonly GrantRecord[],
@@ -31,23 +31,15 @@ const roleLabels = { leader: '班長', deputy: '副班長' } satisfies Record<Vm
 export function ServerPanel({ limitRevision }: { limitRevision: ReadonlySignal<number> }) {
   const inventory = signal(false);
   const serverKey = signal('');
-  const serverStatus = signal('');
-  const serverBusy = signal(false);
-  const serverData = signal<ServerDetailResponse | null>(null);
   const roleAccount = signal('');
   const roleKind = signal<VmRole>('leader');
   const roleBusy = signal(false);
   const roleMessage = signal('');
-
-  effect(() => {
-    void datasetResetSeq.value;
-    batch(() => {
-      serverStatus.value = '';
-      serverData.value = null;
-      roleAccount.value = '';
-      roleMessage.value = '';
-    });
+  const query = useDatasetQuery<ServerDetailResponse>(() => {
+    roleAccount.value = '';
+    roleMessage.value = '';
   });
+  const { busy: serverBusy, status: serverStatus, data: serverData } = query;
 
   const onSubmit = (event: Event) => {
     event.preventDefault();
@@ -61,8 +53,7 @@ export function ServerPanel({ limitRevision }: { limitRevision: ReadonlySignal<n
       inventory.value = false;
       roleMessage.value = '';
     });
-    void runDatasetQuery(
-      { busy: serverBusy, status: serverStatus, data: serverData },
+    void query.run(
       '查詢失敗',
       async (dataset, isCurrent) => {
         const data = await unwrap(rpc.api.server.$get({ query: { dataset, key } }), '查詢失敗');

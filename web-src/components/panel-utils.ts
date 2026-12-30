@@ -1,4 +1,4 @@
-import { batch } from 'hono/jsx/signal';
+import { batch, effect, signal } from 'hono/jsx/signal';
 import type { Signal } from 'hono/jsx/signal';
 import { errorMessage } from '../format.ts';
 import { datasetResetSeq, selectedDatasetId } from '../state/dataset.ts';
@@ -26,4 +26,28 @@ export async function runDatasetQuery<T>(
   } finally {
     state.busy.value = false;
   }
+}
+
+/** 建立與快照生命週期綁定的面板查詢狀態，切換快照時自動重置結果與狀態文字。 */
+export function useDatasetQuery<T>(onReset?: () => void) {
+  const busy = signal(false);
+  const status = signal('');
+  const data = signal<T | null>(null);
+
+  effect(() => {
+    void datasetResetSeq.value;
+    batch(() => {
+      status.value = '';
+      data.value = null;
+      onReset?.();
+    });
+  });
+
+  const run = (
+    fallbackError: string,
+    work: (dataset: string, isCurrent: () => boolean) => Promise<void>,
+    onStart?: () => void,
+  ) => runDatasetQuery({ busy, status, data }, fallbackError, work, onStart);
+
+  return { busy, status, data, run };
 }

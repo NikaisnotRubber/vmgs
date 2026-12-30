@@ -93,7 +93,7 @@ export function unwrap<T extends ClientResponse<unknown>>(call: Promise<T>, fall
   });
 }
 
-export async function readResponseError(response: Response, fallback: string): Promise<string> {
+export async function readResponseError(response: Pick<Response, 'json' | 'status'>, fallback: string): Promise<string> {
   const data: unknown = await response.json().catch(() => null);
   return responseError(data, fallback, response.status);
 }

@@ -157,19 +157,16 @@ function SummaryStrip() {
     <div class="summary-strip">
       <div class="shell summary-strip-inner">
         <dl class="summary top-summary" id="top-summary">
-          {SUMMARY_PILLS.map(pill => {
-            if (pill.key === 'authorized_users' && summary.authorized_users === undefined) return null;
-            return (
-              <div
-                key={pill.key}
-                class={pill.className ? `pill ${pill.className}` : 'pill'}
-                title={pill.tooltip?.(summary)}
-              >
-                <dt>{pill.label}</dt>
-                <dd class="mono">{formatCount(summary[pill.key])}</dd>
-              </div>
-            );
-          })}
+          {SUMMARY_PILLS.map(pill => (
+            <div
+              key={pill.key}
+              class={pill.className ? `pill ${pill.className}` : 'pill'}
+              title={pill.tooltip?.(summary)}
+            >
+              <dt>{pill.label}</dt>
+              <dd class="mono">{formatCount(summary[pill.key])}</dd>
+            </div>
+          ))}
           {sdpCount !== null && (
             <div class="pill pill-warn">
               <dt>SDP 申請（未開通）</dt>

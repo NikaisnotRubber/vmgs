@@ -1,11 +1,10 @@
-import { batch, effect, signal } from 'hono/jsx/signal';
+import { batch, signal } from 'hono/jsx/signal';
 import { bindSelect } from '../signals.ts';
 import { rpc, unwrap } from '../api.ts';
 import { formatCount } from '../format.ts';
-import { datasetResetSeq } from '../state/dataset.ts';
 import type { ReportRowByType, ReportType } from '../types.ts';
 import { DetailTable } from './DataTable.tsx';
-import { runDatasetQuery } from './panel-utils.ts';
+import { useDatasetQuery } from './panel-utils.ts';
 
 type ReportResult = { [K in ReportType]: { type: K; rows: ReportRowByType[K][] } }[ReportType];
 
@@ -28,23 +27,13 @@ async function fetchReport(type: ReportType, dataset: string): Promise<ReportRes
 
 export function ReportsPanel() {
   const reportType = signal<ReportType>('orphans');
-  const reportStatus = signal('');
-  const reportBusy = signal(false);
-  const reportResult = signal<ReportResult | null>(null);
-
-  effect(() => {
-    void datasetResetSeq.value;
-    batch(() => {
-      reportStatus.value = '';
-      reportResult.value = null;
-    });
-  });
+  const query = useDatasetQuery<ReportResult>();
+  const { busy: reportBusy, status: reportStatus, data: reportResult } = query;
 
   const onSubmit = (event: Event) => {
     event.preventDefault();
     const type = reportType.peek();
-    void runDatasetQuery(
-      { busy: reportBusy, status: reportStatus, data: reportResult },
+    void query.run(
       '產生報表失敗',
       async (dataset, isCurrent) => {
         const result = await fetchReport(type, dataset);

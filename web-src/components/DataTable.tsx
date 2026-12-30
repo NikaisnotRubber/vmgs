@@ -1,5 +1,5 @@
 import { bindTableSelection } from '../table-selection.ts';
-import { badgeTone, booleanFlagKeys, cellValue, displayValues, labels } from '../format.ts';
+import { badgeTone, booleanFlagKeys, cellValue, displayValues, formatBooleanFlag, labels, readField } from '../format.ts';
 
 const BADGE_KEYS = new Set(['target_match_status', 'policy_match_status', 'status']);
 const TRANSLATED_DETAIL_KEYS = new Set(['object_class', 'principal_kind', 'target_match_status', 'policy_match_status']);
@@ -93,10 +93,6 @@ export function DataTable({ caption, headers, rows, rawKeys, rawRows, actionRend
   );
 }
 
-function readField(record: object, key: string): unknown {
-  return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
-}
-
 export function DetailTable({ caption, keys, records }: { caption: string; keys: string[]; records: readonly object[] }) {
   const headers = keys.map(key => labels[key] ?? key);
   const rawRows: (string | undefined)[][] = [];
@@ -105,8 +101,7 @@ export function DetailTable({ caption, keys, records }: { caption: string; keys:
     const displayRow = keys.map(key => {
       const raw = readField(row, key);
       rawRow.push(typeof raw === 'string' ? raw : undefined);
-      if (key === 'is_admin' && raw == null) return '未知';
-      if (booleanFlagKeys.has(key)) return raw === true ? '✓' : '';
+      if (booleanFlagKeys.has(key)) return formatBooleanFlag(key, raw);
       if (TRANSLATED_DETAIL_KEYS.has(key) && typeof raw === 'string') return displayValues[raw] ?? raw;
       return cellValue(raw);
     });

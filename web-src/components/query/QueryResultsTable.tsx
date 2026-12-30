@@ -8,8 +8,10 @@ import {
   displayValues,
   filterableKeys,
   fmt,
+  formatBooleanFlag,
   labels,
   monoKeys,
+  readField,
 } from '../../format.ts';
 import { selectedDatasetId } from '../../state/dataset.ts';
 import {
@@ -120,10 +122,6 @@ interface GroupedRowModel {
   cellTexts: string[];
 }
 
-function readField(record: object, key: string): unknown {
-  return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
-}
-
 function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: GroupedRowModel[]; copyRows: string[][] } {
   const rows: GroupedRowModel[] = [];
   const copyRows: string[][] = [];
@@ -161,8 +159,10 @@ function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: 
         if (k === 'ps_computer_name') return vmDisplay;
         if (k === 'imported_at') return [...new Set(rels.map(item => fmt(item.imported_at)).filter(Boolean))].join(', ');
         if (booleanFlagKeys.has(k)) {
-          if (rels.some(r => readField(r, k) === true)) return '✓';
-          return k === 'is_admin' && rels.some(r => r.is_admin == null) ? '未知' : '';
+          const aggregated = rels.some(r => readField(r, k) === true)
+            ? true
+            : (k === 'is_admin' && rels.some(r => r.is_admin == null) ? null : false);
+          return formatBooleanFlag(k, aggregated);
         }
         return combined(k);
       });

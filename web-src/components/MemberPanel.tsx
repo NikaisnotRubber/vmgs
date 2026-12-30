@@ -1,35 +1,25 @@
-import { batch, effect, signal } from 'hono/jsx/signal';
+import { batch, signal } from 'hono/jsx/signal';
 import { bindInput } from '../signals.ts';
 import { rpc, unwrap } from '../api.ts';
 import { grantKeys } from '../format.ts';
-import { datasetResetSeq } from '../state/dataset.ts';
 import { localOperations, profileEnabled } from '../state/session.ts';
 import type { MemberDetailResponse } from '../types.ts';
 import { DetailTable } from './DataTable.tsx';
-import { runDatasetQuery } from './panel-utils.ts';
+import { useDatasetQuery } from './panel-utils.ts';
 
 export function MemberPanel() {
   const memberKey = signal('');
-  const memberStatus = signal('');
   const memberProfileStatus = signal('');
-  const memberBusy = signal(false);
-  const memberData = signal<MemberDetailResponse | null>(null);
-
-  effect(() => {
-    void datasetResetSeq.value;
-    batch(() => {
-      memberStatus.value = '';
-      memberProfileStatus.value = '';
-      memberData.value = null;
-    });
+  const query = useDatasetQuery<MemberDetailResponse>(() => {
+    memberProfileStatus.value = '';
   });
+  const { busy: memberBusy, status: memberStatus, data: memberData } = query;
 
   const onSubmit = (event: Event) => {
     event.preventDefault();
     const key = memberKey.peek().trim();
     if (!key) return;
-    void runDatasetQuery(
-      { busy: memberBusy, status: memberStatus, data: memberData },
+    void query.run(
       '查詢失敗',
       async (dataset, isCurrent) => {
         const data = await unwrap(rpc.api.member.$get({ query: { dataset, key } }), '查詢失敗');

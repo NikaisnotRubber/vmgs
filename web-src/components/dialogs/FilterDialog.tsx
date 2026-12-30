@@ -1,7 +1,7 @@
-import { batch, computed, effect, signal } from 'hono/jsx/signal';
+import { batch, computed, signal } from 'hono/jsx/signal';
 import { rpc, unwrap } from '../../api.ts';
 import { errorMessage, labels } from '../../format.ts';
-import { bindInput, useIndeterminate } from '../../signals.ts';
+import { bindInput, useAbortEffect, useIndeterminate } from '../../signals.ts';
 import { filterDialogColumn } from '../../state/dialogs.ts';
 import { buildQueryRecord, columnFilters, page, runQuery } from '../../state/query.ts';
 import type { FilterValue } from '../../types.ts';
@@ -21,7 +21,7 @@ export function FilterDialog() {
   });
   const selectAllRef = useIndeterminate(indeterminateSig);
 
-  effect(() => {
+  useAbortEffect(abortSignal => {
     const activeCol = filterDialogColumn.value;
     if (!activeCol) {
       batch(() => {
@@ -33,7 +33,6 @@ export function FilterDialog() {
       });
       return;
     }
-    const controller = new AbortController();
     batch(() => {
       filterSearch.value = '';
       filterCandidates.value = [];
@@ -43,9 +42,9 @@ export function FilterDialog() {
       filterMode.value = columnFilters.peek()[activeCol] && 'include' in columnFilters.peek()[activeCol] ? 'include' : 'exclude';
     });
     const query = { ...buildQueryRecord(), column: activeCol };
-    void unwrap(rpc.api.query.values.$get({ query }, { init: { signal: controller.signal } }), '載入失敗')
+    void unwrap(rpc.api.query.values.$get({ query }, { init: { signal: abortSignal } }), '載入失敗')
       .then(data => {
-        if (controller.signal.aborted || filterDialogColumn.peek() !== activeCol) return;
+        if (abortSignal.aborted || filterDialogColumn.peek() !== activeCol) return;
         const prev = columnFilters.peek()[activeCol];
         const selected = new Set(data.values.filter(v =>
           prev && 'include' in prev ? prev.include.includes(v) : !(prev && 'exclude' in prev && prev.exclude.includes(v)),
@@ -58,14 +57,13 @@ export function FilterDialog() {
         });
       })
       .catch(error => {
-        if (!controller.signal.aborted && filterDialogColumn.peek() === activeCol) {
+        if (!abortSignal.aborted && filterDialogColumn.peek() === activeCol) {
           batch(() => {
             filterStatus.value = errorMessage(error, '載入失敗');
             filterLoading.value = false;
           });
         }
       });
-    return () => controller.abort();
   });
 
   const col = filterDialogColumn.value;

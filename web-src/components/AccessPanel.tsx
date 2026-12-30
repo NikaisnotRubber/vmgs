@@ -1,11 +1,10 @@
-import { batch, computed, effect, signal } from 'hono/jsx/signal';
-import { bindInput, bindSelect, useDialogController } from '../signals.ts';
+import { batch, computed, signal } from 'hono/jsx/signal';
+import { bindInput, bindSelect, useAbortEffect } from '../signals.ts';
 import { rpc, unwrap } from '../api.ts';
 import { accessLabels, errorMessage } from '../format.ts';
 import { activePanel, sessionStatus } from '../state/session.ts';
 import type { AccessMember, AccessOverview, AccessRole } from '../types.ts';
-
-export { accessLabels };
+import { ModalDialog } from './dialogs/ModalDialog.tsx';
 
 interface PendingAccessChange {
   readonly domain: string;
@@ -45,46 +44,36 @@ export function AccessPanel() {
     return isLocked.value ? '不可變更部署管理員或自己的權限。' : '目前權限為 ' + accessLabels[currentRole.value];
   });
 
-  const confirmOpen = computed(() => pendingChange.value !== null);
-  const confirmDialogRef = useDialogController(
-    confirmOpen,
-    () => { if (!saving.peek()) pendingChange.value = null; },
-    'closerequest',
-  );
-
-  effect(() => {
+  useAbortEffect(abortSignal => {
     if (activePanel.value !== 'access') return;
     void refresh.value;
-    const controller = new AbortController();
-    void unwrap(rpc.api.access.$get(undefined, { init: { signal: controller.signal } }), '無法取得權限清單')
+    void unwrap(rpc.api.access.$get(undefined, { init: { signal: abortSignal } }), '無法取得權限清單')
       .then(result => {
-        if (!controller.signal.aborted) overview.value = result;
+        if (!abortSignal.aborted) overview.value = result;
       })
       .catch(error => {
-        if (!controller.signal.aborted) message.value = errorMessage(error, '無法取得權限清單');
+        if (!abortSignal.aborted) message.value = errorMessage(error, '無法取得權限清單');
       });
-    return () => controller.abort();
   });
 
-  effect(() => {
+  useAbortEffect(abortSignal => {
     if (activePanel.value !== 'access') return;
     const prefix = username.value.trim();
     if (prefix) message.value = '';
-    const controller = new AbortController();
     batch(() => {
       candidates.value = [];
       suggestionError.value = '';
     });
     const timer = setTimeout(() => {
       void unwrap(
-        rpc.api.access.candidates.$get({ query: { prefix } }, { init: { signal: controller.signal } }),
+        rpc.api.access.candidates.$get({ query: { prefix } }, { init: { signal: abortSignal } }),
       ).then(result => {
-        if (!controller.signal.aborted) candidates.value = result.usernames;
+        if (!abortSignal.aborted) candidates.value = result.usernames;
       }).catch(() => {
-        if (!controller.signal.aborted) suggestionError.value = '無法取得建議帳號，請手動輸入。';
+        if (!abortSignal.aborted) suggestionError.value = '無法取得建議帳號，請手動輸入。';
       });
     }, 200);
-    return () => { clearTimeout(timer); controller.abort(); };
+    abortSignal.addEventListener('abort', () => clearTimeout(timer), { once: true });
   });
 
   function select(member: AccessMember) {
@@ -140,6 +129,9 @@ export function AccessPanel() {
   const data = overview.value;
   const self = sessionStatus.value?.username?.toLowerCase();
   const pending = pendingChange.value;
+  const closeConfirm = () => {
+    if (!saving.peek()) pendingChange.value = null;
+  };
 
   return (
     <section id="access" class="card" aria-labelledby="access-title">
@@ -191,14 +183,15 @@ export function AccessPanel() {
           </table>
         </div>
       )}
-      <dialog
+      <ModalDialog
         id="access-confirm-dialog"
+        titleId="access-confirm-title"
+        title="確認變更權限"
+        open={pending !== null}
         closedby="closerequest"
-        aria-labelledby="access-confirm-title"
-        ref={confirmDialogRef}
-        onCancel={(event: Event) => { if (saving.peek()) event.preventDefault(); }}
+        onClose={closeConfirm}
+        isBusy={() => saving.peek()}
       >
-        <h2 id="access-confirm-title">確認變更權限</h2>
         {pending && (
           <p>
             確認將 <span class="mono">{`${pending.domain}\\${pending.key}`}</span> 的權限從{' '}
@@ -207,10 +200,10 @@ export function AccessPanel() {
           </p>
         )}
         <div class="actions dialog-actions">
-          <button type="button" class="btn btn-secondary" disabled={saving} onClick={() => { pendingChange.value = null; }}>取消</button>
+          <button type="button" class="btn btn-secondary" autofocus disabled={saving} onClick={closeConfirm}>取消</button>
           <button type="button" class="btn btn-primary" disabled={saving} onClick={() => void confirmSave()}>確認變更</button>
         </div>
-      </dialog>
+      </ModalDialog>
     </section>
   );
 }

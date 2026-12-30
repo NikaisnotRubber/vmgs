@@ -58,6 +58,15 @@ export function useIndeterminate(indeterminate: ReadonlySignal<boolean>): (el: H
   return setRef;
 }
 
+/** 綁定元件作用域的 AbortController effect，依賴變動或元件卸載時自動中止先前的非同步作業。 */
+export function useAbortEffect(fn: (signal: AbortSignal) => void): void {
+  effect(() => {
+    const controller = new AbortController();
+    fn(controller.signal);
+    return () => controller.abort();
+  });
+}
+
 let topLayerExitSupported: boolean | null = null;
 
 function supportsTopLayerExit(): boolean {
@@ -69,10 +78,16 @@ function supportsTopLayerExit(): boolean {
   return topLayerExitSupported;
 }
 
+function isOutsideDialog(event: PointerEvent, dialog: HTMLDialogElement): boolean {
+  const rect = dialog.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX > rect.right ||
+    event.clientY < rect.top || event.clientY > rect.bottom;
+}
+
 /**
  * 宣告式 `<dialog>` 控制器：
  * - 透過穩定 ref 與 `effect` 同步 `showModal()` / `close()` 與 `close` / `cancel` 事件
- * - 內建 `isBusy` 關閉鎖定與舊版瀏覽器 backdrop 點擊關閉回退
+ * - 內建 `isBusy` 關閉鎖定與舊版瀏覽器 backdrop 指標按下／放開皆在外部才關閉的回退（避免選字拖曳誤關）
  * - 若瀏覽器不支援 `overlay` + `transition-behavior: allow-discrete`，改以 `data-closing` 搭配 `getAnimations()` 完成退場轉場
  */
 export function useDialogController(
@@ -138,25 +153,34 @@ export function useDialogController(
     };
     const handleClose = () => {
       dialog.removeAttribute('data-closing');
+      dialog.returnValue = '';
       latest.onClose();
     };
     dialog.addEventListener('cancel', handleCancel);
     dialog.addEventListener('close', handleClose);
 
     const needsBackdropFallback = !('closedBy' in HTMLDialogElement.prototype);
-    const handleBackdropClick = (event: MouseEvent) => {
-      if (latest.closedby !== 'any' || event.target !== dialog || latest.isBusy?.()) return;
-      const rect = dialog.getBoundingClientRect();
-      const inside = rect.top <= event.clientY && event.clientY <= rect.top + rect.height &&
-        rect.left <= event.clientX && event.clientX <= rect.left + rect.width;
-      if (!inside) beginAnimatedClose(dialog, 'cancel');
+    let pressedOutside = false;
+    const handlePointerDown = (event: PointerEvent) => {
+      pressedOutside = latest.closedby === 'any' && !latest.isBusy?.() && isOutsideDialog(event, dialog);
     };
-    if (needsBackdropFallback) dialog.addEventListener('click', handleBackdropClick);
+    const handlePointerUp = (event: PointerEvent) => {
+      const dismiss = pressedOutside && latest.closedby === 'any' && !latest.isBusy?.() && isOutsideDialog(event, dialog);
+      pressedOutside = false;
+      if (dismiss) beginAnimatedClose(dialog, 'cancel');
+    };
+    if (needsBackdropFallback) {
+      dialog.addEventListener('pointerdown', handlePointerDown);
+      dialog.addEventListener('pointerup', handlePointerUp);
+    }
 
     return () => {
       dialog.removeEventListener('cancel', handleCancel);
       dialog.removeEventListener('close', handleClose);
-      if (needsBackdropFallback) dialog.removeEventListener('click', handleBackdropClick);
+      if (needsBackdropFallback) {
+        dialog.removeEventListener('pointerdown', handlePointerDown);
+        dialog.removeEventListener('pointerup', handlePointerUp);
+      }
     };
   });
 

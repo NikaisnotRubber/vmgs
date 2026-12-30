@@ -23,16 +23,22 @@ export interface SearchFieldState {
 
 const emptySearchField = (): SearchFieldState => ({ text: '', mode: 'like', tags: [] });
 
-export const memberField = signal<SearchFieldState>(emptySearchField());
-export const psField = signal<SearchFieldState>(emptySearchField());
-export const groupField = signal<SearchFieldState>(emptySearchField());
+const memberField = signal<SearchFieldState>(emptySearchField());
+const psField = signal<SearchFieldState>(emptySearchField());
+const groupField = signal<SearchFieldState>(emptySearchField());
 export const bgFilter = signal<BgOption | ''>('');
 
-export const objectClass = signal('');
-export const principalSource = signal('ActiveDirectory');
-export const accessPolicyType = signal('Remote Desktop Access');
-export const policyMatchStatus = signal('mixed');
-export const targetMatchStatus = signal('matched_exact');
+export const SEARCH_FIELDS = [
+  { key: 'member', id: 'filter-member', labelKey: 'member_name', placeholder: '輸入帳號（Enter／逗號新增多筆）', signal: memberField },
+  { key: 'ps', id: 'filter-ps', labelKey: 'ps_computer_name', placeholder: '例如 VM-APP-（Enter／逗號新增）', signal: psField },
+  { key: 'group', id: 'filter-group', labelKey: 'group_name', placeholder: '例如 G-APP-RDP（Enter／逗號新增）', signal: groupField },
+] as const;
+
+const objectClass = signal('');
+const principalSource = signal('ActiveDirectory');
+const accessPolicyType = signal('Remote Desktop Access');
+const policyMatchStatus = signal('mixed');
+const targetMatchStatus = signal('matched_exact');
 export const pageSize = signal('25');
 export const includeItAdmin = signal(false);
 export const optionsOpen = signal(false);
@@ -111,8 +117,8 @@ export const exportingFormat = signal<'csv' | 'xlsx' | null>(null);
 
 export const activeFilterCount = computed(() => {
   let count = Object.keys(columnFilters.value).length;
-  for (const field of [memberField, psField, groupField]) {
-    if (field.value.text.trim() || field.value.tags.length) count++;
+  for (const spec of SEARCH_FIELDS) {
+    if (spec.signal.value.text.trim() || spec.signal.value.tags.length) count++;
   }
   if (bgFilter.value) count++;
   if (source.value !== 'sdp') {
@@ -134,9 +140,7 @@ export function enqueueProfileLookup<T>(work: () => Promise<T>): Promise<T> {
 }
 
 function resetSearchFields() {
-  memberField.value = emptySearchField();
-  psField.value = emptySearchField();
-  groupField.value = emptySearchField();
+  for (const spec of SEARCH_FIELDS) spec.signal.value = emptySearchField();
   bgFilter.value = '';
 }
 
@@ -171,14 +175,12 @@ onDatasetLoadError(message => {
 export function buildQueryRecord(): Record<string, string> {
   const query: Record<string, string> = {};
   if (selectedDatasetId.value) query.dataset = selectedDatasetId.value;
-  const addSearch = (key: string, field: SearchFieldState) => {
+  for (const spec of SEARCH_FIELDS) {
+    const field = spec.signal.value;
     const terms = mergeSearchTerms(field.tags, splitSearchTerms(field.text));
-    if (terms.length) query[key] = terms.join(',');
-    query[key + '_mode'] = field.mode;
-  };
-  addSearch('member', memberField.value);
-  addSearch('ps', psField.value);
-  addSearch('group', groupField.value);
+    if (terms.length) query[spec.key] = terms.join(',');
+    query[spec.key + '_mode'] = field.mode;
+  }
   if (bgFilter.value) query.bg = bgFilter.value;
   query.source = source.value;
   if (source.value !== 'sdp') {
@@ -233,7 +235,7 @@ export async function exportQuery(format: 'csv' | 'xlsx') {
       ? await rpc.api['export.csv'].$get({ query })
       : await rpc.api['export.xlsx'].$get({ query });
     if (!response.ok) {
-      const message = await readResponseError(response as unknown as Response, '匯出失敗');
+      const message = await readResponseError(response, '匯出失敗');
       sessionSignal?.throwIfAborted();
       throw new Error(message);
     }
