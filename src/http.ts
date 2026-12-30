@@ -2,7 +2,6 @@ import { Hono } from 'hono';
 import { compress } from 'hono/compress';
 import { secureHeaders } from 'hono/secure-headers';
 import type { Pool } from 'pg';
-import { createExportBatchFormatter } from './export.ts';
 import { createAdminApp } from './http/admin.ts';
 import { createAssetsApp } from './http/assets.ts';
 import { createAuthApp } from './http/auth.ts';
@@ -13,7 +12,7 @@ import { createIntegrationApp } from './integration/app.ts';
 import { InvalidRequest } from './schemas.ts';
 import { Conflict } from './sdp.ts';
 
-export { createExportBatchFormatter };
+const isIntegrationPath = (path: string) => path === '/api/v1' || path.startsWith('/api/v1/');
 
 const PUBLIC_API_PATHS: ReadonlySet<string> = new Set([
   '/api/health',
@@ -59,7 +58,7 @@ export function createApp(pool: Pool, options: HttpOptions) {
   // 壓縮 JSON 與 CSV 響應；略過已壓縮的 XLSX 匯出。
   const compressor = compress();
   base.use('/api/*', defineMiddleware(async (c, next) => {
-    c.header('Cache-Control', 'no-store');
+    if (!isIntegrationPath(c.req.path)) c.header('Cache-Control', 'no-store');
     if (c.req.path === '/api/export.xlsx') {
       await next();
       return;
@@ -82,7 +81,7 @@ export function createApp(pool: Pool, options: HttpOptions) {
 
   // 拒絕 GUI 與舊 API 上非 GET／POST 的 HTTP 方法。
   base.use('*', defineMiddleware(async (c, next) => {
-    if (c.req.path.startsWith('/api/v1')) return next();
+    if (isIntegrationPath(c.req.path)) return next();
     if (c.req.raw.method !== 'GET' && c.req.raw.method !== 'POST') {
       c.header('Allow', 'GET, POST');
       return c.json({ error: '不支援此方法' }, 405);
@@ -94,7 +93,7 @@ export function createApp(pool: Pool, options: HttpOptions) {
   }));
 
   base.use('/api/*', defineMiddleware(async (c, next) => {
-    if (c.req.path.startsWith('/api/v1')) return next();
+    if (isIntegrationPath(c.req.path)) return next();
     if (collection && c.req.raw.method === 'POST' && !sameOrigin(c.req.raw, origin)) {
       return c.json({ error: '請透過設定的服務網址操作' }, 403);
     }

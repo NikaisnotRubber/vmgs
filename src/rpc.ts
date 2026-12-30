@@ -1,10 +1,8 @@
 import { resolve4 } from 'node:dns/promises';
 import { isIPv4 } from 'node:net';
-import { assertSambaCredentials, rpcPasswordMaxBytes, runSambaCommand, SAMBA_ERROR_STATUS_RE } from './samba.ts';
+import { assertSambaCredentials, runSambaCommand, SAMBA_ERROR_STATUS_RE } from './samba.ts';
 import { accountKey } from './zentera.ts';
 import type { Account } from './zentera.ts';
-
-export { rpcPasswordMaxBytes, SAMBA_ERROR_STATUS_RE };
 
 const sidShape = 'S-\\d+(?:-\\d+){2,}';
 const ALIAS_SID_PATTERN = new RegExp('^\\s*sid:\\s*\\[\\s*(' + sidShape + ')\\s*\\]\\s*$', 'i');
@@ -212,7 +210,7 @@ export class RdpCollector {
     const seen = new Set<string>();
     const queued = new Set([group.sid]);
     const pending = [{ sid: group.sid, type: group.type }];
-    for (let cursor = 0; cursor < pending.length; cursor++) {
+    expand: for (let cursor = 0; cursor < pending.length; cursor++) {
       const { sid, type } = pending[cursor];
       if (seen.has(sid)) continue;
       if (seen.size >= 300 || users.size >= 20_000 || Date.now() >= server.timeout) {
@@ -242,7 +240,7 @@ export class RdpCollector {
             const user = scopedUser(server, member);
             if (users.size >= 20_000 && !users.has(user.accountKey)) {
               issues.push('GROUP_LIMIT ' + group.sid);
-              break;
+              break expand;
             }
             users.set(user.accountKey, user);
           } catch {

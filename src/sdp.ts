@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { syncResult, taipeiDateString } from './ad-group.ts';
-import type { AdGroupSyncResult } from './ad-group.ts';
-import { withAdvisoryLock, withTransaction } from './db.ts';
+import type { AdGroupSyncResult, UpdateUserStatusResponse } from './api-contract.ts';
+import { ADVISORY_LOCKS, withAdvisoryLock, withTransaction } from './db.ts';
 import {
   AD_NAME_PATTERN,
   InvalidRequest,
@@ -12,6 +12,7 @@ import {
   userStatusInputSchema,
 } from './schemas.ts';
 import type { AccountStatus, ParsedLoaDate, SdpEditFields } from './schemas.ts';
+import { mergeSearchTerms } from './search-shared.ts';
 import { accountKey, hostKey } from './zentera.ts';
 
 export class Conflict extends Error {}
@@ -52,10 +53,6 @@ function normalizedFields(
   if (!sameAccount && !AD_NAME_PATTERN.test(namespace)) throw new InvalidRequest('無效的 AD 網域');
   const key = parsed.vm.toLowerCase() === original.hostname.toLowerCase() ? original.host_key : hostKey(parsed.vm, suffix);
   if (!key) throw new InvalidRequest('無效的 VM Hostname');
-  const unique = new Map<string, string>();
-  for (const name of parsed.nb_hostnames) {
-    if (!unique.has(name.toLowerCase())) unique.set(name.toLowerCase(), name);
-  }
   return {
     account: parsed.account,
     userKey: sameAccount ? original.user_key : accountKey(namespace, parsed.account),
@@ -65,13 +62,13 @@ function normalizedFields(
     key,
     policy: parsed.policy_name,
     group: parsed.group_name,
-    names: [...unique.values()],
+    names: mergeSearchTerms([], parsed.nb_hostnames),
   };
 }
 
 async function sdpTransaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>, lockSdp = false) {
   try {
-    return await withTransaction(pool, work, lockSdp ? { advisoryXactLock: [154213, 3] } : undefined);
+    return await withTransaction(pool, work, lockSdp ? { advisoryXactLock: ADVISORY_LOCKS.SDP_EDIT } : undefined);
   } catch (error) {
     if (typeof error === 'object' && error && 'code' in error && error.code === '23505') {
       throw new Conflict('此工單配對已存在，請重新載入');
@@ -128,10 +125,9 @@ export async function editRequest(pool: Pool, snapshot: string, edit: unknown, r
   }, true);
 }
 
-/** 新快照或增量同步僅擷取最後一次已確認來源，跨 BG 歧義則保持空值；支援同一即時快照重複整理。 */
+/** 新快照或增量同步僅擷取最後一次已確認來源，跨 BG 歧義則保持空值；僅異動差異列以避免無異動重寫。 */
 export async function captureSnapshotUsers(db: PoolClient, snapshot: string) {
   await db.query(`INSERT INTO explorer_user (user_key) SELECT account_key FROM users WHERE snapshot_id=$1 ON CONFLICT DO NOTHING`, [snapshot]);
-  await db.query(`DELETE FROM snapshot_user_sdp WHERE snapshot_id=$1`, [snapshot]);
   await db.query(`WITH source AS (SELECT snapshot_id FROM (
       SELECT snapshot_id,confirmed_at FROM sdp_import_state
       UNION ALL SELECT snapshot_id,max(imported_at) FROM v_sdp_request WHERE NOT EXISTS (SELECT 1 FROM sdp_import_state) GROUP BY snapshot_id
@@ -139,26 +135,36 @@ export async function captureSnapshotUsers(db: PoolClient, snapshot: string) {
     requests AS (SELECT r.snapshot_id, r.user_key, min(r.bg) AS bg,
         CASE WHEN count(DISTINCT r.bu)=1 THEN nullif(min(r.bu),'') END AS bu,
         array_agg(DISTINCT r.request_id ORDER BY r.request_id) request_ids
-      FROM sdp_request r JOIN source USING (snapshot_id) GROUP BY r.snapshot_id,r.user_key HAVING count(DISTINCT r.bg)=1)
+      FROM sdp_request r JOIN source USING (snapshot_id) GROUP BY r.snapshot_id,r.user_key HAVING count(DISTINCT r.bg)=1),
+    desired AS (
+      SELECT dst.snapshot_id, dst.account_key AS user_key, r.request_ids AS sdp_request_ids,
+             u.updated_at AS sdp_updated_at, u.nb_hostnames, nullif(r.bg,'') AS source_bg, r.bu AS source_bu
+      FROM requests r JOIN sdp_user u USING (snapshot_id,user_key,bg)
+      JOIN users dst ON dst.snapshot_id=$1 AND dst.account_key=r.user_key
+    ),
+    deleted AS (
+      DELETE FROM snapshot_user_sdp cur
+      WHERE cur.snapshot_id=$1
+        AND NOT EXISTS (SELECT 1 FROM desired d WHERE d.user_key = cur.user_key)
+    )
     INSERT INTO snapshot_user_sdp (snapshot_id,user_key,sdp_request_ids,sdp_updated_at,nb_hostnames,source_bg,source_bu)
-    SELECT dst.snapshot_id,dst.account_key,r.request_ids,u.updated_at,u.nb_hostnames,nullif(r.bg,''),r.bu
-    FROM requests r JOIN sdp_user u USING (snapshot_id,user_key,bg)
-    JOIN users dst ON dst.snapshot_id=$1 AND dst.account_key=r.user_key
+    SELECT snapshot_id,user_key,sdp_request_ids,sdp_updated_at,nb_hostnames,source_bg,source_bu
+    FROM desired
     ON CONFLICT (snapshot_id, user_key) DO UPDATE SET
       sdp_request_ids = excluded.sdp_request_ids,
       sdp_updated_at = excluded.sdp_updated_at,
       nb_hostnames = excluded.nb_hostnames,
       source_bg = excluded.source_bg,
-      source_bu = excluded.source_bu`, [snapshot]);
+      source_bu = excluded.source_bu
+    WHERE (snapshot_user_sdp.sdp_request_ids, snapshot_user_sdp.sdp_updated_at, snapshot_user_sdp.nb_hostnames, snapshot_user_sdp.source_bg, snapshot_user_sdp.source_bu)
+       IS DISTINCT FROM
+          (excluded.sdp_request_ids, excluded.sdp_updated_at, excluded.nb_hostnames, excluded.source_bg, excluded.source_bu)`, [snapshot]);
 }
-
-export type { AccountStatus } from './schemas.ts';
 
 export function formatDateOnly(value: Date | string | null | undefined): string | null {
   if (value == null) return null;
   if (typeof value === 'string') {
-    const trimmed = value.trim();
-    const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+    const match = value.trim().match(/^(\d{4}-\d{2}-\d{2})/);
     return match ? match[1] : null;
   }
   if (!Number.isFinite(value.getTime())) return null;
@@ -170,7 +176,7 @@ export function parseLoaDate(raw: unknown, label = 'LOA 日期'): ParsedLoaDate 
   return parseOrThrow(loaDateInputSchema(label), raw, `請輸入有效的 ${label}（YYYY-MM-DD）`);
 }
 
-export interface UpdateUserStatusOptions {
+interface UpdateUserStatusOptions {
   readonly loaStartDate?: unknown;
   readonly onDeactivate?: (userKey: string) => Promise<AdGroupSyncResult>;
   readonly onActivate?: (userKey: string, groups: readonly string[]) => Promise<AdGroupSyncResult>;
@@ -178,13 +184,23 @@ export interface UpdateUserStatusOptions {
   readonly now?: Date;
 }
 
-export interface UpdateUserStatusResult {
-  readonly ok: true;
-  readonly status: AccountStatus;
-  readonly loa_start_date: string | null;
-  readonly loa_end_date: string | null;
-  readonly version: number;
-  readonly ad_sync: AdGroupSyncResult | null;
+async function mergeRemovedAdGroups(
+  pool: Pool,
+  userKey: string,
+  changedGroups: readonly string[],
+  expectedVersion: number,
+  appliedDate: string | null,
+) {
+  return pool.query<{ version: number }>(
+    `UPDATE explorer_user
+     SET removed_ad_groups=${MERGE_REMOVED_GROUPS_EXPR},
+         loa_start_applied_date=COALESCE($4::date, loa_start_applied_date),
+         version=version+1,
+         updated_at=clock_timestamp()
+     WHERE user_key=$1 AND version=$3 AND status IN ('Inactive', 'Pending')
+     RETURNING version`,
+    [userKey, [...changedGroups], expectedVersion, appliedDate],
+  );
 }
 
 /**
@@ -201,7 +217,7 @@ export async function updateUserStatus(
   expected: unknown,
   loaEndDateRaw: unknown,
   options?: UpdateUserStatusOptions,
-): Promise<UpdateUserStatusResult> {
+): Promise<UpdateUserStatusResponse> {
   const {
     account: key,
     status: nextStatus,
@@ -224,9 +240,9 @@ export async function updateUserStatus(
     await db.query('INSERT INTO explorer_user (user_key) VALUES ($1) ON CONFLICT DO NOTHING', [key]);
     const { rows } = await db.query<{
       status: AccountStatus;
-      loa_start_date: string | Date | null;
-      loa_end_date: string | Date | null;
-      loa_start_applied_date: string | Date | null;
+      loa_start_date: string | null;
+      loa_end_date: string | null;
+      loa_start_applied_date: string | null;
       removed_ad_groups: readonly string[];
       version: number;
     }>(
@@ -337,16 +353,7 @@ export async function updateUserStatus(
         (adSync.status === 'completed' || adSync.status === 'noop');
       if (adSync.changedGroups.length > 0 || shouldMarkApplied) {
         const appliedDate = shouldMarkApplied ? committed.loa_start_date : null;
-        const merged = await pool.query<{ version: number }>(
-          `UPDATE explorer_user
-           SET removed_ad_groups=${MERGE_REMOVED_GROUPS_EXPR},
-               loa_start_applied_date=COALESCE($4::date, loa_start_applied_date),
-               version=version+1,
-               updated_at=clock_timestamp()
-           WHERE user_key=$1 AND version=$3 AND status IN ('Inactive', 'Pending')
-           RETURNING version`,
-          [key, [...adSync.changedGroups], committed.version, appliedDate],
-        );
+        const merged = await mergeRemovedAdGroups(pool, key, adSync.changedGroups, committed.version, appliedDate);
         if (merged.rows[0]) finalVersion = merged.rows[0].version;
       }
     } catch {
@@ -366,21 +373,61 @@ export async function updateUserStatus(
   };
 }
 
-export interface DueReinstatementRow {
+interface DueUserRow {
   readonly user_key: string;
   readonly status: AccountStatus;
-  readonly loa_end_date: string | Date;
+  readonly loa_start_date?: string;
+  readonly loa_end_date?: string;
   readonly removed_ad_groups: readonly string[];
   readonly version: number;
 }
 
-export interface ReinstatementRunSummary {
+interface DueBatchResult {
   readonly locked: boolean;
   readonly candidates: number;
-  readonly reinstated: number;
+  readonly succeeded: number;
   readonly skippedConflict: number;
   readonly failed: number;
   readonly results: readonly { readonly userKey: string; readonly sync: AdGroupSyncResult; readonly updated: boolean }[];
+}
+
+async function runDueUserBatch(
+  pool: Pool,
+  lockKey: readonly [number, number],
+  selectSql: string,
+  today: string,
+  syncRow: (row: DueUserRow) => Promise<AdGroupSyncResult>,
+  onSuccess: (row: DueUserRow, sync: AdGroupSyncResult) => Promise<boolean>,
+  onFailure?: (row: DueUserRow, sync: AdGroupSyncResult) => Promise<void>,
+): Promise<DueBatchResult> {
+  return withAdvisoryLock<DueBatchResult>(
+    pool,
+    lockKey,
+    async () => {
+      const { rows } = await pool.query<DueUserRow>(selectSql, [today]);
+      let succeeded = 0;
+      let skippedConflict = 0;
+      let failed = 0;
+      const results: { readonly userKey: string; readonly sync: AdGroupSyncResult; readonly updated: boolean }[] = [];
+
+      for (const row of rows) {
+        const sync = await syncRow(row);
+        if (sync.status === 'failed' || sync.status === 'partial') {
+          await onFailure?.(row, sync);
+          failed++;
+          results.push({ userKey: row.user_key, sync, updated: false });
+          continue;
+        }
+        const updated = await onSuccess(row, sync);
+        if (updated) succeeded++;
+        else skippedConflict++;
+        results.push({ userKey: row.user_key, sync, updated });
+      }
+
+      return { locked: true, candidates: rows.length, succeeded, skippedConflict, failed, results };
+    },
+    () => ({ locked: false, candidates: 0, succeeded: 0, skippedConflict: 0, failed: 0, results: [] }),
+  );
 }
 
 /** 掃描台北日期 loa_end_date <= 今天 的停用／待處理帳號，執行 AD 群組恢復並以樂觀鎖切回 Active。 */
@@ -389,100 +436,47 @@ export async function reinstateDueUsers(
   restoreAdUser: (userKey: string, groups: readonly string[]) => Promise<AdGroupSyncResult>,
   defaultGroups: readonly string[],
   now = new Date(),
-): Promise<ReinstatementRunSummary> {
-  const today = taipeiDateString(now);
-  return withAdvisoryLock<ReinstatementRunSummary>(
+) {
+  const { succeeded: reinstated, ...rest } = await runDueUserBatch(
     pool,
-    [154213, 4],
-    async () => {
-      const { rows } = await pool.query<DueReinstatementRow>(
-        `SELECT user_key, status, loa_end_date::text AS loa_end_date, removed_ad_groups, version
-         FROM explorer_user
-         WHERE status IN ('Inactive', 'Pending')
-           AND loa_end_date IS NOT NULL
-           AND loa_end_date <= $1::date
-         ORDER BY loa_end_date ASC, user_key ASC`,
-        [today],
-      );
-
-      let reinstated = 0;
-      let skippedConflict = 0;
-      let failed = 0;
-      const results: { readonly userKey: string; readonly sync: AdGroupSyncResult; readonly updated: boolean }[] = [];
-
-      for (const row of rows) {
-        const targetGroups = row.removed_ad_groups.length > 0 ? row.removed_ad_groups : defaultGroups;
-        let sync: AdGroupSyncResult;
-        try {
-          sync = await restoreAdUser(row.user_key, targetGroups);
-        } catch {
-          sync = syncResult(
-            'add',
-            'failed',
-            row.user_key,
-            'AD 群組恢復時發生未預期錯誤，將於下次排程重試',
-            { failedGroups: [...targetGroups] },
-          );
-        }
-
-        if (sync.status === 'failed' || sync.status === 'partial') {
-          failed++;
-          results.push({ userKey: row.user_key, sync, updated: false });
-          continue;
-        }
-
-        const updated = await pool.query(
-          `UPDATE explorer_user
-           SET status='Active',
-               loa_start_date=NULL,
-               loa_end_date=NULL,
-               loa_start_applied_date=NULL,
-               removed_ad_groups='{}'::text[],
-               version=version+1,
-               updated_at=clock_timestamp()
-           WHERE user_key=$1
-             AND version=$2
-             AND status IN ('Inactive', 'Pending')
-           RETURNING user_key`,
-          [row.user_key, row.version],
-        );
-        if (updated.rowCount) {
-          reinstated++;
-          results.push({ userKey: row.user_key, sync, updated: true });
-        } else {
-          skippedConflict++;
-          results.push({ userKey: row.user_key, sync, updated: false });
-        }
+    ADVISORY_LOCKS.LOA_REINSTATE,
+    `SELECT user_key, status, loa_end_date::text AS loa_end_date, removed_ad_groups, version
+     FROM explorer_user
+     WHERE status IN ('Inactive', 'Pending')
+       AND loa_end_date IS NOT NULL
+       AND loa_end_date <= $1::date
+     ORDER BY loa_end_date ASC, user_key ASC`,
+    taipeiDateString(now),
+    async row => {
+      const targetGroups = row.removed_ad_groups.length > 0 ? row.removed_ad_groups : defaultGroups;
+      try {
+        return await restoreAdUser(row.user_key, targetGroups);
+      } catch {
+        return syncResult('add', 'failed', row.user_key, 'AD 群組恢復時發生未預期錯誤，將於下次排程重試', {
+          failedGroups: [...targetGroups],
+        });
       }
-
-      return {
-        locked: true,
-        candidates: rows.length,
-        reinstated,
-        skippedConflict,
-        failed,
-        results,
-      };
     },
-    () => ({ locked: false, candidates: 0, reinstated: 0, skippedConflict: 0, failed: 0, results: [] }),
+    async row => {
+      const updated = await pool.query(
+        `UPDATE explorer_user
+         SET status='Active',
+             loa_start_date=NULL,
+             loa_end_date=NULL,
+             loa_start_applied_date=NULL,
+             removed_ad_groups='{}'::text[],
+             version=version+1,
+             updated_at=clock_timestamp()
+         WHERE user_key=$1
+           AND version=$2
+           AND status IN ('Inactive', 'Pending')
+         RETURNING user_key`,
+        [row.user_key, row.version],
+      );
+      return Boolean(updated.rowCount);
+    },
   );
-}
-
-export interface DueDeactivationRow {
-  readonly user_key: string;
-  readonly status: AccountStatus;
-  readonly loa_start_date: string | Date;
-  readonly removed_ad_groups: readonly string[];
-  readonly version: number;
-}
-
-export interface DeactivationRunSummary {
-  readonly locked: boolean;
-  readonly candidates: number;
-  readonly deactivated: number;
-  readonly skippedConflict: number;
-  readonly failed: number;
-  readonly results: readonly { readonly userKey: string; readonly sync: AdGroupSyncResult; readonly updated: boolean }[];
+  return { ...rest, reinstated };
 }
 
 /** 掃描台北日期 loa_start_date <= 今天（且尚未套用、LOA 尚未到期）的停用／待處理帳號，執行 AD 群組移除。 */
@@ -490,86 +484,35 @@ export async function deactivateDueUsers(
   pool: Pool,
   removeAdUser: (userKey: string) => Promise<AdGroupSyncResult>,
   now = new Date(),
-): Promise<DeactivationRunSummary> {
-  const today = taipeiDateString(now);
-  return withAdvisoryLock<DeactivationRunSummary>(
+) {
+  const { succeeded: deactivated, ...rest } = await runDueUserBatch(
     pool,
-    [154213, 5],
-    async () => {
-      const { rows } = await pool.query<DueDeactivationRow>(
-        `SELECT user_key, status, loa_start_date::text AS loa_start_date, removed_ad_groups, version
-         FROM explorer_user
-         WHERE status IN ('Inactive', 'Pending')
-           AND loa_start_date IS NOT NULL
-           AND loa_start_date <= $1::date
-           AND (loa_start_applied_date IS NULL OR loa_start_applied_date < loa_start_date)
-           AND (loa_end_date IS NULL OR loa_end_date > $1::date)
-         ORDER BY loa_start_date ASC, user_key ASC`,
-        [today],
-      );
-
-      let deactivated = 0;
-      let skippedConflict = 0;
-      let failed = 0;
-      const results: { readonly userKey: string; readonly sync: AdGroupSyncResult; readonly updated: boolean }[] = [];
-
-      for (const row of rows) {
-        let sync: AdGroupSyncResult;
-        try {
-          sync = await removeAdUser(row.user_key);
-        } catch {
-          sync = syncResult('remove', 'failed', row.user_key, 'AD 群組移除時發生未預期錯誤，將於下次排程重試');
-        }
-
-        const appliedDate = formatDateOnly(row.loa_start_date);
-        if (sync.status === 'failed' || sync.status === 'partial') {
-          if (sync.changedGroups.length > 0) {
-            await pool.query(
-              `UPDATE explorer_user
-               SET removed_ad_groups=${MERGE_REMOVED_GROUPS_EXPR},
-                   version=version+1,
-                   updated_at=clock_timestamp()
-               WHERE user_key=$1
-                 AND version=$3
-                 AND status IN ('Inactive', 'Pending')`,
-              [row.user_key, [...sync.changedGroups], row.version],
-            );
-          }
-          failed++;
-          results.push({ userKey: row.user_key, sync, updated: false });
-          continue;
-        }
-
-        const updated = await pool.query(
-          `UPDATE explorer_user
-           SET removed_ad_groups=${MERGE_REMOVED_GROUPS_EXPR},
-               loa_start_applied_date=$4::date,
-               version=version+1,
-               updated_at=clock_timestamp()
-           WHERE user_key=$1
-             AND version=$3
-             AND status IN ('Inactive', 'Pending')
-           RETURNING user_key`,
-          [row.user_key, [...sync.changedGroups], row.version, appliedDate],
-        );
-        if (updated.rowCount) {
-          deactivated++;
-          results.push({ userKey: row.user_key, sync, updated: true });
-        } else {
-          skippedConflict++;
-          results.push({ userKey: row.user_key, sync, updated: false });
-        }
+    ADVISORY_LOCKS.LOA_DEACTIVATE,
+    `SELECT user_key, status, loa_start_date::text AS loa_start_date, removed_ad_groups, version
+     FROM explorer_user
+     WHERE status IN ('Inactive', 'Pending')
+       AND loa_start_date IS NOT NULL
+       AND loa_start_date <= $1::date
+       AND (loa_start_applied_date IS NULL OR loa_start_applied_date < loa_start_date)
+       AND (loa_end_date IS NULL OR loa_end_date > $1::date)
+     ORDER BY loa_start_date ASC, user_key ASC`,
+    taipeiDateString(now),
+    async row => {
+      try {
+        return await removeAdUser(row.user_key);
+      } catch {
+        return syncResult('remove', 'failed', row.user_key, 'AD 群組移除時發生未預期錯誤，將於下次排程重試');
       }
-
-      return {
-        locked: true,
-        candidates: rows.length,
-        deactivated,
-        skippedConflict,
-        failed,
-        results,
-      };
     },
-    () => ({ locked: false, candidates: 0, deactivated: 0, skippedConflict: 0, failed: 0, results: [] }),
+    async (row, sync) => {
+      const updated = await mergeRemovedAdGroups(pool, row.user_key, sync.changedGroups, row.version, formatDateOnly(row.loa_start_date));
+      return Boolean(updated.rowCount);
+    },
+    async (row, sync) => {
+      if (sync.changedGroups.length > 0) {
+        await mergeRemovedAdGroups(pool, row.user_key, sync.changedGroups, row.version, null);
+      }
+    },
   );
+  return { ...rest, deactivated };
 }

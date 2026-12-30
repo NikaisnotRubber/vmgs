@@ -119,10 +119,10 @@ export function readInventory(rows: Row[], suffix: string, statusField = '', onl
     const vmId = id(item.endServerId);
     const hostname = field(item.hostname);
     const key = hostKey(hostname, suffix);
-    const rawStatus = item[statusField];
-    const status = typeof rawStatus === 'boolean' || typeof rawStatus === 'number'
-      ? String(rawStatus) : field(rawStatus).toLowerCase();
     if (statusField) {
+      const rawStatus = item[statusField];
+      const status = typeof rawStatus === 'boolean' || typeof rawStatus === 'number'
+        ? String(rawStatus) : field(rawStatus).toLowerCase();
       if (status === offlineValue) {
         offline++;
         continue;

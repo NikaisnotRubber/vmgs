@@ -1,5 +1,6 @@
+import { MAX_BIGINT } from '../schemas.ts';
 import { accountKey as sourceAccountKey, hostKey } from '../zentera.ts';
-import type { AccountKey, GrantLookupsBody, HostKey } from './schemas.ts';
+import type { GrantLookupsBody } from './schemas.ts';
 
 export class ArgumentError extends Error {
   readonly field: string;
@@ -9,30 +10,31 @@ export class ArgumentError extends Error {
   }
 }
 
-export function accountKey(value: string, domain: string, field: string): AccountKey {
+export function accountKey(value: string, domain: string, field: string): string {
   const parts = value.split('\\');
   const namespace = parts.length === 1 ? domain : parts[0];
   const name = parts.length === 1 ? parts[0] : parts[1];
   try {
     if (parts.length > 2 || !/^(?:[a-z0-9_.-]+|local:[a-z0-9-]+)$/i.test(namespace)) throw new Error();
-    return sourceAccountKey(namespace, name) as AccountKey;
+    return sourceAccountKey(namespace, name);
   } catch {
     throw new ArgumentError(field, '請指定有效的完整帳號或已設定網域的短帳號');
   }
 }
 
-export function normalizedHost(value: string, suffix: string, field: string): HostKey {
+export function normalizedHost(value: string, suffix: string, field: string): string {
   const host = hostKey(value, suffix);
   if (!host) throw new ArgumentError(field, '無效的主機名稱');
-  return host as HostKey;
+  return host;
 }
 
 const DATASET_NAME_RE = /^snapshot-([1-9]\d{0,18})$/;
 
-/** 解析 `snapshot-<id>` 名稱並回傳快照 ID；格式無效回傳 null。 */
+/** 解析 `snapshot-<id>` 名稱並回傳快照 ID；格式無效或超出 BIGINT 上限時回傳 null。 */
 export function parseDatasetName(name: string): string | null {
   const match = DATASET_NAME_RE.exec(name);
-  return match ? match[1] : null;
+  if (!match || BigInt(match[1]) > MAX_BIGINT) return null;
+  return match[1];
 }
 
 export type Normalization = { domain: string; dnsSuffix: string };

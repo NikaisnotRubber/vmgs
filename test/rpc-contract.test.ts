@@ -9,7 +9,8 @@ import { Pool } from 'pg';
 import { database, migrate } from '../src/db.ts';
 import { Sessions } from '../src/session.ts';
 import type { GuiApiApp, GuiApiSchema } from '../src/api-contract.ts';
-import { createApp, createExportBatchFormatter } from '../src/http.ts';
+import { createExportBatchFormatter } from '../src/export.ts';
+import { createApp } from '../src/http.ts';
 import type { AppType } from '../src/http.ts';
 import { source } from '../web-src/state/dataset.ts';
 import { localOperations, showLogin } from '../web-src/state/session.ts';
@@ -23,12 +24,31 @@ void _assertNoMissingRoutes;
 
 // 路徑存在仍可能發生方法、請求或回應欄位漂移。雙向核對成功契約，容許後端額外的錯誤回應。
 type Matches<A, B> = [A, B] extends [B, A] ? true : never;
-type RolePost = '/api/server/roles' | '/api/access' | '/api/job-limits';
+type TypedPost =
+  | '/api/server/roles'
+  | '/api/access'
+  | '/api/job-limits'
+  | '/api/snapshot/users'
+  | '/api/sdp/users'
+  | '/api/sdp/requests/edit';
 type PostContracts = {
-  [Path in RolePost]: Matches<Extract<BackendSchema[Path]['$post'], { status: 200 }>, GuiApiSchema[Path]['$post']>;
+  [Path in TypedPost]: Matches<Extract<BackendSchema[Path]['$post'], { status: 200 }>, GuiApiSchema[Path]['$post']>;
 };
-const _roleContracts: PostContracts = { '/api/server/roles': true, '/api/access': true, '/api/job-limits': true };
-void _roleContracts;
+const _postContracts: PostContracts = {
+  '/api/server/roles': true,
+  '/api/access': true,
+  '/api/job-limits': true,
+  '/api/snapshot/users': true,
+  '/api/sdp/users': true,
+  '/api/sdp/requests/edit': true,
+};
+void _postContracts;
+// `/api/snapshot/user-status` 前端必傳 6 欄，後端亦相容省略選填 LOA／expected_status。
+type UserStatusRoute = Extract<BackendSchema['/api/snapshot/user-status']['$post'], { status: 200 }>;
+const _userStatusInputCompatible: GuiApiSchema['/api/snapshot/user-status']['$post']['input'] extends UserStatusRoute['input'] ? true : never = true;
+const _userStatusOutputMatches: Matches<UserStatusRoute['output'], GuiApiSchema['/api/snapshot/user-status']['$post']['output']> = true;
+void _userStatusInputCompatible;
+void _userStatusOutputMatches;
 type AccessGet = '/api/access' | '/api/access/candidates' | '/api/job-limits' | '/api/server/inventory';
 const _accessReads: {
   [Path in AccessGet]: Matches<Extract<BackendSchema[Path]['$get'], { status: 200 }>, GuiApiSchema[Path]['$get']>;

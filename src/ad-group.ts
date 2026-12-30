@@ -3,8 +3,6 @@ import { assertSambaAddress, assertSambaCredentials, runSambaCommand, SAMBA_ERRO
 import { AD_SHORT_ACCOUNT_PATTERN } from './schemas.ts';
 import type { Credentials } from './session.ts';
 
-export type { AdGroupSyncResult };
-
 export interface NetRpcOutput {
   readonly ok: boolean;
   readonly stdout: string;

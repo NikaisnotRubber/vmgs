@@ -15,15 +15,10 @@ type CachedAsset = { body: Uint8Array<ArrayBuffer>; type: string; etag: string }
 export function createAssetsApp() {
   const assetCache = new Map<string, CachedAsset>();
 
-  async function loadAsset(pathname: string): Promise<CachedAsset | null> {
+  async function loadAsset(pathname: string, file: string, type: string): Promise<CachedAsset> {
     const cached = assetCache.get(pathname);
     if (cached) return cached;
-    const entry = assets.get(pathname);
-    if (!entry) return null;
-    const [file, type] = entry;
-    const raw = await readFile(new URL('../../web/' + file, import.meta.url));
-    const body = new Uint8Array(new ArrayBuffer(raw.byteLength));
-    body.set(raw);
+    const body = new Uint8Array(await readFile(new URL('../../web/' + file, import.meta.url)));
     const etag = '"' + createHash('sha256').update(body).digest('base64url').slice(0, 16) + '"';
     const item: CachedAsset = { body, type, etag };
     assetCache.set(pathname, item);
@@ -31,10 +26,9 @@ export function createAssetsApp() {
   }
 
   const app = new Hono<HttpEnv>();
-  for (const pathname of assets.keys()) {
+  for (const [pathname, [file, type]] of assets) {
     app.get(pathname, async c => {
-      const asset = await loadAsset(pathname);
-      if (!asset) return c.json({ error: '找不到此功能' }, 404);
+      const asset = await loadAsset(pathname, file, type);
       c.header('Cache-Control', 'no-cache');
       c.header('ETag', asset.etag);
       if (c.req.header('if-none-match') === asset.etag) return c.body(null, 304);

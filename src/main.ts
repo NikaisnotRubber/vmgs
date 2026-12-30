@@ -1,7 +1,7 @@
 import { setServers } from 'node:dns';
 import { isIPv4 } from 'node:net';
 import { addAdUser, createNetRpc, extractAdUsername, removeAdUser, syncResult, taipeiDateString } from './ad-group.ts';
-import type { AdGroupSyncResult } from './ad-group.ts';
+import type { AdGroupSyncResult } from './api-contract.ts';
 import { createAccess } from './access.ts';
 import { loadAppConfig } from './config.ts';
 import { database, integrationDatabase, migrate } from './db.ts';
@@ -133,7 +133,7 @@ async function main() {
   let loaSyncing = false;
   let lastLoaSyncDate: string | null = null;
 
-  function runLoaSync(trigger: 'startup' | 'daily' | 'schedule-assigned') {
+  function runLoaSync(trigger: 'daily' | 'schedule-assigned') {
     if (!enabled || loaSyncing) return;
     const session = sessions?.schedule();
     if (!session) return;
@@ -303,7 +303,6 @@ async function main() {
   process.once('SIGTERM', () => shutdown('SIGTERM'));
   console.log('DDP Explorer 已啟動');
   if (enabled) {
-    runLoaSync('startup');
     const tick = () => void schedule().catch(() => console.error('無法確認排程權限，本次暫停'));
     tick();
     setInterval(tick, 15_000).unref();

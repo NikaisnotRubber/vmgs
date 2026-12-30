@@ -6,8 +6,10 @@ import {
   DEFAULT_SCHEDULE_TIMEZONE,
 } from './schedule.ts';
 import type { CollectionSchedule } from './schedule.ts';
+import { plainObject } from './schemas.ts';
+import { mergeSearchTerms } from './search-shared.ts';
 
-export const DEFAULT_AD_MANAGED_GROUPS = [
+const DEFAULT_AD_MANAGED_GROUPS = [
   'DDP_HSM',
   'DDP_Altium',
   'DDP_SIMPLIS',
@@ -22,32 +24,32 @@ export const DEFAULT_AD_MANAGED_GROUPS = [
   'DDP_SVN',
 ] as const;
 
-const YamlConfigSchema = v.object({
-  collection: v.optional(v.object({
+const YamlConfigSchema = plainObject({
+  collection: v.optional(plainObject({
     enabled: v.optional(v.boolean()),
-    schedule: v.optional(v.object({
+    schedule: v.optional(plainObject({
       timezone: v.optional(v.string()),
       crons: v.optional(v.array(v.string())),
     })),
   })),
-  ad: v.optional(v.object({
+  ad: v.optional(plainObject({
     netbiosDomain: v.optional(v.string()),
     dcIp: v.optional(v.string()),
     dnsSuffix: v.optional(v.string()),
     dnsServers: v.optional(v.array(v.string())),
     managedGroups: v.optional(v.array(v.string())),
   })),
-  zentera: v.optional(v.object({
+  zentera: v.optional(plainObject({
     onlineField: v.optional(v.string()),
     onlineValue: v.optional(v.string()),
     offlineValue: v.optional(v.string()),
     caBundle: v.optional(v.string()),
     insecureTls: v.optional(v.boolean()),
   })),
-  profile: v.optional(v.object({
+  profile: v.optional(plainObject({
     userInfoUrl: v.optional(v.string()),
   })),
-  integration: v.optional(v.object({
+  integration: v.optional(plainObject({
     allowRemote: v.optional(v.boolean()),
   })),
 });
@@ -133,15 +135,8 @@ export function loadAppConfig(
   const dnsSuffix = (env.DNS_SUFFIX?.trim() || yaml.ad?.dnsSuffix?.trim() || '').toLowerCase().replace(/\.$/, '');
   const dnsServers = parseListEnv(env.DDP_DNS_SERVERS) ?? (yaml.ad?.dnsServers?.map(s => s.trim()).filter(Boolean) ?? []);
   const rawManagedGroups = parseListEnv(env.AD_MANAGED_GROUPS)
-    ?? (yaml.ad?.managedGroups !== undefined
-      ? yaml.ad.managedGroups.map(s => s.trim()).filter(Boolean)
-      : [...DEFAULT_AD_MANAGED_GROUPS]);
-  const managedGroupMap = new Map<string, string>();
-  for (const group of rawManagedGroups) {
-    const key = group.toLowerCase();
-    if (!managedGroupMap.has(key)) managedGroupMap.set(key, group);
-  }
-  const managedGroups = [...managedGroupMap.values()];
+    ?? (yaml.ad?.managedGroups !== undefined ? yaml.ad.managedGroups : [...DEFAULT_AD_MANAGED_GROUPS]);
+  const managedGroups = mergeSearchTerms([], rawManagedGroups);
 
   const onlineField = env.ZENTERA_ONLINE_FIELD?.trim() || yaml.zentera?.onlineField?.trim() || '';
   const onlineValue = (env.ZENTERA_ONLINE_VALUE?.trim() || yaml.zentera?.onlineValue?.trim() || 'online').toLowerCase();

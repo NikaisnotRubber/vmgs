@@ -23,9 +23,7 @@ export interface CollectionSchedule {
 
 function parseField(raw: string, min: number, max: number, label: string, normalize?: (v: number) => number): CronField {
   const result = new Set<number>();
-  const parts = raw.split(',');
-  if (!parts.length) throw new Error(`無效的 Cron ${label} 欄位：${raw}`);
-  for (const part of parts) {
+  for (const part of raw.split(',')) {
     if (!part) throw new Error(`無效的 Cron ${label} 欄位：${raw}`);
     const stepParts = part.split('/');
     if (stepParts.length > 2) throw new Error(`無效的 Cron ${label} 步進語法：${part}`);
@@ -63,7 +61,6 @@ function parseField(raw: string, min: number, max: number, label: string, normal
       result.add(normalize ? normalize(value) : value);
     }
   }
-  if (!result.size) throw new Error(`無效的 Cron ${label} 欄位：${raw}`);
   return result;
 }
 

@@ -1,15 +1,21 @@
 import type { ProfileData } from './api-contract.ts';
 import type { QueryClient } from './db.ts';
+import { readLimitedUtf8 } from './schemas.ts';
 
-export type Profile = ProfileData;
-type CachedProfile = { expires: number; data: Profile; fetchedAt: string; chineseName: string | null };
+type CachedProfile = { expires: number; data: ProfileData; fetchedAt: string; chineseName: string | null };
 type DirectoryLookupResult =
   | ({ status: 'ok'; cached: boolean } & CachedProfile)
   | { status: 'unverified' }
   | { status: 'unavailable' };
 
+type InFlightLookup = {
+  promise: Promise<DirectoryLookupResult>;
+  controller: AbortController;
+  waiters: number;
+};
+
 const profiles = new Map<string, CachedProfile>();
-const inFlight = new Map<string, Promise<DirectoryLookupResult>>();
+const inFlight = new Map<string, InFlightLookup>();
 let active = 0;
 const waiters: (() => void)[] = [];
 
@@ -62,16 +68,9 @@ export async function directoryProfile(
   base: URL,
   source: 'snapshot' | 'sdp' = 'snapshot',
   signal?: AbortSignal,
-): Promise<Profile | null> {
-  if (signal?.aborted) return null;
-  const userKey = normalizeDirectoryKey(name, domain);
-  if (!userKey) return null;
-  const { rows } = await pool.query<{ username: string }>(`SELECT DISTINCT ${source === 'sdp' ? 'account AS username FROM v_sdp_request' : 'username FROM v_vm_user'}
-    WHERE snapshot_id=$1 AND user_key=$2`, [snapshot, userKey]);
-  const account = rows[0]?.username;
-  if (!account) return null;
-  const result = await lookupDirectory(account, domain, base, signal);
-  return result.status === 'ok' ? { ...result.data, account } : null;
+): Promise<ProfileData | null> {
+  const batch = await directoryProfiles(pool, snapshot, [name], domain, base, source, signal);
+  return batch[name] ?? null;
 }
 
 /** 批次查詢人員目錄：以單次 PostgreSQL ANY 查詢驗證來源歸屬，並由 4 併發信號量與 in-flight 去重執行上游請求。 */
@@ -83,9 +82,9 @@ export async function directoryProfiles(
   base: URL,
   source: 'snapshot' | 'sdp' = 'snapshot',
   signal?: AbortSignal,
-): Promise<Record<string, Profile | null>> {
+): Promise<Record<string, ProfileData | null>> {
   const uniqueNames = [...new Set(names)];
-  const result: Record<string, Profile | null> = Object.fromEntries(uniqueNames.map(name => [name, null]));
+  const result: Record<string, ProfileData | null> = Object.fromEntries(uniqueNames.map(name => [name, null]));
   if (!uniqueNames.length || signal?.aborted) return result;
 
   const keyByName = new Map<string, string>();
@@ -130,19 +129,6 @@ function pruneProfileCache(now: number): void {
   }
 }
 
-function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined, fallback: T): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) return Promise.resolve(fallback);
-  return new Promise<T>(resolve => {
-    const onAbort = () => resolve(fallback);
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
-      () => { signal.removeEventListener('abort', onAbort); resolve(fallback); },
-    );
-  });
-}
-
 export async function lookupDirectory(
   account: string,
   domain: string,
@@ -158,69 +144,68 @@ export async function lookupDirectory(
   if (cached && cached.expires > now) return { status: 'ok', ...cached, cached: true };
   if (cached) profiles.delete(cacheKey);
 
-  const existing = inFlight.get(cacheKey);
-  if (existing) {
-    return raceWithSignal(existing, signal, { status: 'unavailable' });
-  }
-
-  const pending: Promise<DirectoryLookupResult> = withDirectorySlot(async (): Promise<DirectoryLookupResult> => {
-    try {
-      const timeout = AbortSignal.timeout(8_000);
-      const response = await fetch(url, { redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
-      if (!response.ok) {
-        await response.body?.cancel();
+  let entry = inFlight.get(cacheKey);
+  if (!entry) {
+    const controller = new AbortController();
+    const promise: Promise<DirectoryLookupResult> = withDirectorySlot(async (): Promise<DirectoryLookupResult> => {
+      try {
+        const response = await fetch(url, {
+          redirect: 'error',
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          return { status: 'unavailable' };
+        }
+        const text = await readLimitedUtf8(response.body, 1_000_000);
+        if (!text || !/<dl\b/i.test(text)) return { status: 'unavailable' };
+        const fields = new Map<string, string>();
+        for (const match of text.matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/gi)) {
+          const name = htmlText(match[1]);
+          const value = htmlText(match[2]);
+          if ((['帳號', 'CN', '信箱'].includes(name)) && fields.has(name) && fields.get(name) !== value) return { status: 'unverified' };
+          if (!fields.has(name)) fields.set(name, value);
+        }
+        const cn = fields.get('CN');
+        if (fields.get('帳號')?.toLowerCase() !== account.toLowerCase() || !cn) return { status: 'unverified' };
+        const data: ProfileData = {
+          account, name: cn, firstName: fields.get('FirstName') ?? fields.get('First Name') ?? '',
+          lastName: fields.get('LastName') ?? fields.get('Last Name') ?? '', email: fields.get('信箱') ?? '', department: fields.get('部門') ?? '',
+          supervisor: fields.get('主管') ?? '', bg: fields.get('BG') ?? '', bu: fields.get('BU') ?? '',
+        };
+        const doneAt = Date.now();
+        pruneProfileCache(doneAt);
+        const cachedEntry: CachedProfile = {
+          expires: doneAt + 300_000,
+          data,
+          fetchedAt: new Date(doneAt).toISOString(),
+          chineseName: fields.get('中文姓名') ?? fields.get('ChineseName') ?? null,
+        };
+        profiles.set(cacheKey, cachedEntry);
+        return { status: 'ok', ...cachedEntry, cached: false };
+      } catch {
         return { status: 'unavailable' };
       }
-      const reader = response.body?.getReader();
-      if (!reader) return { status: 'unavailable' };
-      let text = '';
-      let bytes = 0;
-      const decoder = new TextDecoder();
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          bytes += value.length;
-          if (bytes > 1_000_000) {
-            await reader.cancel();
-            return { status: 'unavailable' };
-          }
-          text += decoder.decode(value, { stream: true });
-        }
-        text += decoder.decode();
-      } finally { reader.releaseLock(); }
-      if (!/<dl\b/i.test(text)) return { status: 'unavailable' };
-      const fields = new Map<string, string>();
-      for (const match of text.matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/gi)) {
-        const name = htmlText(match[1]);
-        const value = htmlText(match[2]);
-        if ((['帳號', 'CN', '信箱'].includes(name)) && fields.has(name) && fields.get(name) !== value) return { status: 'unverified' };
-        if (!fields.has(name)) fields.set(name, value);
-      }
-      const cn = fields.get('CN');
-      if (fields.get('帳號')?.toLowerCase() !== account.toLowerCase() || !cn) return { status: 'unverified' };
-      const data: Profile = {
-        account, name: cn, firstName: fields.get('FirstName') ?? fields.get('First Name') ?? '',
-        lastName: fields.get('LastName') ?? fields.get('Last Name') ?? '', email: fields.get('信箱') ?? '', department: fields.get('部門') ?? '',
-        supervisor: fields.get('主管') ?? '', bg: fields.get('BG') ?? '', bu: fields.get('BU') ?? '',
-      };
-      const doneAt = Date.now();
-      pruneProfileCache(doneAt);
-      const entry: CachedProfile = {
-        expires: doneAt + 300_000,
-        data,
-        fetchedAt: new Date(doneAt).toISOString(),
-        chineseName: fields.get('中文姓名') ?? fields.get('ChineseName') ?? null,
-      };
-      profiles.set(cacheKey, entry);
-      return { status: 'ok', ...entry, cached: false };
-    } catch {
-      return { status: 'unavailable' };
-    }
-  }, signal)
-    .catch((): DirectoryLookupResult => ({ status: 'unavailable' }))
-    .finally(() => { inFlight.delete(cacheKey); });
+    }, controller.signal)
+      .catch((): DirectoryLookupResult => ({ status: 'unavailable' }))
+      .finally(() => { inFlight.delete(cacheKey); });
 
-  inFlight.set(cacheKey, pending);
-  return pending;
+    entry = { promise, controller, waiters: 0 };
+    inFlight.set(cacheKey, entry);
+  }
+
+  entry.waiters++;
+  if (!signal) return entry.promise;
+  return new Promise<DirectoryLookupResult>(resolve => {
+    const onAbort = () => {
+      entry.waiters--;
+      if (entry.waiters <= 0) entry.controller.abort();
+      resolve({ status: 'unavailable' });
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    entry.promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      () => { signal.removeEventListener('abort', onAbort); resolve({ status: 'unavailable' }); },
+    );
+  });
 }

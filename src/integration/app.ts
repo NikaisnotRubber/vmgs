@@ -7,6 +7,7 @@ import { matchedRoutes } from 'hono/route';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
+import type { SnapshotDiagnostics } from '../api-contract.ts';
 import type { QueryClient } from '../db.ts';
 import { LOOPBACK_PEERS } from '../schemas.ts';
 import { authenticate } from './accounts.ts';
@@ -43,7 +44,13 @@ type Env = {
   };
 };
 type Ctx = Context<Env>;
-type DatasetRow = { id: string; revision: string; finished_at: Date; status: string; diagnostics: Record<string, unknown> };
+type DatasetRow = {
+  id: string;
+  revision: string;
+  finished_at: Date;
+  status: string;
+  diagnostics: SnapshotDiagnostics & { normalization?: Partial<Normalization> };
+};
 
 const factory = createFactory<Env>();
 const { defineHandler, defineMiddleware } = factory;
@@ -398,8 +405,5 @@ export function createIntegrationApp(options: IntegrationOptions) {
       }, true),
     ));
 
-  routes.all('*', c => fail(c, 404, 'ENDPOINT_NOT_FOUND', '找不到端點'));
   return routes;
 }
-
-export type IntegrationAppType = ReturnType<typeof createIntegrationApp>;

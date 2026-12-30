@@ -2,16 +2,18 @@ import { Hono } from 'hono';
 import type { Pool } from 'pg';
 import * as v from 'valibot';
 import { syncResult } from '../ad-group.ts';
-import type { AdGroupSyncResult } from '../ad-group.ts';
+import type { AdGroupSyncResult } from '../api-contract.ts';
 import { streamCsvExport, streamXlsxExport } from '../export.ts';
 import { serverInventory } from '../inventory.ts';
 import { directoryProfile, directoryProfiles } from '../profile.ts';
 import {
-  directoryAccountsSchema,
+  directoryBatchBodySchema,
   lookupKeySchema,
   parseOrThrow,
+  sdpEditBodySchema,
   serverRoleUpdateSchema,
   snapshotIdSchema,
+  userStatusBodySchema,
 } from '../schemas.ts';
 import { editRequest, listRequests, updateUserStatus } from '../sdp.ts';
 import {
@@ -39,18 +41,26 @@ const inventoryQuery = defineMiddleware<{ in: InventoryQuery; out: InventoryQuer
 
 /** 授權查詢、摘要、報表、匯出、伺服器／成員反查、幹部指派與 SDP 申請路由。 */
 export function createExplorerApp(pool: Pool, options: HttpOptions, helpers: HttpHelpers) {
-  const { canOperate, requireLocalPost, requireStatusEdit, withSnapshotPost, withSnapshotGet } = helpers;
+  const { domain, canOperate, requireLocalPost, requireStatusEdit, withSnapshotGet } = helpers;
 
-  const handleDirectoryBatch = (source: 'snapshot' | 'sdp') => withSnapshotPost(async (c, snapshot, body) => {
-    const accounts = parseOrThrow(directoryAccountsSchema, body.accounts, '無效的人員查詢帳號');
+  const lookupBatch = (source: 'snapshot' | 'sdp') => async (
+    snapshot: string,
+    accounts: string[],
+    signal: AbortSignal,
+  ) => {
     const users = options.profile
-      ? await directoryProfiles(pool, snapshot, accounts, options.profile.domain, options.profile.url, source, c.req.raw.signal)
+      ? await directoryProfiles(pool, snapshot, accounts, options.profile.domain, options.profile.url, source, signal)
       : Object.fromEntries([...new Set(accounts)].map(account => [account, null]));
-    return c.json({ users, ttlSeconds: 300 }, 200);
-  });
+    return { users, ttlSeconds: 300 };
+  };
+  const lookupSnapshotUsers = lookupBatch('snapshot');
+  const lookupSdpUsers = lookupBatch('sdp');
 
   return new Hono<HttpEnv>()
-    .post('/api/snapshot/user-status', requireStatusEdit, withSnapshotPost(async (c, snapshot, body) => {
+    .post('/api/snapshot/user-status', requireStatusEdit, jsonInput(userStatusBodySchema, '無效的帳號狀態'), async c => {
+      const body = c.req.valid('json');
+      const snapshot = await selectedSnapshot(pool, body.dataset);
+      if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
       const session = c.get('session');
       const adGroups = options.adGroups;
       const addUser = adGroups?.addUser;
@@ -71,18 +81,25 @@ export function createExplorerApp(pool: Pool, options: HttpOptions, helpers: Htt
           defaultGroups: adGroups?.defaultGroups,
         },
       ), 200);
-    }))
-    .post('/api/sdp/requests/edit', requireLocalPost, withSnapshotPost(async (c, snapshot, body) =>
-      c.json(await editRequest(
-        pool, snapshot,
-        body.edit,
-        body.fields,
-        options.domain || options.profile?.domain || '',
-        options.dnsSuffix || '',
-      ), 200),
-    ))
-    .post('/api/snapshot/users', requireLocalPost, handleDirectoryBatch('snapshot'))
-    .post('/api/sdp/users', requireLocalPost, handleDirectoryBatch('sdp'))
+    })
+    .post('/api/sdp/requests/edit', requireLocalPost, jsonInput(sdpEditBodySchema, '無效的編輯識別資料'), async c => {
+      const body = c.req.valid('json');
+      const snapshot = await selectedSnapshot(pool, body.dataset);
+      if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
+      return c.json(await editRequest(pool, snapshot, body.edit, body.fields, domain, options.dnsSuffix || ''), 200);
+    })
+    .post('/api/snapshot/users', requireLocalPost, jsonInput(directoryBatchBodySchema), async c => {
+      const body = c.req.valid('json');
+      const snapshot = await selectedSnapshot(pool, body.dataset);
+      if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
+      return c.json(await lookupSnapshotUsers(snapshot, body.accounts, c.req.raw.signal), 200);
+    })
+    .post('/api/sdp/users', requireLocalPost, jsonInput(directoryBatchBodySchema), async c => {
+      const body = c.req.valid('json');
+      const snapshot = await selectedSnapshot(pool, body.dataset);
+      if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
+      return c.json(await lookupSdpUsers(snapshot, body.accounts, c.req.raw.signal), 200);
+    })
     .get('/api/query', withSnapshotGet(async (c, ctx) => {
       const filters = searchFilters(ctx.params);
       return c.json(await (ctx.params.get('view') === 'users'
@@ -132,7 +149,7 @@ export function createExplorerApp(pool: Pool, options: HttpOptions, helpers: Htt
       const body = c.req.valid('json');
       const snapshot = await selectedSnapshot(pool, body.dataset);
       if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
-      return c.json(await updateServerRole(pool, snapshot, body, options.domain || options.profile?.domain || ''), 200);
+      return c.json(await updateServerRole(pool, snapshot, body, domain), 200);
     })
     .get('/api/member', withSnapshotGet(async (c, ctx) =>
       c.json(await memberDetail(pool, ctx.snapshot, requireLookupKey(ctx.params)), 200),

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Pool } from 'pg';
-import type { SyncRunRow } from '../api-contract.ts';
+import type { SnapshotDiagnostics } from '../api-contract.ts';
 import { jobLimits, saveJobLimit } from '../inventory.ts';
 import { DEFAULT_SCHEDULE_CRONS, DEFAULT_SCHEDULE_TIMEZONE } from '../schedule.ts';
 import {
@@ -14,23 +14,28 @@ import {
   syncChangeTypeSchema,
   syncEntityTypeSchema,
 } from '../schemas.ts';
+import type { SqlConsoleBody } from '../schemas.ts';
 import type { SnapshotResult } from '../snapshot.ts';
-import { querySyncChanges, serializeSyncRun } from '../sync-merge.ts';
+import { querySyncChanges, serializeSyncRun, SYNC_RUN_COLUMNS } from '../sync-merge.ts';
+import type { SyncRunDbRow } from '../sync-merge.ts';
 import { defineHandler, defineMiddleware, jsonInput, localRequest, readSql } from './context.ts';
-import type { HttpEnv, HttpHelpers, HttpOptions, SnapshotRunRow } from './context.ts';
+import type { HttpEnv, HttpHelpers, HttpOptions } from './context.ts';
 
 type ManualRun = { sessionId: string; result: SnapshotResult | { status: 'RUNNING' | 'FAILED' } };
 
-type SyncRunDbRow = Omit<SyncRunRow, 'started_at' | 'finished_at' | 'scheduled_for'> & {
-  scheduled_for: Date | string | null;
-  started_at: Date | string;
-  finished_at: Date | string | null;
+type SnapshotRunRow = {
+  id: string;
+  scheduled_for: string | null;
+  started_at: Date;
+  finished_at: Date | null;
+  status: string;
+  diagnostics: SnapshotDiagnostics;
 };
 
 const syncChangesPageSchema = positiveIntParamSchema(1, 100_000);
 const syncChangesPageSizeSchema = positiveIntParamSchema(50, 200);
 
-async function runSql(pool: Pool, { sql, limit }: Awaited<ReturnType<typeof readSql>>) {
+async function runSql(pool: Pool, { sql, limit }: SqlConsoleBody) {
   const db = await pool.connect();
   try {
     await db.query('BEGIN READ ONLY');
@@ -127,8 +132,7 @@ export function createAdminApp(pool: Pool, options: HttpOptions, helpers: HttpHe
         return c.json({ progress: options.collectionProgress?.() ?? null, now: Date.now() }, 200);
       }
       const { rows } = await pool.query<SyncRunDbRow>(
-        `SELECT id, snapshot_id, scheduled_for, started_at, finished_at, status, revision, diagnostics, change_summary
-         FROM sync_runs ORDER BY id DESC LIMIT 25`,
+        `SELECT ${SYNC_RUN_COLUMNS} FROM sync_runs ORDER BY id DESC LIMIT 25`,
       );
       const canManage = canOperate(c);
       const local = canManage && localRequest(c.req.raw, c.env?.peer, false);

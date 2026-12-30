@@ -1,8 +1,6 @@
 import * as v from 'valibot';
-import { AD_SHORT_ACCOUNT_PATTERN, MAX_BIGINT, plainStrictObject } from '../schemas.ts';
-
-export type AccountKey = string & { readonly __brand: 'AccountKey' };
-export type HostKey = string & { readonly __brand: 'HostKey' };
+import { AD_SHORT_ACCOUNT_PATTERN, plainStrictObject } from '../schemas.ts';
+import { parseDatasetName } from './validation.ts';
 
 const lookupKinds = ['host', 'group', 'member', 'supervisor'] as const;
 const policyMatchStatuses = ['matched', 'mixed', 'orphan', 'empty'] as const;
@@ -11,6 +9,9 @@ const directoryKinds = ['account', 'email', 'name'] as const;
 const accountScopes = ['scan_membership', 'policy_membership'] as const;
 const serviceAccountScopes = ['snapshot:read', 'directory:read', 'people:read', 'sdp:read'] as const;
 export type ServiceAccountScope = (typeof serviceAccountScopes)[number];
+
+const uniqueBy = <T>(items: readonly T[], key: (item: T) => string) =>
+  new Set(items.map(key)).size === items.length;
 
 const nonEmptyId = v.pipe(
   v.string(),
@@ -85,10 +86,7 @@ export const grantLookupsBodySchema = v.config(
       policy_match_status: v.optional(v.picklist([...policyMatchStatuses, 'all']), 'mixed'),
       lookups: boundedArray(grantLookupItemSchema, 20),
     }),
-    v.check(
-      body => new Set(body.lookups.map(item => item.id)).size === body.lookups.length,
-      '同一批次的 ID 必須唯一',
-    ),
+    v.check(body => uniqueBy(body.lookups, item => item.id), '同一批次的 ID 必須唯一'),
     v.check(
       body => body.lookups.reduce((sum, item) => sum + item.page_size, 0) <= 10_000,
       '批次分頁上限超過 10000',
@@ -109,10 +107,7 @@ export const directoryLookupsBodySchema = v.config(
         20,
       ),
     }),
-    v.check(
-      body => new Set(body.lookups.map(item => item.id)).size === body.lookups.length,
-      '同一批次的 ID 必須唯一',
-    ),
+    v.check(body => uniqueBy(body.lookups, item => item.id), '同一批次的 ID 必須唯一'),
   ),
   { abortPipeEarly: true },
 );
@@ -239,7 +234,7 @@ export const sdpRequestsBodySchema = v.config(
 
 const datasetNameSchema = v.pipe(
   v.string(),
-  v.check(name => /^snapshot-[1-9]\d{0,18}$/.test(name) && BigInt(name.slice(9)) <= MAX_BIGINT),
+  v.check(name => parseDatasetName(name) !== null),
 );
 
 const serviceAccountItemSchema = plainStrictObject({
@@ -257,8 +252,8 @@ const serviceAccountItemSchema = plainStrictObject({
 
 export const serviceAccountsConfigSchema = v.pipe(
   boundedArray(serviceAccountItemSchema, 100),
-  v.check(accounts => new Set(accounts.map(item => item.id)).size === accounts.length),
-  v.check(accounts => new Set(accounts.map(item => item.token_sha256.toLowerCase())).size === accounts.length),
+  v.check(accounts => uniqueBy(accounts, item => item.id)),
+  v.check(accounts => uniqueBy(accounts, item => item.token_sha256.toLowerCase())),
 );
 
 export type GrantLookupsBody = v.InferOutput<typeof grantLookupsBodySchema>;

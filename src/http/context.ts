@@ -3,10 +3,9 @@ import { getCookie, setCookie } from 'hono/cookie';
 import { createFactory } from 'hono/factory';
 import type { Context } from 'hono';
 import type { Pool } from 'pg';
-import * as v from 'valibot';
+import type * as v from 'valibot';
 import { createAccess } from '../access.ts';
-import type { AdGroupSyncResult } from '../ad-group.ts';
-import type { AccessRole, SnapshotDiagnostics } from '../api-contract.ts';
+import type { AccessRole, AdGroupSyncResult } from '../api-contract.ts';
 import type { IntegrationOptions } from '../integration/app.ts';
 import {
   credentialsSchema,
@@ -16,6 +15,7 @@ import {
   lookupKeySchema,
   LOOPBACK_PEERS,
   parseOrThrow,
+  readLimitedUtf8,
   snapshotIdSchema,
   sqlConsoleBodySchema,
 } from '../schemas.ts';
@@ -59,28 +59,19 @@ export type HttpEnv = {
   };
 };
 
-export type HttpContext = Context<HttpEnv>;
+type HttpContext = Context<HttpEnv>;
 
-export const factory = createFactory<HttpEnv>();
+const factory = createFactory<HttpEnv>();
 export const { defineHandler, defineMiddleware } = factory;
 
-export type SnapshotRunRow = {
-  id: string;
-  scheduled_for: string | null;
-  started_at: Date;
-  finished_at: Date | null;
-  status: string;
-  diagnostics: SnapshotDiagnostics;
-};
-
-export type GetContext = {
+type GetContext = {
   params: URLSearchParams;
   source: 'snapshot' | 'all' | 'sdp';
   local: boolean;
   snapshot: string;
 };
 
-export function httpsOrigin(value?: string) {
+function httpsOrigin(value?: string) {
   if (!value) return;
   const url = URL.parse(value);
   if (!url || url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
@@ -119,14 +110,20 @@ export function setSessionCookie(c: HttpContext, name: string, secure: boolean, 
   });
 }
 
-export function bearer(req: Request, expectedDigest: Buffer | null) {
+function bearer(req: Request, expectedDigest: Buffer | null) {
   const supplied = req.headers.get('authorization');
   if (!expectedDigest || !supplied?.startsWith('Bearer ')) return false;
   const suppliedDigest = createHash('sha256').update(supplied.slice(7)).digest();
   return timingSafeEqual(suppliedDigest, expectedDigest);
 }
 
-export async function readBody(req: Request, limit: number, malformed: string, tooLong: string) {
+async function readJsonBody(
+  req: Request,
+  limit: number,
+  malformed: string,
+  tooLong: string,
+  invalidJson: string,
+): Promise<unknown> {
   if (req.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new InvalidRequest(malformed);
   }
@@ -134,56 +131,25 @@ export async function readBody(req: Request, limit: number, malformed: string, t
   if (Number.isFinite(declaredLength) && declaredLength > limit) {
     throw new InvalidRequest(tooLong);
   }
-  let data = '';
-  let bytes = 0;
-  const decoder = new TextDecoder();
-  const reader = req.body?.getReader();
-  if (!reader) return data;
+  const data = await readLimitedUtf8(req.body, limit);
+  if (data === null) throw new InvalidRequest(tooLong);
   try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > limit) {
-        await reader.cancel();
-        throw new InvalidRequest(tooLong);
-      }
-      data += decoder.decode(value, { stream: true });
-    }
-    data += decoder.decode();
-  } finally {
-    reader.releaseLock();
+    return JSON.parse(data);
+  } catch {
+    throw new InvalidRequest(invalidJson);
   }
-  return data;
 }
 
 export async function readCredentials(req: Request): Promise<Credentials> {
-  const data = await readBody(req, 4_096, '登入資料格式須為 JSON', '登入資料過長');
-  try {
-    const parsed = v.safeParse(credentialsSchema, JSON.parse(data));
-    if (parsed.success) return parsed.output;
-  } catch { /* 無效 JSON 與無效欄位採用同一個回應。 */ }
-  throw new InvalidRequest('請輸入有效的 AD 短帳號與密碼');
+  const invalid = '請輸入有效的 AD 短帳號與密碼';
+  const raw = await readJsonBody(req, 4_096, '登入資料格式須為 JSON', '登入資料過長', invalid);
+  return parseOrThrow(credentialsSchema, raw, invalid);
 }
 
 export async function readSql(req: Request) {
-  const data = await readBody(req, 16_000, '查詢格式須為 JSON', 'SQL 查詢過長');
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    throw new InvalidRequest('請輸入一段 SELECT 或 WITH 查詢');
-  }
-  return parseOrThrow(sqlConsoleBodySchema, raw, '請輸入一段 SELECT 或 WITH 查詢');
-}
-
-export async function readJson(req: Request): Promise<Record<string, unknown>> {
-  const data = await readBody(req, 64_000, '操作資料須為 JSON', '操作資料過長');
-  try {
-    const body: unknown = JSON.parse(data);
-    if (body && typeof body === 'object' && !Array.isArray(body)) return body as Record<string, unknown>;
-  } catch { /* 同一錯誤回應。 */ }
-  throw new InvalidRequest('無效的操作資料');
+  const invalid = '請輸入一段 SELECT 或 WITH 查詢';
+  const raw = await readJsonBody(req, 16_000, '查詢格式須為 JSON', 'SQL 查詢過長', invalid);
+  return parseOrThrow(sqlConsoleBodySchema, raw, invalid);
 }
 
 export async function selectedSnapshot(pool: Pool, current: unknown) {
@@ -198,9 +164,10 @@ export function requireLookupKey(params: URLSearchParams) {
 }
 
 /** 保留有大小上限的 JSON 讀取，並把驗證過的輸入型別交給 Hono RPC。 */
-export function jsonInput<S extends v.GenericSchema<unknown, object>>(schema: S) {
+export function jsonInput<S extends v.GenericSchema<unknown, object>>(schema: S, invalidMessage = '無效的操作資料') {
   return defineMiddleware<{ in: { json: v.InferInput<S> }; out: { json: v.InferOutput<S> } }>(async (c, next) => {
-    c.req.addValidatedData('json', parseOrThrow(schema, await readJson(c.req.raw), '無效的操作資料'));
+    const raw = await readJsonBody(c.req.raw, 64_000, '操作資料須為 JSON', '操作資料過長', invalidMessage);
+    c.req.addValidatedData('json', parseOrThrow(schema, raw, invalidMessage));
     await next();
   });
 }
@@ -211,7 +178,8 @@ export function createHttpHelpers(pool: Pool, options: HttpOptions) {
   const operatorDigest = options.operatorToken
     ? createHash('sha256').update(options.operatorToken).digest()
     : null;
-  const access = createAccess(pool, options.domain ?? options.profile?.domain ?? '', options.systemAdmin);
+  const domain = options.domain || options.profile?.domain || '';
+  const access = createAccess(pool, domain, options.systemAdmin);
   const origin = collection ? httpsOrigin(options.publicOrigin) : undefined;
   const secure = Boolean(origin);
   const cookie = secure ? '__Host-ddp_session' : 'ddp_session';
@@ -256,16 +224,6 @@ export function createHttpHelpers(pool: Pool, options: HttpOptions) {
     await next();
   });
 
-  const withSnapshotPost = <R extends Response>(
-    handler: (c: HttpContext, snapshot: string, body: Record<string, unknown>) => Promise<R>,
-  ) => async (c: HttpContext) => {
-    const body = await readJson(c.req.raw);
-    if (typeof body.dataset !== 'string') throw new InvalidRequest('請指定快照');
-    const snapshot = await selectedSnapshot(pool, body.dataset);
-    if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
-    return handler(c, snapshot, body);
-  };
-
   const withSnapshotGet = <R extends Response>(
     handler: (c: HttpContext, ctx: GetContext) => Promise<R>,
     requireLocalPath = false,
@@ -285,6 +243,7 @@ export function createHttpHelpers(pool: Pool, options: HttpOptions) {
   return {
     collection,
     sessions,
+    domain,
     access,
     origin,
     secure,
@@ -295,7 +254,6 @@ export function createHttpHelpers(pool: Pool, options: HttpOptions) {
     requireLocalPost,
     requireSystemAdmin,
     requireStatusEdit,
-    withSnapshotPost,
     withSnapshotGet,
   };
 }

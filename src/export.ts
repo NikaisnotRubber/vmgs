@@ -2,15 +2,15 @@ import { PassThrough, Readable } from 'node:stream';
 import type { Context } from 'hono';
 import { stream } from 'hono/streaming';
 import ExcelJS from 'exceljs';
+import type { ProfileData } from './api-contract.ts';
 import { lookupDirectory } from './profile.ts';
-import type { Profile } from './profile.ts';
 import { EXPORT_HEADERS, parsePolicyRole } from './search.ts';
 import type { Grant, openGrantExport } from './search.ts';
 import type { ZenteraUserDirectoryEntry } from './zentera.ts';
 
-export type GrantExporter = Awaited<ReturnType<typeof openGrantExport>>;
+type GrantExporter = Awaited<ReturnType<typeof openGrantExport>>;
 
-export interface ExportEnrichmentOptions {
+interface ExportEnrichmentOptions {
   readonly profile?: { readonly domain: string; readonly url: URL };
   readonly zenteraUsers?: () => Promise<ReadonlyMap<string, ZenteraUserDirectoryEntry>>;
 }
@@ -34,7 +34,7 @@ export function createExportBatchFormatter(
   budgetMs = 20_000,
 ) {
   const signal = AbortSignal.any([request, AbortSignal.timeout(budgetMs)]);
-  const profileCache = new Map<string, Profile | null>();
+  const profileCache = new Map<string, ProfileData | null>();
   const profileOption = options.profile;
   const profileDomain = profileOption?.domain.toLowerCase() ?? '';
   let zenteraMap: ReadonlyMap<string, ZenteraUserDirectoryEntry> | undefined;
@@ -60,8 +60,8 @@ export function createExportBatchFormatter(
       // 以小寫帳號鍵去重，避免同批出現大小寫不同的相同帳號而重複查詢上游目錄。
       const missing = new Map<string, string>();
       for (const row of batch) {
-        const account = typeof row.member_name === 'string' ? row.member_name.trim() : '';
-        const userKey = typeof row.user_key === 'string' ? row.user_key.toLowerCase() : '';
+        const account = (row.member_name ?? '').trim();
+        const userKey = (row.user_key ?? '').toLowerCase();
         if (!account || userKey.startsWith('local:')) continue;
         if (userKey.includes('\\') && profileDomain && !userKey.startsWith(profileDomain + '\\')) continue;
         const cacheKey = account.toLowerCase();
@@ -81,28 +81,28 @@ export function createExportBatchFormatter(
     }
 
     return batch.map(row => {
-      const account = typeof row.member_name === 'string' ? row.member_name : '';
-      const userKey = typeof row.user_key === 'string' ? row.user_key.toLowerCase() : '';
+      const account = row.member_name ?? '';
+      const userKey = (row.user_key ?? '').toLowerCase();
       const zentera = (userKey ? directory.get(userKey) : undefined) ?? (account ? directory.get(account.toLowerCase()) : undefined);
       const profile = account ? profileCache.get(account.toLowerCase()) ?? null : null;
       const chineseName = formatChineseName(zentera?.firstName, zentera?.lastName)
         || formatChineseName(profile?.firstName, profile?.lastName);
       const bu = profile?.bu ?? '';
-      const policyName = typeof row.policy_name === 'string' ? row.policy_name : '';
+      const policyName = row.policy_name ?? '';
       const role = parsePolicyRole(policyName);
       return [
         account,
         chineseName,
         bu,
         role,
-        typeof row.group_name === 'string' ? row.group_name : '',
+        row.group_name ?? '',
         policyName,
-        typeof row.ps_computer_name === 'string' ? row.ps_computer_name : '',
-        typeof row.from_role === 'string' ? row.from_role : '',
-        typeof row.target_server_raw === 'string' ? row.target_server_raw : '',
+        row.ps_computer_name ?? '',
+        row.from_role ?? '',
+        row.target_server_raw ?? '',
         row.is_leader === true ? 'V' : '',
         row.is_deputy === true ? 'V' : '',
-        row.is_admin == null ? '未知' : row.is_admin === true ? 'V' : '',
+        row.is_admin == null ? '未知' : row.is_admin ? 'V' : '',
       ];
     });
   };
@@ -135,9 +135,11 @@ export function streamCsvExport(c: Context, exporter: GrantExporter, options: Ex
     try {
       await s.write('\ufeff' + EXPORT_HEADERS.map(csvCell).join(',') + '\r\n');
       for (;;) {
+        if (s.aborted) break;
         const batch = await exporter.nextBatch();
-        if (!batch.length) break;
+        if (!batch.length || s.aborted) break;
         const formatted = await formatBatch(batch);
+        if (s.aborted) break;
         await s.write(formatted.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n');
       }
     } finally {
