@@ -42,6 +42,37 @@ export interface SnapshotDiagnostics {
   rejectedVms?: number;
 }
 
+export type SyncEntityType = 'vm' | 'user' | 'policy' | 'policy_target' | 'rdp_principal' | 'grant';
+export type SyncChangeType = 'added' | 'updated' | 'removed';
+
+export interface EntityChangeCounts {
+  added: number;
+  updated: number;
+  removed: number;
+}
+
+export interface EdgeChangeCounts {
+  added: number;
+  removed: number;
+}
+
+export interface SyncChangeSummary {
+  initial_sync?: boolean;
+  migrated?: boolean;
+  details_truncated?: boolean;
+  total_changes: number;
+  vms?: EntityChangeCounts;
+  users?: EntityChangeCounts;
+  rdp_principals?: EntityChangeCounts;
+  rdp_group_users?: EdgeChangeCounts;
+  vm_admin_principals?: EntityChangeCounts;
+  vm_admin_group_users?: EdgeChangeCounts;
+  policies?: EntityChangeCounts;
+  policy_targets?: EntityChangeCounts;
+  user_policies?: EdgeChangeCounts;
+  grants?: EntityChangeCounts;
+}
+
 export interface DatasetRow {
   id: string;
   scheduled_for: string | null;
@@ -51,8 +82,35 @@ export interface DatasetRow {
   diagnostics: SnapshotDiagnostics;
 }
 
+export interface SyncRunRow extends DatasetRow {
+  snapshot_id: string | null;
+  revision: string | null;
+  change_summary: SyncChangeSummary;
+}
+
+export interface SyncChangeRecord {
+  id: string;
+  run_id: string;
+  entity_type: SyncEntityType;
+  change_type: SyncChangeType;
+  entity_key: string;
+  display_name: string;
+  before_data: Record<string, unknown> | null;
+  after_data: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface SyncChangesResponse {
+  run: SyncRunRow | null;
+  rows: SyncChangeRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+  page_count: number;
+}
+
 export interface StatusResponse {
-  runs: DatasetRow[];
+  runs: SyncRunRow[];
   collecting: boolean;
   scheduleEnabled: boolean;
   scheduleReady: boolean;
@@ -490,6 +548,17 @@ export type GuiApiSchema = {
   };
   '/api/status': {
     $get: JsonEndpoint<{ query?: { progress?: '1' } }, StatusResponse | CollectionProgressResponse>;
+  };
+  '/api/sync/changes': {
+    $get: JsonEndpoint<{
+      query?: {
+        run_id?: string;
+        entity_type?: SyncEntityType;
+        change_type?: SyncChangeType;
+        page?: string;
+        page_size?: string;
+      };
+    }, SyncChangesResponse>;
   };
   '/api/query': {
     $get: JsonEndpoint<{ query: Record<string, string> }, QueryUsersResponse>;

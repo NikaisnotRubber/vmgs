@@ -8,7 +8,7 @@ import {
   unwrap,
 } from '../api.ts';
 import { errorMessage } from '../format.ts';
-import type { CollectionProgress, DatasetRow, PanelId, SessionStatus } from '../types.ts';
+import type { CollectionProgress, PanelId, SessionStatus, SyncRunRow } from '../types.ts';
 import { closeAllDialogs } from './dialogs.ts';
 
 export const sessionView = signal<'checking' | 'error' | 'login' | 'explorer'>('checking');
@@ -25,7 +25,7 @@ export const sqlEnabled = signal(false);
 export const manualEnabled = signal(false);
 export const scheduleEnabled = signal(false);
 export const scheduleReady = signal(false);
-export const statusRuns = signal<DatasetRow[]>([]);
+export const statusRuns = signal<SyncRunRow[]>([]);
 export const scheduleStatusText = signal('');
 export const collectionProgress = signal<{ progress: CollectionProgress | null; now: number; error: string } | null>(null);
 

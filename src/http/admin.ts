@@ -1,14 +1,34 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Pool } from 'pg';
+import type { SyncRunRow } from '../api-contract.ts';
 import { jobLimits, saveJobLimit } from '../inventory.ts';
 import { DEFAULT_SCHEDULE_CRONS, DEFAULT_SCHEDULE_TIMEZONE } from '../schedule.ts';
-import { accessMemberSchema, InvalidRequest, jobLimitSchema } from '../schemas.ts';
+import {
+  accessMemberSchema,
+  InvalidRequest,
+  jobLimitSchema,
+  parseOrThrow,
+  positiveIntParamSchema,
+  snapshotIdSchema,
+  syncChangeTypeSchema,
+  syncEntityTypeSchema,
+} from '../schemas.ts';
 import type { SnapshotResult } from '../snapshot.ts';
+import { querySyncChanges, serializeSyncRun } from '../sync-merge.ts';
 import { defineHandler, defineMiddleware, jsonInput, localRequest, readSql } from './context.ts';
 import type { HttpEnv, HttpHelpers, HttpOptions, SnapshotRunRow } from './context.ts';
 
 type ManualRun = { sessionId: string; result: SnapshotResult | { status: 'RUNNING' | 'FAILED' } };
+
+type SyncRunDbRow = Omit<SyncRunRow, 'started_at' | 'finished_at' | 'scheduled_for'> & {
+  scheduled_for: Date | string | null;
+  started_at: Date | string;
+  finished_at: Date | string | null;
+};
+
+const syncChangesPageSchema = positiveIntParamSchema(1, 100_000);
+const syncChangesPageSizeSchema = positiveIntParamSchema(50, 200);
 
 async function runSql(pool: Pool, { sql, limit }: Awaited<ReturnType<typeof readSql>>) {
   const db = await pool.connect();
@@ -42,7 +62,7 @@ const candidateQuery = defineMiddleware<{ in: PrefixQuery; out: PrefixQuery }>(a
   await next();
 });
 
-/** 系統管理、權限、職系上限、手動／排程採集、唯讀 SQL 與資料集狀態路由。 */
+/** 系統管理、權限、職系上限、手動／排程採集、唯讀 SQL、單一即時快照與同步變更紀錄路由。 */
 export function createAdminApp(pool: Pool, options: HttpOptions, helpers: HttpHelpers) {
   const { collection, sessions, access, canOperate, sessionStatus, requireOperator, requireSystemAdmin } = helpers;
   const manualRuns = new Map<string, ManualRun>();
@@ -97,20 +117,23 @@ export function createAdminApp(pool: Pool, options: HttpOptions, helpers: HttpHe
       return c.json(await runSql(options.sqlReader, await readSql(c.req.raw)), 200);
     }))
     .get('/api/datasets', defineHandler(async c => {
+      // 僅回傳單一即時快照。
       const { rows } = await pool.query<SnapshotRunRow>(`SELECT id, scheduled_for, started_at, finished_at, status, diagnostics
-        FROM snapshots WHERE status IN ('SUCCESS', 'PARTIAL') ORDER BY id DESC LIMIT 500`);
+        FROM snapshots WHERE status IN ('SUCCESS', 'PARTIAL') ORDER BY is_live DESC, id DESC LIMIT 1`);
       return c.json({ datasets: rows }, 200);
     }))
     .get('/api/status', defineHandler(async c => {
       if (c.req.query('progress') === '1') {
         return c.json({ progress: options.collectionProgress?.() ?? null, now: Date.now() }, 200);
       }
-      const { rows } = await pool.query<SnapshotRunRow>(`SELECT id, scheduled_for, started_at, finished_at, status, diagnostics
-        FROM snapshots ORDER BY id DESC LIMIT 25`);
+      const { rows } = await pool.query<SyncRunDbRow>(
+        `SELECT id, snapshot_id, scheduled_for, started_at, finished_at, status, revision, diagnostics, change_summary
+         FROM sync_runs ORDER BY id DESC LIMIT 25`,
+      );
       const canManage = canOperate(c);
       const local = canManage && localRequest(c.req.raw, c.env?.peer, false);
       return c.json({
-        runs: rows,
+        runs: rows.map(serializeSyncRun),
         collecting: options.isCollecting(),
         scheduleEnabled: Boolean(canManage && collection && options.operatorToken),
         scheduleReady: Boolean(canManage && sessions?.schedule()),
@@ -122,5 +145,16 @@ export function createAdminApp(pool: Pool, options: HttpOptions, helpers: HttpHe
         localOperations: local,
         canEditStatus: collection ? canManage : local,
       }, 200);
+    }))
+    .get('/api/sync/changes', defineHandler(async c => {
+      const rawRunId = c.req.query('run_id')?.trim();
+      const rawEntity = c.req.query('entity_type')?.trim();
+      const rawChange = c.req.query('change_type')?.trim();
+      const runId = rawRunId ? parseOrThrow(snapshotIdSchema, rawRunId, '無效的同步紀錄 ID') : undefined;
+      const entityType = rawEntity ? parseOrThrow(syncEntityTypeSchema, rawEntity, '無效的變更實體類型') : undefined;
+      const changeType = rawChange ? parseOrThrow(syncChangeTypeSchema, rawChange, '無效的變更類型') : undefined;
+      const page = parseOrThrow(syncChangesPageSchema, c.req.query('page') ?? null, '分頁參數超出範圍');
+      const pageSize = parseOrThrow(syncChangesPageSizeSchema, c.req.query('page_size') ?? null, '分頁參數超出範圍');
+      return c.json(await querySyncChanges(pool, { runId, entityType, changeType, page, pageSize }), 200);
     }));
 }

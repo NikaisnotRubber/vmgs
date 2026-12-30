@@ -416,7 +416,13 @@ test('runSnapshot preserves non-Active or removed_ad_groups explorer_user rows o
       const normalized = sql.replace(/\s+/g, ' ').trim();
       executedSql.push(normalized);
       if (normalized.startsWith('SELECT pg_try_advisory_lock')) return { rows: [{ locked: true }], rowCount: 1 };
-      if (normalized.startsWith('INSERT INTO snapshots')) return { rows: [{ id: '99' }], rowCount: 1 };
+      if (normalized.startsWith('INSERT INTO sync_runs')) return { rows: [{ id: '101', started_at: new Date() }], rowCount: 1 };
+      if (normalized.startsWith('INSERT INTO snapshots')) return { rows: [{ id: '99', revision: 'rev-1' }], rowCount: 1 };
+      if (normalized.startsWith('UPDATE snapshots')) return { rows: [{ revision: 'rev-1' }], rowCount: 1 };
+      if (normalized.startsWith('WITH upserted AS')) return { rows: [{ added: 0, updated: 0 }], rowCount: 1 };
+      if (normalized.startsWith('WITH deleted AS')) return { rows: [{ removed: 0 }], rowCount: 1 };
+      if (normalized.startsWith('WITH inserted AS')) return { rows: [{ added: 0 }], rowCount: 1 };
+      if (normalized.startsWith('WITH changes AS')) return { rows: [{ added: 0, updated: 0, removed: 0 }], rowCount: 1 };
       return { rows: [], rowCount: 0 };
     },
     release: () => {},
@@ -426,7 +432,10 @@ test('runSnapshot preserves non-Active or removed_ad_groups explorer_user rows o
   } as unknown as import('pg').Pool;
 
   const outcome = await runSnapshot(fakePool, null, async () => ({ status: 'SUCCESS', diagnostics: {} }));
-  assert.deepEqual(outcome, { status: 'SUCCESS', id: '99' });
+  assert.equal(outcome.status, 'SUCCESS');
+  assert.ok('id' in outcome);
+  assert.equal(outcome.id, '99');
+  assert.equal(outcome.runId, '101');
   const deleteSql = executedSql.find(q => q.startsWith('DELETE FROM explorer_user e'));
   assert.ok(deleteSql);
   assert.match(deleteSql, /e\.status = 'Active'/);

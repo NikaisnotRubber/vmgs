@@ -24,7 +24,7 @@ const PUBLIC_API_PATHS: ReadonlySet<string> = new Set([
 
 // 一般帳號僅允許列出的查閱路由。新增的 GUI API 預設不開放給 users。
 const USER_READ_PATHS = new Set([
-  '/api/status', '/api/datasets', '/api/query', '/api/query/values', '/api/query/name-list',
+  '/api/status', '/api/datasets', '/api/sync/changes', '/api/query', '/api/query/values', '/api/query/name-list',
   '/api/summary', '/api/server', '/api/server/inventory', '/api/member', '/api/reports/orphans',
   '/api/reports/no_target', '/api/reports/multi_server_members',
 ]);

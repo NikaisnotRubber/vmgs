@@ -1,7 +1,7 @@
 import { bindTableSelection } from '../table-selection.ts';
 import { badgeTone, booleanFlagKeys, cellValue, displayValues, labels } from '../format.ts';
 
-const BADGE_KEYS = new Set(['target_match_status', 'policy_match_status', 'status']);
+const BADGE_KEYS = new Set(['target_match_status', 'policy_match_status', 'status', 'change_type']);
 const TRANSLATED_DETAIL_KEYS = new Set(['object_class', 'principal_kind', 'target_match_status', 'policy_match_status']);
 
 export function StatusBadge({

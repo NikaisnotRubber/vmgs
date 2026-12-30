@@ -40,6 +40,7 @@ type CheckedGetOutput =
   | '/api/session'
   | '/api/datasets'
   | '/api/status'
+  | '/api/sync/changes'
   | '/api/summary'
   | '/api/server'
   | '/api/member'
@@ -57,6 +58,7 @@ const _getOutputs: {
   '/api/session': true,
   '/api/datasets': true,
   '/api/status': true,
+  '/api/sync/changes': true,
   '/api/summary': true,
   '/api/server': true,
   '/api/member': true,

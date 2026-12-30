@@ -1,6 +1,15 @@
 import { signal } from 'hono/jsx/signal';
 import { getSessionSignal, rpc, unwrap } from '../api.ts';
-import { displayValues, errorMessage, fmt, formatCount, formatDiagnostics, phaseLabels, summaryLabels } from '../format.ts';
+import {
+  displayValues,
+  errorMessage,
+  fmt,
+  formatChangeSummary,
+  formatCount,
+  formatDiagnostics,
+  phaseLabels,
+  summaryLabels,
+} from '../format.ts';
 import { loadDatasets, summaryData } from '../state/dataset.ts';
 import {
   collectionProgress,
@@ -13,6 +22,7 @@ import {
 } from '../state/session.ts';
 import { DataTable } from './DataTable.tsx';
 import { ReloadIcon } from './Icons.tsx';
+import { SyncChangesSection } from './SyncChangesSection.tsx';
 
 function waitMs(ms: number, abortSignal?: AbortSignal): Promise<void> {
   if (abortSignal?.aborted) return Promise.reject(abortSignal.reason);
@@ -76,12 +86,14 @@ function CollectionProgressCard() {
 export function StatusPanel() {
   const collectStatus = signal('');
   const collectBusy = signal(false);
+  const selectedChangeRunId = signal<string | null>(null);
 
   const runs = statusRuns.value;
   const summary = summaryData.value;
   const canManual = manualEnabled.value;
   const canSchedule = scheduleEnabled.value;
   const isScheduleReady = scheduleReady.value;
+  const activeRunId = selectedChangeRunId.value;
 
   const submitOperator = async (mode: 'collect' | 'schedule') => {
     if (collectBusy.peek()) return;
@@ -119,7 +131,7 @@ export function StatusPanel() {
   return (
     <section id="status" class="card" aria-labelledby="status-title">
       <div class="section-title">
-        <h2 id="status-title">採集狀態</h2>
+        <h2 id="status-title">採集狀態與同步變更</h2>
         <button id="refresh-status" type="button" class="btn btn-secondary btn-sm" onClick={() => void refreshStatus()}>
           <ReloadIcon />
           <span>更新狀態</span>
@@ -134,7 +146,7 @@ export function StatusPanel() {
           aria-labelledby="status-title"
           onSubmit={(e: Event) => { e.preventDefault(); void submitOperator('collect'); }}
         >
-          <button type="submit" class="btn btn-primary" disabled={collectBusy}>立即採集快照</button>
+          <button type="submit" class="btn btn-primary" disabled={collectBusy}>立即同步快照</button>
           {canSchedule && !isScheduleReady && (
             <button
               id="authorize-schedule"
@@ -174,19 +186,38 @@ export function StatusPanel() {
 
       <div id="runs" class="tables">
         <DataTable
-          caption="最近採集紀錄"
-          headers={['排程時段', '開始時間', '完成時間', '狀態', '採集結果']}
-          rawKeys={['scheduled_for', 'started_at', 'finished_at', 'status', 'diagnostics']}
-          rawRows={runs.map(run => [undefined, undefined, undefined, run.status, undefined])}
+          caption="最近同步紀錄（保留單一即時快照，僅增量更新並紀錄每次異動）"
+          headers={['變更明細', '排程時段', '開始時間', '完成時間', '狀態', '異動摘要', '採集結果']}
+          rawKeys={['action', 'scheduled_for', 'started_at', 'finished_at', 'status', 'change_summary', 'diagnostics']}
+          rawRows={runs.map(run => [undefined, undefined, undefined, undefined, run.status, undefined, undefined])}
           rows={runs.map(run => [
+            '',
             fmt(run.scheduled_for) || '手動',
             fmt(run.started_at),
             fmt(run.finished_at),
             displayValues[run.status] ?? run.status,
+            formatChangeSummary(run.change_summary),
             formatDiagnostics(run.diagnostics),
           ])}
+          actionRender={index => {
+            const run = runs[index];
+            if (!run || (run.status !== 'SUCCESS' && run.status !== 'PARTIAL')) return '-';
+            const selected = activeRunId === String(run.id);
+            return (
+              <button
+                type="button"
+                class={`btn btn-xs ${selected ? 'btn-primary' : 'btn-secondary'}`}
+                aria-pressed={String(selected)}
+                onClick={() => { selectedChangeRunId.value = selected ? null : String(run.id); }}
+              >
+                {selected ? '收合明細' : '查看明細'}
+              </button>
+            );
+          }}
         />
       </div>
+
+      <SyncChangesSection runId={selectedChangeRunId} />
     </section>
   );
 }

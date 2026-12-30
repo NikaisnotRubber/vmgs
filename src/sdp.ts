@@ -128,9 +128,10 @@ export async function editRequest(pool: Pool, snapshot: string, edit: unknown, r
   }, true);
 }
 
-/** 新快照僅擷取最後一次已確認來源，跨 BG 歧義則保持空值。 */
+/** 新快照或增量同步僅擷取最後一次已確認來源，跨 BG 歧義則保持空值；支援同一即時快照重複整理。 */
 export async function captureSnapshotUsers(db: PoolClient, snapshot: string) {
   await db.query(`INSERT INTO explorer_user (user_key) SELECT account_key FROM users WHERE snapshot_id=$1 ON CONFLICT DO NOTHING`, [snapshot]);
+  await db.query(`DELETE FROM snapshot_user_sdp WHERE snapshot_id=$1`, [snapshot]);
   await db.query(`WITH source AS (SELECT snapshot_id FROM (
       SELECT snapshot_id,confirmed_at FROM sdp_import_state
       UNION ALL SELECT snapshot_id,max(imported_at) FROM v_sdp_request WHERE NOT EXISTS (SELECT 1 FROM sdp_import_state) GROUP BY snapshot_id
@@ -142,7 +143,13 @@ export async function captureSnapshotUsers(db: PoolClient, snapshot: string) {
     INSERT INTO snapshot_user_sdp (snapshot_id,user_key,sdp_request_ids,sdp_updated_at,nb_hostnames,source_bg,source_bu)
     SELECT dst.snapshot_id,dst.account_key,r.request_ids,u.updated_at,u.nb_hostnames,nullif(r.bg,''),r.bu
     FROM requests r JOIN sdp_user u USING (snapshot_id,user_key,bg)
-    JOIN users dst ON dst.snapshot_id=$1 AND dst.account_key=r.user_key`, [snapshot]);
+    JOIN users dst ON dst.snapshot_id=$1 AND dst.account_key=r.user_key
+    ON CONFLICT (snapshot_id, user_key) DO UPDATE SET
+      sdp_request_ids = excluded.sdp_request_ids,
+      sdp_updated_at = excluded.sdp_updated_at,
+      nb_hostnames = excluded.nb_hostnames,
+      source_bg = excluded.source_bg,
+      source_bu = excluded.source_bu`, [snapshot]);
 }
 
 export type { AccountStatus } from './schemas.ts';

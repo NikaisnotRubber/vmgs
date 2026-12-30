@@ -190,7 +190,7 @@ export async function selectedSnapshot(pool: Pool, current: unknown) {
   if (current != null) parseOrThrow(snapshotIdSchema, current, '無效的快照 ID');
   return (await pool.query<{ id: string }>(`SELECT id FROM snapshots
     WHERE status IN ('SUCCESS', 'PARTIAL') AND ($1::bigint IS NULL OR id=$1)
-    ORDER BY id DESC LIMIT 1`, [current ?? null])).rows[0]?.id;
+    ORDER BY is_live DESC, id DESC LIMIT 1`, [current ?? null])).rows[0]?.id;
 }
 
 export function requireLookupKey(params: URLSearchParams) {

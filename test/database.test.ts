@@ -86,8 +86,20 @@ test('完整與部分快照發布前更新查詢統計，發布後可立即查�
   try {
     await migrate(pool);
     for (const status of ['SUCCESS', 'PARTIAL'] as const) {
+      const sources = status === 'PARTIAL'
+        ? {
+          ...fakeSources,
+          withWindows: <T>(work: Parameters<typeof fakeSources.withWindows<T>>[0]) => fakeSources.withWindows(win => work({
+            ...win,
+            scan: async vm => {
+              const scan = await win.scan(vm);
+              return vm.hostKey === 'vm2' ? { ...scan, issues: ['模擬部分掃描警告'] } : scan;
+            },
+          })),
+        }
+        : fakeSources;
       const result = await runSnapshot(pool, null, async (db, id) => {
-        const collected = await collectInto(db, id, fakeSources);
+        const collected = await collectInto(db, id, sources);
         return { ...collected, status };
       });
       assert.equal(result.status, status);
@@ -122,21 +134,31 @@ test('統計更新失敗時不發布新快照，上一份快照仍可查詢', {
     assert.equal(previous.status, 'SUCCESS');
     if (!('id' in previous)) throw new Error('快照未建立');
 
-    // 阻擋 ANALYZE，但允許採集寫入與失敗清理。
+    // 阻擋 ANALYZE，確認包含異動的增量合併完整回滾，上一份即時快照不受影響且失敗紀錄寫入 sync_runs。
     const blocker = await pool.connect();
     try {
       await blocker.query('BEGIN');
       await blocker.query('LOCK TABLE ddp.vm_admin_group_users IN SHARE UPDATE EXCLUSIVE MODE');
+      const mutatedSources = {
+        ...fakeSources,
+        discover: async () => ({
+          vms: [...vms, { vmId: 'server-blocked', hostKey: 'vm-blocked', hostname: 'VM-BLOCKED' }],
+          offline: 1,
+          rejected: [],
+          onlineVerified: true,
+        }),
+      };
       const failed = await runSnapshot(pool, null, async (db, id) => {
-        const collected = await collectInto(db, id, fakeSources);
+        const collected = await collectInto(db, id, mutatedSources);
         await db.query("SET lock_timeout = '100ms'");
         return collected;
       });
       assert.equal(failed.status, 'FAILED');
-      if (!('id' in failed)) throw new Error('缺少失敗快照紀錄');
-      const { rows } = await pool.query("SELECT status, diagnostics->>'error' AS error FROM snapshots WHERE id=$1", [failed.id]);
+      if (!('id' in failed) || !failed.runId) throw new Error('缺少失敗同步紀錄');
+      const { rows } = await pool.query("SELECT status, diagnostics->>'error' AS error FROM sync_runs WHERE id=$1", [failed.runId]);
       assert.deepEqual(rows, [{ status: 'FAILED', error: '快照查詢統計更新失敗' }]);
-      assert.equal((await pool.query('SELECT 1 FROM vms WHERE snapshot_id=$1', [failed.id])).rowCount, 0);
+      assert.equal((await pool.query("SELECT status FROM snapshots WHERE id=$1", [previous.id])).rows[0]?.status, 'SUCCESS');
+      assert.equal((await pool.query("SELECT 1 FROM vms WHERE vm_id='server-blocked'")).rowCount, 0);
     } finally {
       await blocker.query('ROLLBACK');
       blocker.release();
@@ -213,8 +235,8 @@ test('PostgreSQL collection requires the policy, VM, group and user to agree', {
     const onlyVM = await queryUsers(pool, snapshot, searchFilters(new URLSearchParams('ps=VM1')));
     assert(onlyVM.rows.every(row => row.relations.every(relation => relation.ps_computer_name === 'VM1')));
 
-    const failed = await runSnapshot(pool, null, async (db, id) => {
-      await db.query("INSERT INTO vms VALUES ($1, 'partial', 'PARTIAL', 'partial', 'PENDING', '[]')", [id]);
+    const failed = await runSnapshot(pool, null, async db => {
+      await db.query("INSERT INTO _stg_vms (vm_id, hostname, host_key, scan_status, issues, admin_scan_complete) VALUES ('partial', 'PARTIAL', 'partial', 'PENDING', '[]', false)");
       throw new Error('模擬故障');
     });
     assert.equal(failed.status, 'FAILED');
@@ -368,7 +390,13 @@ test('HTTP serves verified grants, exports and the read-only SQL console for AD 
       job = await (await go(jobUrl)).json();
     }
     assert.equal(job.status, 'SUCCESS');
-    assert.notEqual(job.id, result.id);
+    assert.equal(job.id, result.id);
+    assert.ok(job.runId);
+    const datasetList = await (await go('/api/datasets')).json();
+    assert.equal(datasetList.datasets.length, 1);
+    assert.equal(datasetList.datasets[0].id, result.id);
+    const statusInfo = await (await go('/api/status')).json();
+    assert.ok(statusInfo.runs.length >= 2);
     const manual = await (await go('/api/query?dataset=' + job.id + '&member=john.doe&member_mode=exact')).json();
     assert.deepEqual(manual.rows.map((row: { policy_name: string }) => row.policy_name), ['allow-john']);
     assert.equal((await post('/api/sql', { sql: 'SELECT 1' }, 'invalid')).status, 403);
@@ -420,6 +448,7 @@ test('Existing SDP data, edits and cross-snapshot status keep pending requests o
     await assert.rejects(() => updateUserStatus(pool, first.id, john.accountKey, 'Inactive', 'Active', null), /已變更/);
     const second = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
     if (!('id' in second)) throw new Error('快照未建立');
+    assert.equal(second.id, first.id);
     const userFilter = searchFilters(new URLSearchParams('member=john.doe'));
     const user = (await queryUsers(pool, second.id, userFilter, true)).rows[0];
     assert.equal(user.status, 'Pending');
@@ -438,8 +467,11 @@ test('Existing SDP data, edits and cross-snapshot status keep pending requests o
     await pool.query(`INSERT INTO sdp_import_state (snapshot_id) VALUES ($1)`, [first.id]);
     const third = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
     if (!('id' in third)) throw new Error('快照未建立');
+    assert.equal(third.id, first.id);
     assert.equal((await queryUsers(pool, third.id, userFilter, true)).rows[0].sdp_request_ids, null);
-    assert.deepEqual((await queryUsers(pool, second.id, userFilter, true)).rows[0].sdp_request_ids, ['0001', '0002']);
+    assert.equal((await pool.query('SELECT count(*)::int AS cnt FROM snapshots WHERE is_live')).rows[0]?.cnt, 1);
+    const runIds = (await pool.query<{ id: string }>('SELECT id FROM sync_runs WHERE id = ANY($1::bigint[])', [[first.runId, second.runId, third.runId]])).rows;
+    assert.equal(runIds.length, 3);
   } finally { await pool.end(); }
 });
 
@@ -541,6 +573,10 @@ test('v1 uses scoped read-only snapshots and preserves candidate evidence for al
     assert(Number.isFinite(Date.parse(people.observed_at)));
     assert.deepEqual(people.rows.map((r: {found:boolean}) => r.found),[true,false]);
     assert.equal((await request(path + '/snapshot-users/lookups',{snapshot_revision,accounts:['john.doe']},'fixture-snapshot')).status,403);
+    await pool.query('DELETE FROM sdp_request WHERE snapshot_id=$1', [result.id]);
+    await pool.query('DELETE FROM sdp_user WHERE snapshot_id=$1', [result.id]);
+    await pool.query('DELETE FROM sdp_vm WHERE snapshot_id=$1', [result.id]);
+    await pool.query('DELETE FROM sdp_import_state WHERE snapshot_id=$1', [result.id]);
     const emptySdp = await request(path + '/sdp-requests/search',{snapshot_revision,filters:{accounts:['john.doe']}});
     assert.equal(emptySdp.status,200,await emptySdp.clone().text());
     const pending = await emptySdp.json();
@@ -749,21 +785,293 @@ test('migration 012 物化 snapshot_grants 與原始交集完全一致，支援�
     const afterMutate = await queryUsers(pool, result.id, searchFilters(new URLSearchParams('member=john.doe')));
     assert.deepEqual(afterMutate.rows[0]?.relations.map(r => r.ps_computer_name), ['VM1', 'VM2']);
 
-    // 4. 失敗快照清除 snapshot_grants 且維持 grants_materialized=false
+    // 4. 失敗同步僅於 sync_runs 紀錄 FAILED，不影響既有即時快照；下一次成功同步可自動修復物化旗標與交集
     const failed = await runSnapshot(pool, null, async () => {
       throw new Error('forced failure');
     });
     assert.equal(failed.status, 'FAILED');
-    if ('id' in failed) {
-      const failedState = await pool.query<{ grants_materialized: boolean; cnt: number }>(
-        `SELECT s.grants_materialized,
-                (SELECT count(*)::int FROM snapshot_grants sg WHERE sg.snapshot_id = s.id) AS cnt
-         FROM snapshots s WHERE s.id=$1`,
-        [failed.id],
+    if ('runId' in failed && failed.runId) {
+      const failedRun = await pool.query<{ status: string }>(
+        'SELECT status FROM sync_runs WHERE id=$1',
+        [failed.runId],
       );
-      assert.deepEqual(failedState.rows[0], { grants_materialized: false, cnt: 0 });
+      assert.equal(failedRun.rows[0]?.status, 'FAILED');
     }
+    const healed = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
+    assert.equal(healed.status, 'SUCCESS');
+    const healedState = await pool.query<{ grants_materialized: boolean }>(
+      'SELECT grants_materialized FROM snapshots WHERE id=$1',
+      [result.id],
+    );
+    assert.equal(healedState.rows[0]?.grants_materialized, true);
   } finally {
+    await pool.end();
+  }
+});
+
+test('單一快照增量同步：無異動快路徑、實體增刪改、主機名互換、principal_kind 切換、失敗回滾與 /api/sync/changes API', {
+  skip: !process.env.DDP_TEST_POSTGRES,
+}, async () => {
+  const { createApp } = await import('../src/http.ts');
+  const pool = database();
+  try {
+    await migrate(pool);
+    // 清空先前測試殘留快照與紀錄，從零驗證單一即時快照不變量
+    await pool.query('TRUNCATE snapshots, sync_runs CASCADE');
+
+    // 1. 首次建立單一即時快照
+    const first = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
+    assert.equal(first.status, 'SUCCESS');
+    if (!('id' in first) || !first.runId) throw new Error('首次同步未完成');
+    assert.equal((await pool.query('SELECT count(*)::int AS cnt FROM snapshots')).rows[0]?.cnt, 1);
+    const rev1 = (await pool.query<{ revision: string; is_live: boolean }>('SELECT revision, is_live FROM snapshots WHERE id=$1', [first.id])).rows[0];
+    assert.equal(rev1?.is_live, true);
+    assert.equal(first.changeSummary?.initial_sync, true);
+
+    // 2. 相同資料再次同步：走無異動快路徑，不旋轉 revision、不寫 sync_changes、snapshots 仍為 1 筆
+    const second = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
+    assert.equal(second.status, 'SUCCESS');
+    if (!('id' in second) || !second.runId) throw new Error('無異動同步未完成');
+    assert.equal(second.id, first.id);
+    assert.equal(second.changeSummary?.total_changes, 0);
+    assert.equal((await pool.query('SELECT count(*)::int AS cnt FROM snapshots')).rows[0]?.cnt, 1);
+    const rev2 = (await pool.query<{ revision: string; grants_materialized: boolean }>('SELECT revision, grants_materialized FROM snapshots WHERE id=$1', [first.id])).rows[0];
+    assert.equal(rev2?.revision, rev1?.revision);
+    assert.equal(rev2?.grants_materialized, true);
+    assert.equal((await pool.query('SELECT count(*)::int AS cnt FROM sync_changes WHERE run_id=$1', [second.runId])).rows[0]?.cnt, 0);
+
+    // 3. 複合異動增量同步：
+    //    - server-1 與 server-2 互換 hostname / host_key（驗證 DEFERRABLE uk_vms_snapshot_host）
+    //    - 新增 server-3 (VM3)
+    //    - server-1 上 S-1-5-21-111-4 從 USER 切換為 GROUP 且含成員 bob.chen（驗證 principal_kind 切換與 member_count 觸發器）
+    //    - Remote Group 成員從 john.doe 改為 alice.wu
+    //    - allow-john 改為 Inactive、刪除 offline-policy、新增 allow-alice（指向 server-1 與 server-3）
+    //    - server-1 啟用完整 Administrators 掃描，使 alice.wu 為 is_admin=true
+    const alice: Account = { accountKey: 'ad\\alice.wu', username: 'alice.wu' };
+    const bob: Account = { accountKey: 'ad\\bob.chen', username: 'bob.chen' };
+    const mutatedVms = [
+      { vmId: 'server-1', hostKey: 'vm2', hostname: 'VM2' },
+      { vmId: 'server-2', hostKey: 'vm1', hostname: 'VM1' },
+      { vmId: 'server-3', hostKey: 'vm3', hostname: 'VM3' },
+    ];
+    const convertedGroup = { sid: 'S-1-5-21-111-4', name: 'AD\\Mary Converted Group', kind: 'GROUP', type: 2 } as const;
+    const mutatedPolicies: Policy[] = [
+      {
+        policyId: 'allow-john', roleId: 'role-0', roleName: 'Role 0', name: 'allow-john', status: 'Inactive',
+        targets: [
+          { endServerId: 'server-1', hostKey: 'vm2', hostname: 'VM2' },
+          { endServerId: 'server-2', hostKey: 'vm1', hostname: 'VM1' },
+        ],
+      },
+      {
+        policyId: 'allow-mary', roleId: 'role-1', roleName: 'Role 1', name: 'allow-mary', status: 'Active',
+        targets: [
+          { endServerId: 'server-1', hostKey: 'vm2', hostname: 'VM2' },
+        ],
+      },
+      {
+        policyId: 'allow-alice', roleId: 'role-alice', roleName: 'Role Alice', name: 'allow-alice', status: 'Active',
+        targets: [
+          { endServerId: 'server-1', hostKey: 'vm2', hostname: 'VM2' },
+          { endServerId: 'server-3', hostKey: 'vm3', hostname: 'VM3' },
+        ],
+      },
+    ];
+    const mutatedSources = {
+      discover: async () => ({ vms: mutatedVms, offline: 0, rejected: [], onlineVerified: true }),
+      withWindows: async <T>(work: (source: {
+        scan: (vm: typeof mutatedVms[number]) => Promise<ServerScan>;
+        expand: (scan: ServerScan, grp: { sid: string }) => Promise<{ users: Account[]; issues: string[] }>;
+      }) => Promise<T>) => work({
+        scan: async vm => ({
+          hostKey: vm.hostKey, address: '192.0.2.1', localSid: 'S-1-5-21-222', adSid: 'S-1-5-21-111',
+          timeout: 0, names: new Map(), issues: [],
+          ...(vm.vmId === 'server-1'
+            ? { adminPrincipals: [{ sid: 'S-1-5-21-111-9', name: 'AD\\alice.wu', kind: 'USER', user: alice }] }
+            : {}),
+          principals: vm.vmId === 'server-1'
+            ? [group, convertedGroup]
+            : vm.vmId === 'server-2'
+              ? [{ sid: 'S-1-5-21-222-4', name: 'VM1\\john.doe', kind: 'USER', user: localJohn }]
+              : [{ sid: 'S-1-5-21-111-9', name: 'AD\\alice.wu', kind: 'USER', user: alice }],
+        }),
+        expand: async (_scan, grp) => ({
+          users: grp.sid === convertedGroup.sid ? [bob] : [alice],
+          issues: [],
+        }),
+      }),
+      loadPolicies: async () => ({
+        policies: mutatedPolicies,
+        users: [
+          { ...alice, roleIds: ['role-alice'] },
+          { ...bob, roleIds: ['role-1'] },
+        ],
+      }),
+    };
+
+    const third = await runSnapshot(pool, null, (db, id) => collectInto(db, id, mutatedSources));
+    assert.equal(third.status, 'SUCCESS');
+    if (!('id' in third) || !third.runId) throw new Error('增量異動同步未完成');
+    assert.equal(third.id, first.id);
+    assert.equal((await pool.query('SELECT count(*)::int AS cnt FROM snapshots')).rows[0]?.cnt, 1);
+
+    const rev3 = (await pool.query<{ revision: string; grants_materialized: boolean }>('SELECT revision, grants_materialized FROM snapshots WHERE id=$1', [first.id])).rows[0];
+    assert.notEqual(rev3?.revision, rev1?.revision);
+    assert.equal(rev3?.grants_materialized, true);
+
+    // 驗證變更摘要精確度
+    const cs = third.changeSummary;
+    assert.ok(cs);
+    assert.deepEqual(cs.vms, { added: 1, updated: 2, removed: 0 });
+    assert.deepEqual(cs.policies, { added: 1, updated: 1, removed: 1 });
+    assert.ok((cs.rdp_principals?.added ?? 0) >= 1 && (cs.rdp_principals?.updated ?? 0) >= 1);
+    assert.ok((cs.rdp_group_users?.added ?? 0) >= 2 && (cs.rdp_group_users?.removed ?? 0) >= 1);
+    assert.ok((cs.grants?.added ?? 0) >= 2 && (cs.grants?.removed ?? 0) >= 2);
+    assert.ok(cs.total_changes > 0);
+
+    // 驗證即時表狀態、主機名互換、member_count 觸發器、is_admin 與物化交集 100% 一致
+    const vmRows = await pool.query<{ vm_id: string; hostname: string; host_key: string }>('SELECT vm_id, hostname, host_key FROM vms WHERE snapshot_id=$1 ORDER BY vm_id', [first.id]);
+    assert.deepEqual(vmRows.rows, [
+      { vm_id: 'server-1', hostname: 'VM2', host_key: 'vm2' },
+      { vm_id: 'server-2', hostname: 'VM1', host_key: 'vm1' },
+      { vm_id: 'server-3', hostname: 'VM3', host_key: 'vm3' },
+    ]);
+    const convertedRow = await pool.query<{ principal_kind: string; member_count: number }>(
+      "SELECT principal_kind, member_count FROM rdp_principals WHERE snapshot_id=$1 AND vm_id='server-1' AND sid=$2",
+      [first.id, convertedGroup.sid],
+    );
+    assert.deepEqual(convertedRow.rows[0], { principal_kind: 'GROUP', member_count: 1 });
+
+    const aliceGrants = await queryGrants(pool, first.id, searchFilters(new URLSearchParams('member=alice.wu&member_mode=exact')));
+    assert.equal(aliceGrants.total, 2);
+    assert.equal(aliceGrants.rows.find(r => r.ps_computer_name === 'VM2')?.is_admin, true);
+    assert.equal(aliceGrants.rows.find(r => r.ps_computer_name === 'VM3')?.is_admin, null);
+
+    const bobGrants = await queryGrants(pool, first.id, searchFilters(new URLSearchParams('member=bob.chen&member_mode=exact')));
+    assert.equal(bobGrants.total, 1);
+    assert.equal(bobGrants.rows[0]?.policy_name, 'allow-mary');
+    assert.equal(bobGrants.rows[0]?.is_admin, false);
+
+    // 驗證 /api/sync/changes 路由權限、篩選與分頁
+    const sessions = new Sessions();
+    const app = createApp(pool, {
+      systemAdmin: 'admin.user',
+      domain: 'ad',
+      isCollecting: () => false,
+      collection: { sessions, verify: async () => {}, start: () => null },
+    });
+    assert.equal((await app.request('/api/sync/changes?run_id=' + third.runId, {}, { peer: '127.0.0.1' })).status, 401);
+    const loginRes = await app.request('/api/session/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Host: 'localhost', Origin: 'http://localhost' },
+      body: JSON.stringify({ username: 'normal.user', password: 'fixture-password' }),
+    }, { peer: '127.0.0.1' });
+    assert.equal(loginRes.status, 200);
+    const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+    const authedGet = (url: string) => app.request(url, { headers: { Cookie: cookie, Host: 'localhost' } }, { peer: '127.0.0.1' });
+
+    const vmChangesRes = await authedGet(`/api/sync/changes?run_id=${third.runId}&entity_type=vm`);
+    assert.equal(vmChangesRes.status, 200);
+    const vmChanges = await vmChangesRes.json();
+    assert.equal(vmChanges.total, 3);
+    assert.equal(vmChanges.rows.filter((r: { change_type: string }) => r.change_type === 'added').length, 1);
+    assert.equal(vmChanges.rows.filter((r: { change_type: string }) => r.change_type === 'updated').length, 2);
+
+    const removedPolicyRes = await authedGet(`/api/sync/changes?run_id=${third.runId}&entity_type=policy&change_type=removed`);
+    const removedPolicy = await removedPolicyRes.json();
+    assert.equal(removedPolicy.total, 1);
+    assert.equal(removedPolicy.rows[0]?.entity_key, 'offline-policy');
+
+    const page1 = await (await authedGet(`/api/sync/changes?run_id=${third.runId}&page=1&page_size=2`)).json();
+    const page2 = await (await authedGet(`/api/sync/changes?run_id=${third.runId}&page=2&page_size=2`)).json();
+    assert.equal(page1.rows.length, 2);
+    assert.equal(page2.rows.length, 2);
+    assert.notEqual(page1.rows[0].id, page2.rows[0].id);
+
+    // 4. 失敗同步完全隔離：不影響已發布單一快照、不變動 revision、僅記錄 FAILED sync_runs
+    const fourth = await runSnapshot(pool, null, async db => {
+      await db.query("INSERT INTO _stg_vms (vm_id, hostname, host_key, scan_status, issues, admin_scan_complete) VALUES ('server-boom', 'BOOM', 'boom', 'PENDING', '[]', false)");
+      throw new Error('simulated mid-sync crash');
+    });
+    assert.equal(fourth.status, 'FAILED');
+    assert.equal((await pool.query("SELECT 1 FROM vms WHERE vm_id='server-boom'")).rowCount, 0);
+    assert.equal((await pool.query<{ revision: string }>('SELECT revision FROM snapshots WHERE id=$1', [first.id])).rows[0]?.revision, rev3?.revision);
+    assert.equal((await pool.query('SELECT count(*)::int AS cnt FROM sync_runs')).rows[0]?.cnt, 4);
+  } finally {
+    await pool.end();
+  }
+});
+
+test('migration 013 既有庫升級壓縮：保留最新發布快照為單一即時快照、歷史轉入 sync_runs 並搬移 SDP', {
+  skip: !process.env.DDP_TEST_POSTGRES,
+}, async () => {
+  const { readFile } = await import('node:fs/promises');
+  const sql = await readFile(new URL('../db/013_single_snapshot_incremental_sync.sql', import.meta.url), 'utf8');
+  const pool = database();
+  const client = await pool.connect();
+  try {
+    await migrate(pool);
+    await client.query('BEGIN');
+    // 模擬升級前狀態：清空既有資料，建立 2 筆含完整關聯證據之歷史 SUCCESS 快照，且 SDP 掛在較舊快照上
+    await client.query('TRUNCATE snapshots, sync_runs CASCADE');
+    const s1 = (await client.query<{ id: string }>(
+      "INSERT INTO snapshots (status, is_live, finished_at) VALUES ('SUCCESS', false, now() - interval '2 hours') RETURNING id",
+    )).rows[0].id;
+    const s2 = (await client.query<{ id: string }>(
+      "INSERT INTO snapshots (status, is_live, finished_at) VALUES ('SUCCESS', false, now() - interval '1 hour') RETURNING id",
+    )).rows[0].id;
+    await client.query(
+      "INSERT INTO vms (snapshot_id, vm_id, hostname, host_key, scan_status, issues) VALUES ($1, 'vm-old', 'VM-OLD', 'vm-old', 'SCANNED', '[]')",
+      [s1],
+    );
+    await client.query(
+      "INSERT INTO users (snapshot_id, account_key, username) VALUES ($1, 'ad\\john.doe', 'john.doe')",
+      [s1],
+    );
+    await client.query(
+      "INSERT INTO policies (snapshot_id, policy_id, role_id, role_name, policy_name, policy_status) VALUES ($1, 'pol-old', 'role-old', 'Role Old', 'pol-old', 'Active')",
+      [s1],
+    );
+    await client.query(
+      "INSERT INTO policy_targets (snapshot_id, policy_id, vm_id, target_end_server_id, target_server_raw, target_server_key, target_match_status) VALUES ($1, 'pol-old', 'vm-old', 'vm-old', 'VM-OLD', 'vm-old', 'matched_exact')",
+      [s1],
+    );
+    await client.query(
+      "INSERT INTO rdp_principals (snapshot_id, vm_id, sid, principal_name, principal_kind, user_key, principal_source) VALUES ($1, 'vm-old', 'S-1-5-21-1-1', 'AD\\john.doe', 'USER', 'ad\\john.doe', 'ActiveDirectory')",
+      [s1],
+    );
+    await client.query(
+      "INSERT INTO sdp_user (snapshot_id, user_key, account, bg, nb_hostnames) VALUES ($1, 'ad\\john.doe', 'john.doe', 'TEST', ARRAY['NB-MIG'])",
+      [s1],
+    );
+    await client.query("INSERT INTO sdp_vm (snapshot_id, host_key, hostname) VALUES ($1, 'vm1', 'VM1')", [s1]);
+    const req = (await client.query<{ id: string }>(
+      "INSERT INTO sdp_request (snapshot_id, request_id, user_key, bg, bu, host_key) VALUES ($1, 'REQ-MIG', 'ad\\john.doe', 'TEST', 'BU', 'vm1') RETURNING id",
+      [s1],
+    )).rows[0].id;
+    await client.query(
+      "INSERT INTO sdp_request_match (request_fk, policy_name, group_name) VALUES ($1, 'Role Mig', 'Group Mig')",
+      [req],
+    );
+
+    await client.query(sql);
+
+    const snaps = await client.query<{ id: string; is_live: boolean }>('SELECT id, is_live FROM snapshots');
+    assert.deepEqual(snaps.rows, [{ id: s2, is_live: true }]);
+    const runs = await client.query<{ snapshot_id: string; status: string }>('SELECT snapshot_id, status FROM sync_runs ORDER BY id');
+    assert.equal(runs.rows.length, 2);
+    assert.ok(runs.rows.every(r => r.snapshot_id === s2 && r.status === 'SUCCESS'));
+    const migratedSdp = await client.query<{ request_id: string; nb_hostnames: string[] }>(
+      `SELECT r.request_id, u.nb_hostnames
+       FROM sdp_request r
+       JOIN sdp_user u ON u.snapshot_id = r.snapshot_id AND u.user_key = r.user_key AND u.bg = r.bg
+       WHERE r.snapshot_id = $1`,
+      [s2],
+    );
+    assert.deepEqual(migratedSdp.rows, [{ request_id: 'REQ-MIG', nb_hostnames: ['NB-MIG'] }]);
+    await client.query('ROLLBACK');
+  } finally {
+    client.release();
     await pool.end();
   }
 });

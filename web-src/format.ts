@@ -1,4 +1,11 @@
-import type { AccessRole, CollectionProgress, SnapshotDiagnostics } from './types.ts';
+import type {
+  AccessRole,
+  CollectionProgress,
+  SnapshotDiagnostics,
+  SyncChangeSummary,
+  SyncChangeType,
+  SyncEntityType,
+} from './types.ts';
 
 export const accessLabels: Record<AccessRole, string> = {
   system_admin: 'System admin',
@@ -179,6 +186,76 @@ export function formatDiagnostics(info: SnapshotDiagnostics | undefined): string
   return counts.map(([title, count]) => `${title} ${count ?? 0}`).join(' · ');
 }
 
+export const syncEntityLabels: Record<SyncEntityType, string> = {
+  grant: '有效授權',
+  vm: 'VM 主機',
+  policy: 'Zentera Role',
+  policy_target: 'Policy 目標',
+  rdp_principal: 'RDP 直接成員',
+  user: '使用者帳號',
+};
+
+export const syncChangeLabels: Record<SyncChangeType, string> = {
+  added: '新增',
+  updated: '更新',
+  removed: '移除',
+};
+
+export function formatChangeSummary(summary: SyncChangeSummary | undefined): string {
+  if (!summary) return '-';
+  if (summary.migrated) return '歷史紀錄';
+  if (summary.initial_sync) {
+    const grants = summary.grants?.added ?? 0;
+    return grants ? `初次建立快照（有效授權 ${formatCount(grants)} 筆）` : '初次建立快照';
+  }
+  if (!summary.total_changes) return '無變更';
+  const parts: string[] = [];
+  const g = summary.grants;
+  if (g && (g.added || g.updated || g.removed)) {
+    parts.push(`授權 +${g.added} / ~${g.updated} / -${g.removed}`);
+  }
+  const v = summary.vms;
+  if (v && (v.added || v.updated || v.removed)) {
+    parts.push(`VM +${v.added} / ~${v.updated} / -${v.removed}`);
+  }
+  const p = summary.policies;
+  if (p && (p.added || p.updated || p.removed)) {
+    parts.push(`Role +${p.added} / ~${p.updated} / -${p.removed}`);
+  }
+  parts.push(`總異動 ${formatCount(summary.total_changes)} 筆`);
+  if (summary.details_truncated) parts.push('明細已截斷');
+  return parts.join(' · ');
+}
+
+export function formatChangeDiff(
+  before: Record<string, unknown> | null,
+  after: Record<string, unknown> | null,
+): string {
+  if (!before && !after) return '-';
+  if (!before && after) {
+    return Object.entries(after)
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .map(([k, v]) => `${labels[k] ?? k}: ${cellValue(v)}`)
+      .join(' · ') || '-';
+  }
+  if (before && !after) {
+    return Object.entries(before)
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .map(([k, v]) => `${labels[k] ?? k}: ${cellValue(v)}`)
+      .join(' · ') || '-';
+  }
+  const keys = new Set([...Object.keys(before!), ...Object.keys(after!)]);
+  const diffs: string[] = [];
+  for (const key of keys) {
+    const prev = cellValue(before![key]);
+    const next = cellValue(after![key]);
+    if (prev !== next) {
+      diffs.push(`${labels[key] ?? key}: ${prev || '(空)'} → ${next || '(空)'}`);
+    }
+  }
+  return diffs.join(' · ') || '內容已更新';
+}
+
 export function badgeTone(value: string | null | undefined): 'ok' | 'warn' | 'danger' | 'muted' | '' {
   switch (value) {
     case 'matched':
@@ -186,16 +263,19 @@ export function badgeTone(value: string | null | undefined): 'ok' | 'warn' | 'da
     case 'Active':
     case 'SUCCESS':
     case 'SCANNED':
+    case 'added':
       return 'ok';
     case 'mixed':
     case 'matched_normalized':
     case 'Pending':
     case 'PARTIAL':
     case 'sdp_request':
+    case 'updated':
       return 'warn';
     case 'orphan':
     case 'empty':
     case 'FAILED':
+    case 'removed':
       return 'danger';
     case 'Inactive':
       return 'muted';

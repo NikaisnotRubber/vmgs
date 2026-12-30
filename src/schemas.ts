@@ -75,6 +75,9 @@ export const snapshotIdSchema = v.pipe(
   v.check(isNonNegativeBigIntString, '無效的快照 ID'),
 );
 
+export const syncEntityTypeSchema = v.picklist(['vm', 'user', 'policy', 'policy_target', 'rdp_principal', 'grant']);
+export const syncChangeTypeSchema = v.picklist(['added', 'updated', 'removed']);
+
 export const credentialsSchema: v.GenericSchema<unknown, Credentials> = plainObject({
   username: v.pipe(
     v.string('請輸入有效的 AD 短帳號與密碼'),

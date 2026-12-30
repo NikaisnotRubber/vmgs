@@ -101,7 +101,7 @@ function SnapshotControls() {
 
   return (
     <div class="snapshot" id="snapshot-controls">
-      <label for="dataset" class="snapshot-label">快照</label>
+      <label for="dataset" class="snapshot-label">目前快照</label>
       <select
         id="dataset"
         class="mono"
