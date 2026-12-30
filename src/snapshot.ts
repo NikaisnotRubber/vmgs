@@ -79,10 +79,12 @@ export async function runSnapshot(pool: Pool, scheduledFor: string | null,
             [id],
           );
         }
+        await db.query('SELECT ddp.materialize_snapshot_grants($1)', [id]);
         await refreshSnapshotSummary(db, id);
         await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, finished_at=clock_timestamp() WHERE id=$1',
           [id, result.status, result.diagnostics]);
       });
+      await db.query('ANALYZE ddp.snapshot_grants').catch(() => {});
     } catch (error) {
       result = { status: 'FAILED', diagnostics: {
         error: error instanceof CollectionError ? error.message : '採集失敗，請檢查 zCenter、RPC 與 PostgreSQL 設定',
@@ -91,6 +93,7 @@ export async function runSnapshot(pool: Pool, scheduledFor: string | null,
         typeof error === 'object' && error && 'code' in error ? error.code : '');
       // 清除本次 RUNNING 階段可能已分批寫入的暫存子列，保留失敗快照紀錄且不影響先前已發布快照。
       await withShortTx(db, async () => {
+        await db.query('DELETE FROM snapshot_grants WHERE snapshot_id=$1', [id]);
         await db.query('DELETE FROM snapshot_summary WHERE snapshot_id=$1', [id]);
         await db.query('DELETE FROM policy_targets WHERE snapshot_id=$1', [id]);
         await db.query('DELETE FROM user_policies WHERE snapshot_id=$1', [id]);
@@ -98,7 +101,7 @@ export async function runSnapshot(pool: Pool, scheduledFor: string | null,
         await db.query('DELETE FROM vms WHERE snapshot_id=$1', [id]);
         await db.query('DELETE FROM snapshot_user_sdp WHERE snapshot_id=$1', [id]);
         await db.query('DELETE FROM users WHERE snapshot_id=$1', [id]);
-        await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, finished_at=clock_timestamp() WHERE id=$1',
+        await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, grants_materialized=false, finished_at=clock_timestamp() WHERE id=$1',
           [id, result.status, result.diagnostics]);
       });
     }

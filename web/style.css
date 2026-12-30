@@ -276,7 +276,7 @@ textarea { resize: vertical; inline-size: 100%; }
 /* High-Density Spreadsheet Tables */
 .tables { display: flex; flex-direction: column; gap: 12px; margin-block-start: 8px; }
 .table-region {
-  max-inline-size: 100%; max-block-size: 62vh; overflow: auto;
+  max-inline-size: 100%; max-block-size: 62vh; overflow: auto; scrollbar-gutter: stable;
   border: 1px solid var(--outline); border-radius: var(--radius); contain: layout style;
 }
 .table-card > .table-region { border: 0; border-radius: 0; }
@@ -392,14 +392,44 @@ td:focus-visible, th:focus-visible { outline: 2px solid var(--primary); outline-
 }
 .progress-card progress { inline-size: 100%; block-size: 8px; }
 
-/* Native Modal Dialogs (Stitch + Modern Web Guidance) */
+/* Native Modal Dialogs (Stitch + Modern Web Guidance: animate-to-from-top-layer) */
 dialog {
   border: 1px solid var(--outline-variant); border-radius: var(--radius-md); padding: 18px;
   max-inline-size: min(52rem, 94vw); max-block-size: 88vh; overflow: auto;
   color: var(--on-surface); background: var(--dialog-surface);
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 180ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
 }
+dialog[open] { opacity: 1; }
 dialog:modal { overscroll-behavior: contain; }
-dialog::backdrop { background: var(--backdrop); overflow: hidden; overscroll-behavior: contain; }
+dialog::backdrop {
+  background: var(--backdrop); opacity: 0; overflow: hidden; overscroll-behavior: contain;
+  transition-property: opacity, display, overlay;
+  transition-duration: 180ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+dialog[open]::backdrop { opacity: 1; }
+@starting-style {
+  dialog[open] { opacity: 0; }
+  dialog[open]::backdrop { opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  dialog { transform: translateY(6px) scale(0.985); }
+  dialog[open] { transform: none; }
+  dialog[data-closing] { transform: translateY(6px) scale(0.985); }
+  @starting-style {
+    dialog[open] { transform: translateY(6px) scale(0.985); }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog, dialog::backdrop { transition-duration: 100ms; }
+}
+dialog[data-closing] { opacity: 0; pointer-events: none; }
+dialog[data-closing]::backdrop { opacity: 0; }
 dialog h2 { margin-block-end: 12px; }
 .dialog-actions { justify-content: flex-end; margin-block-start: 14px; }
 #filter-dialog { inline-size: min(28rem, 94vw); }

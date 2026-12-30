@@ -119,15 +119,18 @@ const MIGRATIONS = [
   { version: 9, file: '../db/009_admin_scan_coverage.sql' },
   { version: 10, file: '../db/010_vm_job_limits.sql' },
   { version: 11, file: '../db/011_performance_and_stats.sql' },
+  { version: 12, file: '../db/012_snapshot_grants_read_model.sql' },
 ] as const;
 
 const INTEGRATION_READER_RELATIONS = `schema_migrations, snapshots, vms, users, rdp_principals, rdp_group_users,
   vm_admin_principals, vm_admin_group_users, v_vm_admin, vm_role_assignments,
-  policies, policy_targets, user_policies, v_vm_user, v_policy_status, snapshot_user_sdp, explorer_user, v_sdp_request`;
+  policies, policy_targets, user_policies, v_vm_user, v_policy_status,
+  snapshot_grants, snapshot_summary, snapshot_user_sdp, explorer_user, v_sdp_request`;
 
 const SQL_READER_RELATIONS = `snapshots, vms, users, rdp_principals, rdp_group_users,
   vm_admin_principals, vm_admin_group_users, v_vm_admin, vm_role_assignments,
-  policies, policy_targets, user_policies, v_vm_user, v_policy_status, v_access_grant`;
+  policies, policy_targets, user_policies, v_vm_user, v_policy_status,
+  snapshot_grants, snapshot_summary, v_access_grant`;
 
 async function provisionReadOnlyRole(
   client: PoolClient,

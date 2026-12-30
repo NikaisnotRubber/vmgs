@@ -1,6 +1,6 @@
 import { render } from 'hono/jsx/dom';
 import { App } from './App.tsx';
-import { loadSession } from './store.ts';
+import { loadSession } from './state/session.ts';
 import { initTheme } from './theme.ts';
 
 initTheme();

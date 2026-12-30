@@ -1,6 +1,7 @@
+import type { ProfileData } from './api-contract.ts';
 import type { QueryClient } from './db.ts';
 
-export type Profile = { account: string; name: string; firstName: string; lastName: string; email: string; department: string; supervisor: string; bg: string; bu: string };
+export type Profile = ProfileData;
 type CachedProfile = { expires: number; data: Profile; fetchedAt: string; chineseName: string | null };
 type DirectoryLookupResult =
   | ({ status: 'ok'; cached: boolean } & CachedProfile)

@@ -1,9 +1,13 @@
 import { batch, effect, signal } from 'hono/jsx/signal';
 import { bindSelect } from '../signals.ts';
-import { datasetResetSeq, formatCount, rpc, unwrap } from '../store.ts';
-import type { ReportType } from '../types.ts';
+import { rpc, unwrap } from '../api.ts';
+import { formatCount } from '../format.ts';
+import { datasetResetSeq } from '../state/dataset.ts';
+import type { ReportRowByType, ReportType } from '../types.ts';
 import { DetailTable } from './DataTable.tsx';
 import { runDatasetQuery } from './panel-utils.ts';
+
+type ReportResult = { [K in ReportType]: { type: K; rows: ReportRowByType[K][] } }[ReportType];
 
 const REPORT_META: Record<ReportType, { title: string; cols: string[] }> = {
   orphans: { title: '未對應的 Policy 目標', cols: ['server_key', 'target_server_raw', 'target_count', 'policy_count'] },
@@ -11,14 +15,14 @@ const REPORT_META: Record<ReportType, { title: string; cols: string[] }> = {
   multi_server_members: { title: '多台 VM 的 Windows RDP 成員', cols: ['member_name', 'user_key', 'server_count', 'group_count', 'servers'] },
 };
 
-function fetchReport(type: ReportType, dataset: string) {
+async function fetchReport(type: ReportType, dataset: string): Promise<ReportResult> {
   switch (type) {
     case 'orphans':
-      return unwrap(rpc.api.reports.orphans.$get({ query: { dataset } }), '產生報表失敗');
+      return { type, rows: (await unwrap(rpc.api.reports.orphans.$get({ query: { dataset } }), '產生報表失敗')).rows };
     case 'no_target':
-      return unwrap(rpc.api.reports.no_target.$get({ query: { dataset } }), '產生報表失敗');
+      return { type, rows: (await unwrap(rpc.api.reports.no_target.$get({ query: { dataset } }), '產生報表失敗')).rows };
     case 'multi_server_members':
-      return unwrap(rpc.api.reports.multi_server_members.$get({ query: { dataset } }), '產生報表失敗');
+      return { type, rows: (await unwrap(rpc.api.reports.multi_server_members.$get({ query: { dataset } }), '產生報表失敗')).rows };
   }
 }
 
@@ -26,7 +30,7 @@ export function ReportsPanel() {
   const reportType = signal<ReportType>('orphans');
   const reportStatus = signal('');
   const reportBusy = signal(false);
-  const reportResult = signal<{ type: ReportType; rows: Record<string, unknown>[] } | null>(null);
+  const reportResult = signal<ReportResult | null>(null);
 
   effect(() => {
     void datasetResetSeq.value;
@@ -43,11 +47,11 @@ export function ReportsPanel() {
       { busy: reportBusy, status: reportStatus, data: reportResult },
       '產生報表失敗',
       async (dataset, isCurrent) => {
-        const data = await fetchReport(type, dataset);
+        const result = await fetchReport(type, dataset);
         if (!isCurrent()) return;
         batch(() => {
-          reportStatus.value = `共 ${formatCount(data.rows.length)} 筆`;
-          reportResult.value = { type, rows: data.rows };
+          reportStatus.value = `共 ${formatCount(result.rows.length)} 筆`;
+          reportResult.value = result;
         });
       },
     );

@@ -1,25 +1,16 @@
 import { signal } from 'hono/jsx/signal';
+import { getSessionSignal, rpc, unwrap } from '../api.ts';
+import { displayValues, errorMessage, fmt, formatCount, formatDiagnostics, phaseLabels, summaryLabels } from '../format.ts';
+import { loadDatasets, summaryData } from '../state/dataset.ts';
 import {
   collectionProgress,
-  displayValues,
-  errorMessage,
-  fmt,
-  formatCount,
-  formatDiagnostics,
-  getExplorerSignal,
-  loadDatasets,
   manualEnabled,
-  phaseLabels,
   refreshStatus,
-  rpc,
   scheduleEnabled,
   scheduleReady,
   scheduleStatusText,
   statusRuns,
-  summaryData,
-  summaryLabels,
-  unwrap,
-} from '../store.ts';
+} from '../state/session.ts';
 import { DataTable } from './DataTable.tsx';
 import { ReloadIcon } from './Icons.tsx';
 
@@ -95,7 +86,7 @@ export function StatusPanel() {
   const submitOperator = async (mode: 'collect' | 'schedule') => {
     if (collectBusy.peek()) return;
     collectBusy.value = true;
-    const signalAbort = getExplorerSignal();
+    const signalAbort = getSessionSignal();
     try {
       if (mode === 'schedule') {
         await unwrap(rpc.api.session.schedule.$post({ json: {} }), '操作失敗');

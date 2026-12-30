@@ -1,30 +1,23 @@
 import { batch, effect, signal } from 'hono/jsx/signal';
 import type { ReadonlySignal } from 'hono/jsx/signal';
 import { bindInput, bindSelect } from '../signals.ts';
-import {
-  canEditStatus,
-  datasetResetSeq,
-  displayValues,
-  errorMessage,
-  grantKeys,
-  rpc,
-  runQuery,
-  selectedDatasetId,
-  unwrap,
-} from '../store.ts';
-import type { ServerDetailResponse, VmRole, VmRoleAssignment } from '../types.ts';
+import { rpc, unwrap } from '../api.ts';
+import { displayValues, errorMessage, grantKeys } from '../format.ts';
+import { datasetResetSeq, selectedDatasetId } from '../state/dataset.ts';
+import { runQuery } from '../state/query.ts';
+import { canEditStatus } from '../state/session.ts';
+import type { GrantRecord, ServerDetailResponse, VmRole, VmRoleAssignment } from '../types.ts';
 import { DetailTable } from './DataTable.tsx';
 import { CapacitySummary, Inventory } from './Inventory.tsx';
 import { runDatasetQuery } from './panel-utils.ts';
 
 function syncGrantRoleFlags(
-  grants: Record<string, unknown>[],
+  grants: readonly GrantRecord[],
   roles: readonly VmRoleAssignment[],
-): Record<string, unknown>[] {
+): GrantRecord[] {
   const byUser = new Map(roles.map(item => [item.user_key.toLowerCase(), item.role]));
   return grants.map(grant => {
-    const userKey = typeof grant.user_key === 'string' ? grant.user_key.toLowerCase() : '';
-    const assigned = userKey ? byUser.get(userKey) : undefined;
+    const assigned = byUser.get(grant.user_key.toLowerCase());
     return {
       ...grant,
       is_leader: assigned === 'leader',
@@ -172,9 +165,7 @@ export function ServerPanel({ limitRevision }: { limitRevision: ReadonlySignal<n
 
   const candidateAccounts = data
     ? [...new Map([
-      ...data.members
-        .filter((row): row is { user_key: string; username?: string } => typeof row.user_key === 'string')
-        .map(row => [row.user_key, typeof row.username === 'string' ? row.username : row.user_key] as const),
+      ...data.members.map(row => [row.user_key, row.username] as const),
       ...data.admins.map(row => [row.user_key, row.username] as const),
     ]).entries()]
     : [];

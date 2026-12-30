@@ -682,3 +682,88 @@ test('migration 011 預計算精確去重使用者摘要並以觸發器維護 me
     await pool.end();
   }
 });
+
+test('migration 012 物化 snapshot_grants 與原始交集完全一致，支援即時幹部疊加、異動失效保護與失敗清除', {
+  skip: !process.env.DDP_TEST_POSTGRES,
+}, async () => {
+  const { updateServerRole } = await import('../src/search.ts');
+  const pool = database();
+  try {
+    await migrate(pool);
+    const result = await runSnapshot(pool, null, (db, id) => collectInto(db, id, fakeSources));
+    if (!('id' in result)) throw new Error('快照未建立');
+
+    // 1. 發布後自動完成物化，且 snapshot_grants 與未物化即時視圖完全一致
+    const flag = await pool.query<{ grants_materialized: boolean }>(
+      'SELECT grants_materialized FROM snapshots WHERE id=$1',
+      [result.id],
+    );
+    assert.equal(flag.rows[0]?.grants_materialized, true);
+
+    const materializedGrants = (await pool.query(
+      `SELECT policy_id, target_server_raw, vm_id, rdp_id, user_key, policy_match_status, target_match_status
+       FROM v_access_grant WHERE snapshot_id=$1
+       ORDER BY policy_id, target_server_raw NULLS FIRST, vm_id NULLS FIRST, rdp_id NULLS FIRST, user_key NULLS FIRST`,
+      [result.id],
+    )).rows;
+    assert.ok(materializedGrants.length > 0);
+
+    // 暫時關閉旗標比對未物化 fallback 結果，驗證兩條路徑逐列相等
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('UPDATE snapshots SET grants_materialized=false WHERE id=$1', [result.id]);
+      const liveGrants = (await client.query(
+        `SELECT policy_id, target_server_raw, vm_id, rdp_id, user_key, policy_match_status, target_match_status
+         FROM v_access_grant WHERE snapshot_id=$1
+         ORDER BY policy_id, target_server_raw NULLS FIRST, vm_id NULLS FIRST, rdp_id NULLS FIRST, user_key NULLS FIRST`,
+        [result.id],
+      )).rows;
+      assert.deepEqual(materializedGrants, liveGrants);
+      await client.query('ROLLBACK');
+    } finally {
+      client.release();
+    }
+
+    // 2. 更新 VM 幹部角色不影響 grants_materialized，且即時反映於 v_explorer_grant
+    await updateServerRole(pool, result.id, { dataset: result.id, host_key: 'vm1', user_key: john.accountKey, role: 'leader' }, 'ad');
+    const afterRoleFlag = await pool.query<{ grants_materialized: boolean }>(
+      'SELECT grants_materialized FROM snapshots WHERE id=$1',
+      [result.id],
+    );
+    assert.equal(afterRoleFlag.rows[0]?.grants_materialized, true);
+    const roleCheck = await queryUsers(pool, result.id, searchFilters(new URLSearchParams('member=john.doe')));
+    assert.equal(roleCheck.rows[0]?.relations.some(r => r.ps_computer_name === 'VM1' && r.is_leader), true);
+
+    // 3. 若測試或維運直接異動原始證據表，防禦性觸發器自動失效物化旗標並立即切換回即時檢視
+    await pool.query(
+      `INSERT INTO rdp_principals (snapshot_id, vm_id, sid, principal_name, principal_kind, user_key, principal_source)
+       VALUES ($1, 'server-2', 'S-1-5-21-999-888', 'AD\\john.doe', 'USER', $2, 'ActiveDirectory')`,
+      [result.id, john.accountKey],
+    );
+    const invalidatedFlag = await pool.query<{ grants_materialized: boolean }>(
+      'SELECT grants_materialized FROM snapshots WHERE id=$1',
+      [result.id],
+    );
+    assert.equal(invalidatedFlag.rows[0]?.grants_materialized, false);
+    const afterMutate = await queryUsers(pool, result.id, searchFilters(new URLSearchParams('member=john.doe')));
+    assert.deepEqual(afterMutate.rows[0]?.relations.map(r => r.ps_computer_name), ['VM1', 'VM2']);
+
+    // 4. 失敗快照清除 snapshot_grants 且維持 grants_materialized=false
+    const failed = await runSnapshot(pool, null, async () => {
+      throw new Error('forced failure');
+    });
+    assert.equal(failed.status, 'FAILED');
+    if ('id' in failed) {
+      const failedState = await pool.query<{ grants_materialized: boolean; cnt: number }>(
+        `SELECT s.grants_materialized,
+                (SELECT count(*)::int FROM snapshot_grants sg WHERE sg.snapshot_id = s.id) AS cnt
+         FROM snapshots s WHERE s.id=$1`,
+        [failed.id],
+      );
+      assert.deepEqual(failedState.rows[0], { grants_materialized: false, cnt: 0 });
+    }
+  } finally {
+    await pool.end();
+  }
+});

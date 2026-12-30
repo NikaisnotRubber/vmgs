@@ -2,20 +2,19 @@ import { ErrorBoundary } from 'hono/jsx/dom';
 import { computed, signal } from 'hono/jsx/signal';
 import type { Signal } from 'hono/jsx/signal';
 import type { PropsWithChildren } from 'hono/jsx';
+import { rpc, unwrap } from './api.ts';
+import { errorMessage } from './format.ts';
 import { bindInput } from './signals.ts';
+import { snapshotMessage } from './state/dataset.ts';
 import {
   activePanel,
-  errorMessage,
   isSystemAdmin,
   loadSession,
   loginStatusText,
   logoutStatusText,
-  rpc,
   sessionView,
   showExplorer,
-  snapshotMessage,
-  unwrap,
-} from './store.ts';
+} from './state/session.ts';
 import type { PanelId } from './types.ts';
 import { AccessPanel } from './components/AccessPanel.tsx';
 import { JobLimitsPanel } from './components/JobLimitsPanel.tsx';
@@ -27,7 +26,10 @@ import { ReportsPanel } from './components/ReportsPanel.tsx';
 import { SqlPanel } from './components/SqlPanel.tsx';
 import { StatusPanel } from './components/StatusPanel.tsx';
 import { SdpPanel } from './components/SdpPanel.tsx';
-import { FilterDialog, MemberNamesDialog, RoleDialog, SdpEditDialog, StatusDialog } from './components/Dialogs.tsx';
+import { MemberNamesDialog, RoleDialog } from './components/dialogs/DetailDialogs.tsx';
+import { FilterDialog } from './components/dialogs/FilterDialog.tsx';
+import { SdpEditDialog } from './components/dialogs/SdpEditDialog.tsx';
+import { StatusDialog } from './components/dialogs/StatusDialog.tsx';
 
 function LoginGate() {
   const loginUsername = signal('');

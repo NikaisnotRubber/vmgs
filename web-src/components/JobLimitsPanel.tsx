@@ -1,6 +1,8 @@
 import { batch, computed, effect, signal } from 'hono/jsx/signal';
 import { bindInput, useStableRef } from '../signals.ts';
-import { activePanel, errorMessage, rpc, unwrap } from '../store.ts';
+import { rpc, unwrap } from '../api.ts';
+import { errorMessage } from '../format.ts';
+import { activePanel } from '../state/session.ts';
 import type { JobLimitsResponse } from '../types.ts';
 
 export function JobLimitsPanel({ onSaved }: { onSaved: () => void }) {

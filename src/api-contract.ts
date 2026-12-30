@@ -56,13 +56,13 @@ export interface StatusResponse {
   collecting: boolean;
   scheduleEnabled: boolean;
   scheduleReady: boolean;
-  scheduleCrons?: string[];
-  scheduleTimezone?: string;
+  scheduleCrons: string[];
+  scheduleTimezone: string;
   manualEnabled: boolean;
   sqlEnabled: boolean;
   profileEnabled: boolean;
   localOperations: boolean;
-  canEditStatus?: boolean;
+  canEditStatus: boolean;
 }
 
 export interface CollectionProgress {
@@ -81,15 +81,15 @@ export interface CollectionProgressResponse {
 }
 
 export interface AdGroupSyncResult {
-  action: 'remove' | 'add';
-  status: 'completed' | 'noop' | 'skipped' | 'partial' | 'failed';
-  account: string;
-  changedGroups: string[];
-  unchangedGroups: string[];
-  missingGroups: string[];
-  failedGroups: string[];
-  userNotFound: boolean;
-  message: string;
+  readonly action: 'remove' | 'add';
+  readonly status: 'completed' | 'noop' | 'skipped' | 'partial' | 'failed';
+  readonly account: string;
+  readonly changedGroups: readonly string[];
+  readonly unchangedGroups: readonly string[];
+  readonly missingGroups: readonly string[];
+  readonly failedGroups: readonly string[];
+  readonly userNotFound: boolean;
+  readonly message: string;
 }
 
 export interface UpdateUserStatusRequest {
@@ -102,15 +102,15 @@ export interface UpdateUserStatusRequest {
 }
 
 export interface UpdateUserStatusResponse {
-  ok: true;
-  status: AccountStatus;
-  loa_start_date: string | null;
-  loa_end_date: string | null;
-  version: number;
-  ad_sync: AdGroupSyncResult | null;
+  readonly ok: true;
+  readonly status: AccountStatus;
+  readonly loa_start_date: string | null;
+  readonly loa_end_date: string | null;
+  readonly version: number;
+  readonly ad_sync: AdGroupSyncResult | null;
 }
 
-export interface GrantRelation {
+export interface GrantRecord {
   policy_name: string | null;
   ps_computer_name: string | null;
   group_name: string | null;
@@ -137,6 +137,9 @@ export interface GrantRelation {
   is_leader: boolean;
   is_deputy: boolean;
   is_admin: boolean | null;
+}
+
+export interface GrantRelation extends GrantRecord {
   matched: boolean;
 }
 
@@ -165,13 +168,13 @@ export interface QueryUsersResponse {
 export interface ProfileData {
   account: string;
   name: string;
-  firstName?: string;
-  lastName?: string;
-  email?: string;
-  department?: string;
-  supervisor?: string;
-  bg?: string;
-  bu?: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  department: string;
+  supervisor: string;
+  bg: string;
+  bu: string;
 }
 
 export interface DirectoryBatchRequest {
@@ -190,7 +193,35 @@ export type ColumnFilter =
   | { include: FilterValue[] }
   | { exclude: FilterValue[] };
 
-export type SummaryData = Record<string, string | number | null | Record<string, number>>;
+export interface SnapshotSummaryData {
+  policies: number;
+  servers: number;
+  rdp_principals: number;
+  authorized_users: number;
+  members: number;
+  ad_members: number;
+  local_members: number;
+  user_policies: number;
+  access_grants: number;
+  orphan_targets: number;
+  policy_targets: number;
+  group_links: number;
+  grant_rows: number;
+  policy_distribution: Record<string, number>;
+  target_distribution: Record<string, number>;
+  object_distribution: Record<string, number>;
+  principal_distribution: Record<string, number>;
+}
+
+export interface SdpSummaryFields {
+  sdp_pairs?: number;
+  sdp_requests?: number;
+  sdp_accounts?: number;
+  sdp_vms?: number;
+  sdp_confirmed_at?: string | null;
+}
+
+export type SummaryData = SnapshotSummaryData & SdpSummaryFields;
 
 export type VmRole = 'leader' | 'deputy';
 
@@ -205,6 +236,38 @@ export interface VmAdminMember {
   principal_name: string;
   principal_kind: string;
   principal_source: string | null;
+  username: string;
+  user_key: string;
+}
+
+export interface ServerPrincipalEntry {
+  principal_name: string;
+  principal_kind: string;
+  principal_source: string | null;
+  sid: string;
+  member_count: number;
+}
+
+export interface ServerMemberEntry {
+  principal_name: string;
+  principal_kind: string;
+  username: string;
+  user_key: string;
+}
+
+export interface ServerTargetEntry {
+  policy_id: string;
+  policy_name: string;
+  role_name: string;
+  target_server_raw: string;
+  target_match_status: string;
+}
+
+export interface MemberWindowMembership {
+  hostname: string;
+  host_key: string;
+  principal_name: string;
+  principal_kind: string;
   username: string;
   user_key: string;
 }
@@ -255,12 +318,12 @@ export interface ServerDetailResponse {
   key: string;
   capacity: VmCapacity | null;
   vm: { vm_id: string; hostname: string; host_key: string; scan_status: string; admin_scan_complete: boolean; issues: string[] } | null;
-  entries: Record<string, unknown>[];
-  grants: Record<string, unknown>[];
-  members: Record<string, unknown>[];
+  entries: ServerPrincipalEntry[];
+  grants: GrantRecord[];
+  members: ServerMemberEntry[];
   admins: VmAdminMember[];
   roles: VmRoleAssignment[];
-  targets: Record<string, unknown>[];
+  targets: ServerTargetEntry[];
   member_count?: number;
   admin_count?: number;
   policy_count?: number;
@@ -268,10 +331,10 @@ export interface ServerDetailResponse {
 
 export interface MemberDetailResponse {
   key: string;
-  rows: Record<string, unknown>[];
+  rows: GrantRecord[];
   server_count: number;
   servers: (string | null)[];
-  windows_memberships: (Record<string, unknown> & { host_key?: string })[];
+  windows_memberships: MemberWindowMembership[];
 }
 
 export interface SdpEditMeta {
@@ -325,8 +388,35 @@ export interface ManualRunStatusResponse {
   id?: string;
 }
 
-export interface ReportRowsResponse {
-  rows: Record<string, unknown>[];
+export interface OrphanReportRow {
+  server_key: string;
+  target_server_raw: string;
+  target_count: number;
+  policy_count: number;
+}
+
+export interface NoTargetReportRow {
+  policy_name: string;
+  role_name: string;
+  policy_status: string;
+}
+
+export interface MultiServerMemberReportRow {
+  member_name: string;
+  user_key: string;
+  server_count: number;
+  group_count: number;
+  servers: string;
+}
+
+export interface ReportRowByType {
+  orphans: OrphanReportRow;
+  no_target: NoTargetReportRow;
+  multi_server_members: MultiServerMemberReportRow;
+}
+
+export interface ReportRowsResponse<T extends ReportType = ReportType> {
+  rows: ReportRowByType[T][];
 }
 
 export interface ApiErrorResponse {
@@ -414,13 +504,13 @@ export type GuiApiSchema = {
     $get: JsonEndpoint<{ query: { dataset: string; source: SourceKind } }, SummaryData>;
   };
   '/api/reports/orphans': {
-    $get: JsonEndpoint<{ query: { dataset: string } }, ReportRowsResponse>;
+    $get: JsonEndpoint<{ query: { dataset: string } }, ReportRowsResponse<'orphans'>>;
   };
   '/api/reports/no_target': {
-    $get: JsonEndpoint<{ query: { dataset: string } }, ReportRowsResponse>;
+    $get: JsonEndpoint<{ query: { dataset: string } }, ReportRowsResponse<'no_target'>>;
   };
   '/api/reports/multi_server_members': {
-    $get: JsonEndpoint<{ query: { dataset: string } }, ReportRowsResponse>;
+    $get: JsonEndpoint<{ query: { dataset: string } }, ReportRowsResponse<'multi_server_members'>>;
   };
   '/api/export.csv': {
     $get: StreamEndpoint<{ query: Record<string, string> }>;

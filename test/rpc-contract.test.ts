@@ -11,7 +11,8 @@ import { Sessions } from '../src/session.ts';
 import type { GuiApiApp, GuiApiSchema } from '../src/api-contract.ts';
 import { createApp, createExportBatchFormatter } from '../src/http.ts';
 import type { AppType } from '../src/http.ts';
-import { showLogin, source, localOperations } from '../web-src/store.ts';
+import { source } from '../web-src/state/dataset.ts';
+import { localOperations, showLogin } from '../web-src/state/session.ts';
 import { bindCheck, bindInput, bindSelect } from '../web-src/signals.ts';
 
 // 編譯期契約保護：確保 `src/http.ts` 的鏈式路由覆蓋前端共享契約 `GuiApiSchema` 的每一條路徑。
@@ -33,11 +34,64 @@ const _accessReads: {
   [Path in AccessGet]: Matches<Extract<BackendSchema[Path]['$get'], { status: 200 }>, GuiApiSchema[Path]['$get']>;
 } = { '/api/access': true, '/api/access/candidates': true, '/api/job-limits': true, '/api/server/inventory': true };
 void _accessReads;
-const _serverOutput: Matches<
-  Extract<BackendSchema['/api/server']['$get'], { status: 200 }>['output'],
-  JSONParsed<GuiApiSchema['/api/server']['$get']['output']>
-> = true;
-void _serverOutput;
+
+type CheckedGetOutput =
+  | '/api/health'
+  | '/api/session'
+  | '/api/datasets'
+  | '/api/status'
+  | '/api/summary'
+  | '/api/server'
+  | '/api/member'
+  | '/api/query/name-list'
+  | '/api/reports/orphans'
+  | '/api/reports/no_target'
+  | '/api/reports/multi_server_members';
+const _getOutputs: {
+  [Path in CheckedGetOutput]: Matches<
+    Extract<BackendSchema[Path]['$get'], { status: 200 }>['output'],
+    JSONParsed<GuiApiSchema[Path]['$get']['output']>
+  >;
+} = {
+  '/api/health': true,
+  '/api/session': true,
+  '/api/datasets': true,
+  '/api/status': true,
+  '/api/summary': true,
+  '/api/server': true,
+  '/api/member': true,
+  '/api/query/name-list': true,
+  '/api/reports/orphans': true,
+  '/api/reports/no_target': true,
+  '/api/reports/multi_server_members': true,
+};
+void _getOutputs;
+
+type CheckedPostOutput =
+  | '/api/session/login'
+  | '/api/session/logout'
+  | '/api/session/schedule'
+  | '/api/snapshot/user-status'
+  | '/api/snapshot/users'
+  | '/api/sdp/users'
+  | '/api/sdp/requests/edit'
+  | '/api/sql';
+const _postOutputs: {
+  [Path in CheckedPostOutput]: Matches<
+    Extract<BackendSchema[Path]['$post'], { status: 200 }>['output'],
+    JSONParsed<GuiApiSchema[Path]['$post']['output']>
+  >;
+} = {
+  '/api/session/login': true,
+  '/api/session/logout': true,
+  '/api/session/schedule': true,
+  '/api/snapshot/user-status': true,
+  '/api/snapshot/users': true,
+  '/api/sdp/users': true,
+  '/api/sdp/requests/edit': true,
+  '/api/sql': true,
+};
+void _postOutputs;
 
 test('Hono v5 testClient + hc + parseResponse communicate with chained GUI API routes and surface DetailedError', async () => {
   const pool = {

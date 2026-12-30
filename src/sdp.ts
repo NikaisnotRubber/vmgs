@@ -124,7 +124,7 @@ export async function editRequest(pool: Pool, snapshot: string, edit: unknown, r
     if (!identityChanged && (nbChanged || original.bu !== fields.bu || original.account !== fields.account)) await db.query(`UPDATE sdp_user SET nb_hostnames=$4,account=$5,updated_at=clock_timestamp(),version=version+1
       WHERE snapshot_id=$1 AND user_key=$2 AND bg=$3`, [snapshot, fields.userKey, fields.bg, fields.names, fields.account]);
     await db.query('DELETE FROM sdp_request WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM sdp_request_match WHERE request_fk=$1)', [original.request_fk]);
-    return { ok: true };
+    return { ok: true as const };
   }, true);
 }
 

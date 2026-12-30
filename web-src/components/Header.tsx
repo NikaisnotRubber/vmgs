@@ -1,29 +1,19 @@
 import { signal } from 'hono/jsx/signal';
+import { rpc, unwrap } from '../api.ts';
+import { accessLabels, displayValues, errorMessage, fmt, formatCount } from '../format.ts';
+import { changeDataset, datasets, loadDatasets, sdpPairsCount, selectedDatasetId, summaryData } from '../state/dataset.ts';
+import { loadSDP } from '../state/sdp.ts';
 import {
-  accessLabels,
   activePanel,
-  changeDataset,
-  datasets,
-  displayValues,
-  errorMessage,
-  fmt,
-  formatCount,
   isSystemAdmin,
-  loadDatasets,
-  loadSDP,
   localOperations,
   logoutStatusText,
   refreshStatus,
-  rpc,
-  sdpPairsCount,
-  selectedDatasetId,
   sessionStatus,
   sessionView,
   showLogin,
   sqlEnabled,
-  summaryData,
-  unwrap,
-} from '../store.ts';
+} from '../state/session.ts';
 import type { PanelId, SummaryData } from '../types.ts';
 import {
   isDarkTheme,
@@ -46,8 +36,10 @@ const NAV_ITEMS: readonly { id: PanelId; label: string }[] = [
   { id: 'limits', label: '職系人數上限' },
 ];
 
+type SummaryPillKey = 'policies' | 'servers' | 'authorized_users' | 'members' | 'orphan_targets';
+
 interface SummaryPillSpec {
-  readonly key: string;
+  readonly key: SummaryPillKey;
   readonly label: string;
   readonly className?: string;
   readonly tooltip?: (summary: SummaryData) => string | undefined;
@@ -64,14 +56,8 @@ const SUMMARY_PILLS: readonly SummaryPillSpec[] = [
   {
     key: 'members',
     label: 'Windows 成員',
-    tooltip: summary => {
-      const ad = summary.ad_members;
-      const local = summary.local_members;
-      if (typeof ad === 'number' && typeof local === 'number') {
-        return `所有 VM 的不重複 Windows RDP 成員（AD ${formatCount(ad)}、本機逐機 ${formatCount(local)}）`;
-      }
-      return '所有 VM 的不重複 Windows RDP 成員（尚未與 Policy 交集）';
-    },
+    tooltip: summary =>
+      `所有 VM 的不重複 Windows RDP 成員（AD ${formatCount(summary.ad_members)}、本機逐機 ${formatCount(summary.local_members)}）`,
   },
   { key: 'orphan_targets', label: 'Orphan Targets', className: 'pill-danger' },
 ];

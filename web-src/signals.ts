@@ -58,45 +58,103 @@ export function useIndeterminate(indeterminate: ReadonlySignal<boolean>): (el: H
   return setRef;
 }
 
+let topLayerExitSupported: boolean | null = null;
+
+function supportsTopLayerExit(): boolean {
+  if (topLayerExitSupported !== null) return topLayerExitSupported;
+  topLayerExitSupported = typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('overlay', 'auto') &&
+    CSS.supports('transition-behavior', 'allow-discrete');
+  return topLayerExitSupported;
+}
+
 /**
  * 宣告式 `<dialog>` 控制器：
- * - 透過穩定 ref 與 `effect` 同步 `showModal()` / `close()` 與 `close` 事件
- * - 內建舊版瀏覽器不支援 `closedby="any"` 時的 backdrop 點擊關閉回退，無需全域 `document` 監聽器
+ * - 透過穩定 ref 與 `effect` 同步 `showModal()` / `close()` 與 `close` / `cancel` 事件
+ * - 內建 `isBusy` 關閉鎖定與舊版瀏覽器 backdrop 點擊關閉回退
+ * - 若瀏覽器不支援 `overlay` + `transition-behavior: allow-discrete`，改以 `data-closing` 搭配 `getAnimations()` 完成退場轉場
  */
 export function useDialogController(
   open: ReadonlySignal<boolean>,
   onClose: () => void,
   closedby: 'any' | 'closerequest',
+  isBusy?: () => boolean,
 ): (el: HTMLDialogElement | null) => void {
   const [dialogEl, setRef] = useStableRef<HTMLDialogElement>();
-  const latest = signal({ onClose, closedby }).peek();
+  const latest = signal({ onClose, closedby, isBusy, closingSeq: 0 }).peek();
   latest.onClose = onClose;
   latest.closedby = closedby;
+  latest.isBusy = isBusy;
+
+  const beginAnimatedClose = (dialog: HTMLDialogElement, returnValue?: string) => {
+    if (!dialog.open) return;
+    if (latest.isBusy?.()) return;
+    if (supportsTopLayerExit()) {
+      dialog.close(returnValue);
+      return;
+    }
+    if (dialog.hasAttribute('data-closing')) return;
+    const seq = ++latest.closingSeq;
+    dialog.setAttribute('data-closing', '');
+    const finish = () => {
+      if (latest.closingSeq !== seq) return;
+      dialog.removeAttribute('data-closing');
+      if (dialog.open) dialog.close(returnValue);
+    };
+    const animations = typeof dialog.getAnimations === 'function' ? dialog.getAnimations({ subtree: false }) : [];
+    if (!animations.length) {
+      finish();
+      return;
+    }
+    void Promise.allSettled(animations.map(anim => anim.finished)).then(finish);
+  };
 
   effect(() => {
     const dialog = dialogEl.value;
     if (!dialog) return;
-    if (open.value && !dialog.open) dialog.showModal();
-    else if (!open.value && dialog.open) dialog.close();
+    if (open.value) {
+      latest.closingSeq += 1;
+      dialog.removeAttribute('data-closing');
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      beginAnimatedClose(dialog);
+    }
   });
 
   effect(() => {
     const dialog = dialogEl.value;
     if (!dialog) return;
-    const handleClose = () => latest.onClose();
+
+    const handleCancel = (event: Event) => {
+      if (latest.isBusy?.()) {
+        event.preventDefault();
+        return;
+      }
+      if (!supportsTopLayerExit()) {
+        event.preventDefault();
+        beginAnimatedClose(dialog, 'cancel');
+      }
+    };
+    const handleClose = () => {
+      dialog.removeAttribute('data-closing');
+      latest.onClose();
+    };
+    dialog.addEventListener('cancel', handleCancel);
     dialog.addEventListener('close', handleClose);
 
     const needsBackdropFallback = !('closedBy' in HTMLDialogElement.prototype);
     const handleBackdropClick = (event: MouseEvent) => {
-      if (latest.closedby !== 'any' || event.target !== dialog) return;
+      if (latest.closedby !== 'any' || event.target !== dialog || latest.isBusy?.()) return;
       const rect = dialog.getBoundingClientRect();
       const inside = rect.top <= event.clientY && event.clientY <= rect.top + rect.height &&
         rect.left <= event.clientX && event.clientX <= rect.left + rect.width;
-      if (!inside) dialog.close('cancel');
+      if (!inside) beginAnimatedClose(dialog, 'cancel');
     };
     if (needsBackdropFallback) dialog.addEventListener('click', handleBackdropClick);
 
     return () => {
+      dialog.removeEventListener('cancel', handleCancel);
       dialog.removeEventListener('close', handleClose);
       if (needsBackdropFallback) dialog.removeEventListener('click', handleBackdropClick);
     };

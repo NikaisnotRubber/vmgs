@@ -1,13 +1,6 @@
-import {
-  cellValue,
-  fmt,
-  labels,
-  loadSDP,
-  sdpEditRow,
-  sdpProfiles,
-  sdpRows,
-  sdpStatusText,
-} from '../store.ts';
+import { cellValue, fmt, labels } from '../format.ts';
+import { sdpEditRow } from '../state/dialogs.ts';
+import { loadSDP, sdpProfiles, sdpRows, sdpStatusText } from '../state/sdp.ts';
 import { DataTable } from './DataTable.tsx';
 import { ReloadIcon } from './Icons.tsx';
 

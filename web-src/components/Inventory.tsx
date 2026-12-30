@@ -1,7 +1,9 @@
 import { computed, effect, signal } from 'hono/jsx/signal';
 import type { ReadonlySignal } from 'hono/jsx/signal';
 import { bindCheck, bindInput, bindSelect, useStableRef } from '../signals.ts';
-import { activePanel, displayValues, errorMessage, rpc, unwrap } from '../store.ts';
+import { rpc, unwrap } from '../api.ts';
+import { displayValues, errorMessage } from '../format.ts';
+import { activePanel } from '../state/session.ts';
 import { bindTableSelection } from '../table-selection.ts';
 import type { InventoryRow, VmCapacity } from '../types.ts';
 import { StatusBadge } from './DataTable.tsx';

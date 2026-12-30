@@ -91,26 +91,33 @@ type InventoryEvidence = Omit<InventoryRow, 'capacity' | 'similarity'> & {
   access_count: number;
 };
 
-/** 授權交集先依 VM 和帳號去重，只與指定主機比對，避免展開所有主機配對。 */
+/** 授權交集先依 VM 和帳號去重，只與指定主機比對，避免展開所有主機配對。已物化快照直接讀取 snapshot_grants。 */
 export async function serverInventory(db: QueryClient, snapshot: string, focus: string | null) {
-  const [limits, { rows }] = await Promise.all([
+  const [limits, snapMeta] = await Promise.all([
     readLimits(db),
-    db.query<InventoryEvidence>(`
+    db.query<{ grants_materialized: boolean }>('SELECT grants_materialized FROM snapshots WHERE id=$1', [snapshot]),
+  ]);
+  const grantedCte = snapMeta.rows[0]?.grants_materialized
+    ? `SELECT DISTINCT vm_id, user_key
+       FROM snapshot_grants
+       WHERE snapshot_id=$1 AND vm_id IS NOT NULL AND user_key IS NOT NULL`
+    : `SELECT DISTINCT t.vm_id, up.user_key
+       FROM policy_targets t
+       JOIN user_policies up ON (up.snapshot_id, up.policy_id) = (t.snapshot_id, t.policy_id)
+       WHERE t.snapshot_id=$1 AND t.vm_id IS NOT NULL
+         AND (
+           EXISTS (
+             SELECT 1 FROM rdp_principals rp
+             WHERE rp.snapshot_id=$1 AND rp.vm_id=t.vm_id AND rp.user_key=up.user_key
+           )
+           OR EXISTS (
+             SELECT 1 FROM rdp_group_users g
+             WHERE g.snapshot_id=$1 AND g.vm_id=t.vm_id AND g.user_key=up.user_key
+           )
+         )`;
+  const { rows } = await db.query<InventoryEvidence>(`
       WITH granted AS (
-        SELECT DISTINCT t.vm_id, up.user_key
-        FROM policy_targets t
-        JOIN user_policies up ON (up.snapshot_id, up.policy_id) = (t.snapshot_id, t.policy_id)
-        WHERE t.snapshot_id=$1 AND t.vm_id IS NOT NULL
-          AND (
-            EXISTS (
-              SELECT 1 FROM rdp_principals rp
-              WHERE rp.snapshot_id=$1 AND rp.vm_id=t.vm_id AND rp.user_key=up.user_key
-            )
-            OR EXISTS (
-              SELECT 1 FROM rdp_group_users g
-              WHERE g.snapshot_id=$1 AND g.vm_id=t.vm_id AND g.user_key=up.user_key
-            )
-          )
+        ${grantedCte}
       ), focused AS (
         SELECT user_key FROM granted
         WHERE vm_id = (SELECT vm_id FROM vms WHERE snapshot_id=$1 AND host_key=$2)
@@ -131,8 +138,7 @@ export async function serverInventory(db: QueryClient, snapshot: string, focus: 
       LEFT JOIN totals USING (vm_id)
       LEFT JOIN roles USING (vm_id)
       WHERE vm.snapshot_id=$1
-      ORDER BY vm.host_key`, [snapshot, focus]),
-  ]);
+      ORDER BY vm.host_key`, [snapshot, focus]);
   const base = rows.find(row => row.host_key === focus);
   if (focus && !base) throw new InvalidRequest('所選快照找不到此 VM');
   const inventory = rows.map(({ names, access_count, shared_count, ...vm }): InventoryRow => {

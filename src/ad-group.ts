@@ -1,6 +1,9 @@
+import type { AdGroupSyncResult } from './api-contract.ts';
 import { assertSambaAddress, assertSambaCredentials, runSambaCommand, SAMBA_ERROR_STATUS_RE } from './samba.ts';
 import { AD_SHORT_ACCOUNT_PATTERN } from './schemas.ts';
 import type { Credentials } from './session.ts';
+
+export type { AdGroupSyncResult };
 
 export interface NetRpcOutput {
   readonly ok: boolean;
@@ -16,20 +19,8 @@ export interface AdGroupConnection {
   readonly credentials: Credentials;
 }
 
-export type AdGroupAction = 'remove' | 'add';
-export type AdGroupSyncStatus = 'completed' | 'noop' | 'skipped' | 'partial' | 'failed';
-
-export interface AdGroupSyncResult {
-  readonly action: AdGroupAction;
-  readonly status: AdGroupSyncStatus;
-  readonly account: string;
-  readonly changedGroups: readonly string[];
-  readonly unchangedGroups: readonly string[];
-  readonly missingGroups: readonly string[];
-  readonly failedGroups: readonly string[];
-  readonly userNotFound: boolean;
-  readonly message: string;
-}
+export type AdGroupAction = AdGroupSyncResult['action'];
+export type AdGroupSyncStatus = AdGroupSyncResult['status'];
 
 export function syncResult(
   action: AdGroupAction,

@@ -1,7 +1,21 @@
 import type { Pool } from 'pg';
-import type { ServerDetailResponse, VmAdminMember, VmRoleAssignment } from './api-contract.ts';
+import type {
+  GrantRecord,
+  MemberDetailResponse,
+  MemberWindowMembership,
+  ReportRowByType,
+  ReportType,
+  ServerDetailResponse,
+  ServerMemberEntry,
+  ServerPrincipalEntry,
+  ServerTargetEntry,
+  SnapshotSummaryData,
+  SummaryData,
+  VmAdminMember,
+  VmRoleAssignment,
+} from './api-contract.ts';
 import { capacityFor, readLimits } from './inventory.ts';
-import { querySql } from './db.ts';
+import { querySql, withTransaction } from './db.ts';
 import type { QueryClient } from './db.ts';
 import {
   AD_NAME_PATTERN,
@@ -295,18 +309,19 @@ export async function serverDetail(pool: QueryClient, id: string, host: string):
     WHERE snapshot_id=$1 AND (host_key=lower($2) OR lower(hostname)=lower($2))`, [id, host])).rows[0];
   if (!vm) return { key: host, vm: null, capacity: null, entries: [], grants: [], members: [], admins: [], roles: [], targets: [] };
   const args = [id, vm.vm_id];
+  const selectGrants = columns.join(', ');
   const [entries, grants, members, admins, roles, targets, limits] = await Promise.all([
-    pool.query(`SELECT p.principal_name, p.principal_kind, p.principal_source, p.sid, p.member_count
+    pool.query<ServerPrincipalEntry>(`SELECT p.principal_name, p.principal_kind, p.principal_source, p.sid, p.member_count
       FROM rdp_principals p
       WHERE p.snapshot_id=$1 AND p.vm_id=$2 ORDER BY p.principal_name`, args),
-    pool.query<{ user_key: string }>(`SELECT * FROM v_explorer_grant WHERE snapshot_id=$1 AND vm_id=$2 AND record_source='snapshot' AND user_key IS NOT NULL
+    pool.query<GrantRecord>(`SELECT ${selectGrants} FROM v_explorer_grant WHERE snapshot_id=$1 AND vm_id=$2 AND record_source='snapshot' AND user_key IS NOT NULL
       ORDER BY policy_name, principal_name, member_name, user_key`, args),
-    pool.query(`SELECT principal_name, principal_kind, username, user_key FROM v_vm_user
+    pool.query<ServerMemberEntry>(`SELECT principal_name, principal_kind, username, user_key FROM v_vm_user
       WHERE snapshot_id=$1 AND vm_id=$2 ORDER BY principal_name, username, user_key`, args),
     pool.query<VmAdminMember>(`SELECT principal_name, principal_kind, principal_source, username, user_key FROM v_vm_admin
       WHERE snapshot_id=$1 AND vm_id=$2 ORDER BY principal_name, username, user_key`, args),
     listVmRoles(pool, id, vm.host_key),
-    pool.query<{ policy_id: string; policy_name: string }>(`SELECT p.policy_id, p.policy_name, p.role_name, t.target_server_raw, t.target_match_status FROM policy_targets t JOIN policies p USING (snapshot_id, policy_id)
+    pool.query<ServerTargetEntry>(`SELECT p.policy_id, p.policy_name, p.role_name, t.target_server_raw, t.target_match_status FROM policy_targets t JOIN policies p USING (snapshot_id, policy_id)
       WHERE t.snapshot_id=$1 AND t.vm_id=$2 ORDER BY p.policy_name, p.policy_id`, args),
     readLimits(pool),
   ]);
@@ -349,9 +364,7 @@ function normalizeVmRoleUserKey(input: ServerRoleUpdateInput, domain: string): s
 /** 新增、切換或移除指定 VM（host_key）的班長／副班長（跨快照保留且同 VM 同人互斥）。 */
 export async function updateServerRole(pool: Pool, snapshot: string, parsed: ServerRoleUpdateInput, domain: string) {
   const normalizedKey = normalizeVmRoleUserKey(parsed, domain);
-  const db = await pool.connect();
-  try {
-    await db.query('BEGIN');
+  return withTransaction(pool, async db => {
     const vmRes = await db.query<{ host_key: string }>(
       'SELECT host_key FROM vms WHERE snapshot_id=$1 AND host_key=$2',
       [snapshot, parsed.host_key],
@@ -377,14 +390,8 @@ export async function updateServerRole(pool: Pool, snapshot: string, parsed: Ser
       );
     }
     const roles = await listVmRoles(db, snapshot, parsed.host_key);
-    await db.query('COMMIT');
     return { ok: true as const, host_key: parsed.host_key, roles };
-  } catch (error) {
-    await db.query('ROLLBACK');
-    throw error;
-  } finally {
-    db.release();
-  }
+  });
 }
 
 /** RPC 只保存展開成員，按 VM 與 SID 讀取成員清單。 */
@@ -395,11 +402,12 @@ export async function memberNames(pool: QueryClient, id: string, vm: string, sid
   return { value: rows.map(row => row.username).join(', ') };
 }
 
-export async function memberDetail(pool: QueryClient, id: string, name: string) {
+export async function memberDetail(pool: QueryClient, id: string, name: string): Promise<MemberDetailResponse> {
+  const selectGrants = columns.join(', ');
   const [grants, members] = await Promise.all([
-    pool.query(`SELECT * FROM v_explorer_grant WHERE snapshot_id=$1 AND record_source='snapshot' AND (lower(member_name)=lower($2) OR user_key=lower($2))
+    pool.query<GrantRecord>(`SELECT ${selectGrants} FROM v_explorer_grant WHERE snapshot_id=$1 AND record_source='snapshot' AND (lower(member_name)=lower($2) OR user_key=lower($2))
       ORDER BY policy_name, ps_computer_name, principal_name, user_key`, [id, name]),
-    pool.query(`SELECT vm.hostname, vm.host_key, m.principal_name, m.principal_kind, m.username, m.user_key
+    pool.query<MemberWindowMembership>(`SELECT vm.hostname, vm.host_key, m.principal_name, m.principal_kind, m.username, m.user_key
       FROM v_vm_user m JOIN vms vm USING (snapshot_id, vm_id)
       WHERE m.snapshot_id=$1 AND (lower(m.username)=lower($2) OR m.user_key=lower($2))
       ORDER BY m.user_key, vm.host_key, m.principal_name`, [id, name]),
@@ -446,7 +454,33 @@ const SNAPSHOT_SUMMARY_FIELDS = `policies, servers, rdp_principals, authorized_u
   user_policies, access_grants, orphan_targets, policy_targets, group_links, grant_rows,
   policy_distribution, target_distribution, object_distribution, principal_distribution`;
 
-const COMPUTE_SUMMARY_CTE = `WITH pt AS (
+function buildSummaryCte(materialized: boolean) {
+  const grantMetrics = materialized
+    ? `ag AS (
+      SELECT count(*)::int AS grant_rows,
+             count(user_key)::int AS access_grants,
+             count(DISTINCT user_key)::int AS authorized_users
+      FROM snapshot_grants
+      WHERE snapshot_id=$1
+    )`
+    : `auth_users AS (
+      SELECT count(DISTINCT up.user_key)::int AS authorized_users
+      FROM policy_targets t
+      JOIN user_policies up ON (up.snapshot_id, up.policy_id) = (t.snapshot_id, t.policy_id)
+      WHERE t.snapshot_id=$1 AND t.vm_id IS NOT NULL
+        AND (
+          EXISTS (SELECT 1 FROM rdp_principals rp2 WHERE rp2.snapshot_id=$1 AND rp2.vm_id=t.vm_id AND rp2.user_key=up.user_key)
+          OR EXISTS (SELECT 1 FROM rdp_group_users g2 WHERE g2.snapshot_id=$1 AND g2.vm_id=t.vm_id AND g2.user_key=up.user_key)
+        )
+    ),
+    ag AS (
+      SELECT count(*)::int AS grant_rows,
+             count(user_key)::int AS access_grants,
+             (SELECT authorized_users FROM auth_users) AS authorized_users
+      FROM v_access_grant
+      WHERE snapshot_id=$1
+    )`;
+  return `WITH pt AS (
       SELECT vm_id, target_match_status FROM policy_targets WHERE snapshot_id=$1
     ),
     rp AS (
@@ -464,25 +498,14 @@ const COMPUTE_SUMMARY_CTE = `WITH pt AS (
           OR EXISTS (SELECT 1 FROM rdp_group_users g WHERE g.snapshot_id=$1 AND g.user_key=u.account_key)
         )
     ),
-    auth_users AS (
-      SELECT count(DISTINCT up.user_key)::int AS authorized_users
-      FROM policy_targets t
-      JOIN user_policies up ON (up.snapshot_id, up.policy_id) = (t.snapshot_id, t.policy_id)
-      WHERE t.snapshot_id=$1 AND t.vm_id IS NOT NULL
-        AND (
-          EXISTS (SELECT 1 FROM rdp_principals rp2 WHERE rp2.snapshot_id=$1 AND rp2.vm_id=t.vm_id AND rp2.user_key=up.user_key)
-          OR EXISTS (SELECT 1 FROM rdp_group_users g2 WHERE g2.snapshot_id=$1 AND g2.vm_id=t.vm_id AND g2.user_key=up.user_key)
-        )
-    ),
-    ag AS (
-      SELECT count(*)::int AS grant_rows, count(user_key)::int AS access_grants FROM v_access_grant WHERE snapshot_id=$1
-    )`;
+    ${grantMetrics}`;
+}
 
 const COMPUTE_SUMMARY_SELECT = `SELECT
       (SELECT count(*)::int FROM policies WHERE snapshot_id=$1) AS policies,
       (SELECT count(*)::int FROM vms WHERE snapshot_id=$1) AS servers,
       (SELECT count(*)::int FROM rp) AS rdp_principals,
-      (SELECT authorized_users FROM auth_users) AS authorized_users,
+      (SELECT authorized_users FROM ag) AS authorized_users,
       (SELECT members FROM win_users) AS members,
       (SELECT ad_members FROM win_users) AS ad_members,
       (SELECT local_members FROM win_users) AS local_members,
@@ -497,10 +520,19 @@ const COMPUTE_SUMMARY_SELECT = `SELECT
       (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT principal_kind k,count(*)::int n FROM rp GROUP BY k) x) AS object_distribution,
       (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT src k,count(*)::int n FROM rp GROUP BY k) x) AS principal_distribution`;
 
+async function isGrantsMaterialized(db: QueryClient, id: string): Promise<boolean> {
+  const res = await db.query<{ grants_materialized: boolean }>(
+    'SELECT grants_materialized FROM snapshots WHERE id=$1',
+    [id],
+  );
+  return Boolean(res.rows[0]?.grants_materialized);
+}
+
 /** 精確計算並持久化已發布快照的摘要統計（含去重的已授權使用者與 AD／本機 Windows 成員拆解）。 */
-export async function refreshSnapshotSummary(db: QueryClient, id: string) {
-  const { rows } = await db.query(
-    `${COMPUTE_SUMMARY_CTE},
+export async function refreshSnapshotSummary(db: QueryClient, id: string): Promise<SnapshotSummaryData> {
+  const cte = buildSummaryCte(await isGrantsMaterialized(db, id));
+  const { rows } = await db.query<SnapshotSummaryData>(
+    `${cte},
     computed AS (${COMPUTE_SUMMARY_SELECT})
     INSERT INTO snapshot_summary (
       snapshot_id, ${SNAPSHOT_SUMMARY_FIELDS}, computed_at
@@ -532,8 +564,16 @@ export async function refreshSnapshotSummary(db: QueryClient, id: string) {
   return rows[0];
 }
 
-export async function summary(pool: QueryClient, id: string, includeSDP = false) {
-  const cached = await pool.query(
+type SdpSummaryRow = {
+  sdp_pairs: number;
+  sdp_requests: number;
+  sdp_accounts: number;
+  sdp_vms: number;
+  sdp_confirmed_at: Date | string | null;
+};
+
+export async function summary(pool: QueryClient, id: string, includeSDP = false): Promise<SummaryData> {
+  const cached = await pool.query<SnapshotSummaryData>(
     `SELECT ${SNAPSHOT_SUMMARY_FIELDS} FROM snapshot_summary WHERE snapshot_id=$1`,
     [id],
   );
@@ -544,17 +584,22 @@ export async function summary(pool: QueryClient, id: string, includeSDP = false)
     } catch (error) {
       const code = typeof error === 'object' && error && 'code' in error ? error.code : undefined;
       if (code !== '25006' && code !== '42501') throw error;
-      snapshot = (await pool.query(`${COMPUTE_SUMMARY_CTE} ${COMPUTE_SUMMARY_SELECT}`, [id])).rows[0];
+      const cte = buildSummaryCte(await isGrantsMaterialized(pool, id));
+      snapshot = (await pool.query<SnapshotSummaryData>(`${cte} ${COMPUTE_SUMMARY_SELECT}`, [id])).rows[0];
     }
   }
   if (!includeSDP) return snapshot;
-  const sdp = (await pool.query(`SELECT count(*)::int AS sdp_pairs,count(DISTINCT request_id)::int AS sdp_requests,
+  const sdp = (await pool.query<SdpSummaryRow>(`SELECT count(*)::int AS sdp_pairs,count(DISTINCT request_id)::int AS sdp_requests,
     count(DISTINCT user_key)::int AS sdp_accounts,count(DISTINCT host_key)::int AS sdp_vms,
     coalesce((SELECT confirmed_at FROM sdp_import_state WHERE snapshot_id=$1),max(imported_at)) AS sdp_confirmed_at FROM v_sdp_request WHERE snapshot_id=$1`, [id])).rows[0];
-  return { ...snapshot, ...sdp };
+  return {
+    ...snapshot,
+    ...sdp,
+    sdp_confirmed_at: sdp.sdp_confirmed_at instanceof Date ? sdp.sdp_confirmed_at.toISOString() : sdp.sdp_confirmed_at,
+  };
 }
 
-const reports: Record<string, string> = {
+const reports: Record<ReportType, string> = {
   orphans: `SELECT coalesce(target_server_key,lower(target_server_raw)) AS server_key, min(target_server_raw) AS target_server_raw,
     count(*)::int AS target_count, count(DISTINCT policy_id)::int AS policy_count
     FROM policy_targets WHERE snapshot_id=$1 AND vm_id IS NULL GROUP BY coalesce(target_server_key,lower(target_server_raw))
@@ -568,7 +613,7 @@ const reports: Record<string, string> = {
     ORDER BY server_count DESC, user_key LIMIT 500`,
 };
 
-export async function report(pool: QueryClient, id: string, name: string) {
+export async function report<T extends ReportType>(pool: QueryClient, id: string, name: T): Promise<ReportRowByType[T][]> {
   if (!Object.hasOwn(reports, name)) throw new InvalidRequest('未知的報表');
-  return (await pool.query(reports[name], [id])).rows;
+  return (await pool.query<ReportRowByType[T]>(reports[name], [id])).rows;
 }
