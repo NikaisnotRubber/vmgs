@@ -63,15 +63,8 @@ export async function directoryProfile(
   source: 'snapshot' | 'sdp' = 'snapshot',
   signal?: AbortSignal,
 ): Promise<Profile | null> {
-  if (signal?.aborted) return null;
-  const userKey = normalizeDirectoryKey(name, domain);
-  if (!userKey) return null;
-  const { rows } = await pool.query<{ username: string }>(`SELECT DISTINCT ${source === 'sdp' ? 'account AS username FROM v_sdp_request' : 'username FROM v_vm_user'}
-    WHERE snapshot_id=$1 AND user_key=$2`, [snapshot, userKey]);
-  const account = rows[0]?.username;
-  if (!account) return null;
-  const result = await lookupDirectory(account, domain, base, signal);
-  return result.status === 'ok' ? { ...result.data, account } : null;
+  const users = await directoryProfiles(pool, snapshot, [name], domain, base, source, signal);
+  return users[name] ?? null;
 }
 
 /** 批次查詢人員目錄：以單次 PostgreSQL ANY 查詢驗證來源歸屬，並由 4 併發信號量與 in-flight 去重執行上游請求。 */

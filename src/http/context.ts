@@ -6,7 +6,7 @@ import type { Pool } from 'pg';
 import * as v from 'valibot';
 import { createAccess } from '../access.ts';
 import type { AdGroupSyncResult } from '../ad-group.ts';
-import type { AccessRole, SnapshotDiagnostics } from '../api-contract.ts';
+import type { AccessRole, DatasetRow, SourceKind } from '../api-contract.ts';
 import type { IntegrationOptions } from '../integration/app.ts';
 import {
   credentialsSchema,
@@ -64,23 +64,19 @@ export type HttpContext = Context<HttpEnv>;
 export const factory = createFactory<HttpEnv>();
 export const { defineHandler, defineMiddleware } = factory;
 
-export type SnapshotRunRow = {
-  id: string;
-  scheduled_for: string | null;
+export type SnapshotRunRow = Omit<DatasetRow, 'started_at' | 'finished_at'> & {
   started_at: Date;
   finished_at: Date | null;
-  status: string;
-  diagnostics: SnapshotDiagnostics;
 };
 
 export type GetContext = {
   params: URLSearchParams;
-  source: 'snapshot' | 'all' | 'sdp';
+  source: SourceKind;
   local: boolean;
   snapshot: string;
 };
 
-export function httpsOrigin(value?: string) {
+function httpsOrigin(value?: string) {
   if (!value) return;
   const url = URL.parse(value);
   if (!url || url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
@@ -119,7 +115,7 @@ export function setSessionCookie(c: HttpContext, name: string, secure: boolean, 
   });
 }
 
-export function bearer(req: Request, expectedDigest: Buffer | null) {
+function bearer(req: Request, expectedDigest: Buffer | null) {
   const supplied = req.headers.get('authorization');
   if (!expectedDigest || !supplied?.startsWith('Bearer ')) return false;
   const suppliedDigest = createHash('sha256').update(supplied.slice(7)).digest();
@@ -157,32 +153,28 @@ export async function readBody(req: Request, limit: number, malformed: string, t
   return data;
 }
 
-export async function readCredentials(req: Request): Promise<Credentials> {
-  const data = await readBody(req, 4_096, '登入資料格式須為 JSON', '登入資料過長');
+async function readJsonRaw(req: Request, limit: number, malformed: string, tooLong: string, invalid: string): Promise<unknown> {
+  const data = await readBody(req, limit, malformed, tooLong);
   try {
-    const parsed = v.safeParse(credentialsSchema, JSON.parse(data));
-    if (parsed.success) return parsed.output;
-  } catch { /* 無效 JSON 與無效欄位採用同一個回應。 */ }
-  throw new InvalidRequest('請輸入有效的 AD 短帳號與密碼');
+    return JSON.parse(data);
+  } catch {
+    throw new InvalidRequest(invalid);
+  }
+}
+
+export async function readCredentials(req: Request): Promise<Credentials> {
+  const raw = await readJsonRaw(req, 4_096, '登入資料格式須為 JSON', '登入資料過長', '請輸入有效的 AD 短帳號與密碼');
+  return parseOrThrow(credentialsSchema, raw, '請輸入有效的 AD 短帳號與密碼');
 }
 
 export async function readSql(req: Request) {
-  const data = await readBody(req, 16_000, '查詢格式須為 JSON', 'SQL 查詢過長');
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    throw new InvalidRequest('請輸入一段 SELECT 或 WITH 查詢');
-  }
+  const raw = await readJsonRaw(req, 16_000, '查詢格式須為 JSON', 'SQL 查詢過長', '請輸入一段 SELECT 或 WITH 查詢');
   return parseOrThrow(sqlConsoleBodySchema, raw, '請輸入一段 SELECT 或 WITH 查詢');
 }
 
-export async function readJson(req: Request): Promise<Record<string, unknown>> {
-  const data = await readBody(req, 64_000, '操作資料須為 JSON', '操作資料過長');
-  try {
-    const body: unknown = JSON.parse(data);
-    if (body && typeof body === 'object' && !Array.isArray(body)) return body as Record<string, unknown>;
-  } catch { /* 同一錯誤回應。 */ }
+async function readJson(req: Request): Promise<Record<string, unknown>> {
+  const body = await readJsonRaw(req, 64_000, '操作資料須為 JSON', '操作資料過長', '無效的操作資料');
+  if (body && typeof body === 'object' && !Array.isArray(body)) return body as Record<string, unknown>;
   throw new InvalidRequest('無效的操作資料');
 }
 
@@ -211,7 +203,8 @@ export function createHttpHelpers(pool: Pool, options: HttpOptions) {
   const operatorDigest = options.operatorToken
     ? createHash('sha256').update(options.operatorToken).digest()
     : null;
-  const access = createAccess(pool, options.domain ?? options.profile?.domain ?? '', options.systemAdmin);
+  const domain = options.domain || options.profile?.domain || '';
+  const access = createAccess(pool, domain, options.systemAdmin);
   const origin = collection ? httpsOrigin(options.publicOrigin) : undefined;
   const secure = Boolean(origin);
   const cookie = secure ? '__Host-ddp_session' : 'ddp_session';
@@ -285,6 +278,7 @@ export function createHttpHelpers(pool: Pool, options: HttpOptions) {
   return {
     collection,
     sessions,
+    domain,
     access,
     origin,
     secure,

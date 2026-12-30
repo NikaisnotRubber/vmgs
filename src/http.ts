@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { compress } from 'hono/compress';
 import { secureHeaders } from 'hono/secure-headers';
 import type { Pool } from 'pg';
+import { pgErrorCode } from './db.ts';
 import { createExportBatchFormatter } from './export.ts';
 import { createAdminApp } from './http/admin.ts';
 import { createAssetsApp } from './http/assets.ts';
@@ -73,8 +74,7 @@ export function createApp(pool: Pool, options: HttpOptions) {
   base.onError((error, c) => {
     if (error instanceof InvalidRequest) return c.json({ error: error.message }, 400);
     if (error instanceof Conflict) return c.json({ error: error.message }, 409);
-    console.error('HTTP 請求失敗', error instanceof Error ? error.name : 'UnknownError',
-      typeof error === 'object' && error && 'code' in error ? error.code : '');
+    console.error('HTTP 請求失敗', error instanceof Error ? error.name : 'UnknownError', pgErrorCode(error) ?? '');
     return c.json({ error: '服務暫時無法完成請求' }, 500);
   });
 

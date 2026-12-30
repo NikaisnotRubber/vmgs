@@ -25,7 +25,7 @@ export interface CompiledSql {
   readonly values: unknown[];
 }
 
-export function isSqlFragment(value: unknown): value is SqlFragment {
+function isSqlFragment(value: unknown): value is SqlFragment {
   return typeof value === 'object' && value !== null && SQL_FRAGMENT_BRAND in value;
 }
 

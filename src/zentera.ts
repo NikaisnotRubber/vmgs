@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { request } from 'node:https';
 import { isIP } from 'node:net';
+import { AD_NAME_PATTERN, HOST_KEY_PATTERN } from './schemas.ts';
 
 type Args = Record<string, string>;
 type Row = Record<string, unknown>;
@@ -107,7 +108,7 @@ export function hostKey(value: string, suffix: string): string | null {
   let host = value.trim().toLowerCase().replace(/\.$/, '');
   if (isIP(host)) return null;
   if (host.endsWith('.' + suffix)) host = host.slice(0, -suffix.length - 1);
-  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host) && !/^\d+$/.test(host) ? host : null;
+  return HOST_KEY_PATTERN.test(host) && !/^\d+$/.test(host) ? host : null;
 }
 
 export function readInventory(rows: Row[], suffix: string, statusField = '', onlineValue = 'online', offlineValue = 'offline') {
@@ -162,7 +163,7 @@ function parseZenteraAccount(u: Row, suffix: string, domain: string): Account {
   const username = slash >= 0 ? account.slice(slash + 1) : at >= 0 ? account.slice(0, at) : account;
   const rawDomain = slash >= 0 ? account.slice(0, slash) : at >= 0 ? account.slice(at + 1) : domain;
   const userDomain = rawDomain.toLowerCase() === suffix ? domain : rawDomain;
-  if (!/^[a-z0-9_.-]+$/i.test(userDomain)) throw new Error('zCenter 使用者網域格式無效');
+  if (!AD_NAME_PATTERN.test(userDomain)) throw new Error('zCenter 使用者網域格式無效');
   return { accountKey: accountKey(userDomain, username), username };
 }
 

@@ -39,7 +39,10 @@ const inventoryQuery = defineMiddleware<{ in: InventoryQuery; out: InventoryQuer
 
 /** 授權查詢、摘要、報表、匯出、伺服器／成員反查、幹部指派與 SDP 申請路由。 */
 export function createExplorerApp(pool: Pool, options: HttpOptions, helpers: HttpHelpers) {
-  const { canOperate, requireLocalPost, requireStatusEdit, withSnapshotPost, withSnapshotGet } = helpers;
+  const { domain, canOperate, requireLocalPost, requireStatusEdit, withSnapshotPost, withSnapshotGet } = helpers;
+
+  const skippedAdSync = (action: 'remove' | 'add') => async (userKey: string): Promise<AdGroupSyncResult> =>
+    syncResult(action, 'skipped', userKey, `目前未啟用 AD 連線，已儲存狀態並略過 AD 群組${action === 'remove' ? '移除' : '恢復'}`);
 
   const handleDirectoryBatch = (source: 'snapshot' | 'sdp') => withSnapshotPost(async (c, snapshot, body) => {
     const accounts = parseOrThrow(directoryAccountsSchema, body.accounts, '無效的人員查詢帳號');
@@ -54,32 +57,22 @@ export function createExplorerApp(pool: Pool, options: HttpOptions, helpers: Htt
       const session = c.get('session');
       const adGroups = options.adGroups;
       const addUser = adGroups?.addUser;
-      const onDeactivate = adGroups && session
-        ? (userKey: string) => adGroups.removeUser(session.credentials, userKey)
-        : async (userKey: string): Promise<AdGroupSyncResult> =>
-          syncResult('remove', 'skipped', userKey, '目前未啟用 AD 連線，已儲存狀態並略過 AD 群組移除');
-      const onActivate = addUser && session
-        ? (userKey: string, groups: readonly string[]) => addUser(session.credentials, userKey, groups)
-        : async (userKey: string): Promise<AdGroupSyncResult> =>
-          syncResult('add', 'skipped', userKey, '目前未啟用 AD 連線，已儲存狀態並略過 AD 群組恢復');
       return c.json(await updateUserStatus(
         pool, snapshot, body.account, body.status, body.expected_status, body.loa_end_date,
         {
           loaStartDate: body.loa_start_date,
-          onDeactivate,
-          onActivate,
+          onDeactivate: adGroups && session
+            ? (userKey: string) => adGroups.removeUser(session.credentials, userKey)
+            : skippedAdSync('remove'),
+          onActivate: addUser && session
+            ? (userKey: string, groups: readonly string[]) => addUser(session.credentials, userKey, groups)
+            : skippedAdSync('add'),
           defaultGroups: adGroups?.defaultGroups,
         },
       ), 200);
     }))
     .post('/api/sdp/requests/edit', requireLocalPost, withSnapshotPost(async (c, snapshot, body) =>
-      c.json(await editRequest(
-        pool, snapshot,
-        body.edit,
-        body.fields,
-        options.domain || options.profile?.domain || '',
-        options.dnsSuffix || '',
-      ), 200),
+      c.json(await editRequest(pool, snapshot, body.edit, body.fields, domain, options.dnsSuffix || ''), 200),
     ))
     .post('/api/snapshot/users', requireLocalPost, handleDirectoryBatch('snapshot'))
     .post('/api/sdp/users', requireLocalPost, handleDirectoryBatch('sdp'))
@@ -132,7 +125,7 @@ export function createExplorerApp(pool: Pool, options: HttpOptions, helpers: Htt
       const body = c.req.valid('json');
       const snapshot = await selectedSnapshot(pool, body.dataset);
       if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
-      return c.json(await updateServerRole(pool, snapshot, body, options.domain || options.profile?.domain || ''), 200);
+      return c.json(await updateServerRole(pool, snapshot, body, domain), 200);
     })
     .get('/api/member', withSnapshotGet(async (c, ctx) =>
       c.json(await memberDetail(pool, ctx.snapshot, requireLookupKey(ctx.params)), 200),

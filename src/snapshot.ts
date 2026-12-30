@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
-import { insertUsers } from './db.ts';
+import type { CollectionProgress as CollectionStateDto } from './api-contract.ts';
+import { DB_LOCKS, insertUsers, pgErrorCode, withAdvisoryLock } from './db.ts';
 import { captureSnapshotUsers } from './sdp.ts';
 import { refreshSnapshotSummary } from './search.ts';
 import type { Group, Principal, ServerScan } from './rpc.ts';
@@ -16,19 +17,9 @@ type Sources = {
 };
 type Published = { status: 'SUCCESS' | 'PARTIAL'; diagnostics: Record<string, unknown> };
 export type SnapshotResult = { status: 'BUSY' | 'EXISTS' } | { id: string; status: 'SUCCESS' | 'PARTIAL' | 'FAILED' };
-export type CollectionPhase = 'PREPARE' | 'INVENTORY' | 'DOMAIN' | 'SCAN' | 'SAVE_RDP' | 'GROUPS' | 'POLICIES' | 'PUBLISH';
-export type CollectionProgress = (phase: CollectionPhase, counts?: {
-  processed: number; total: number; problems: number;
-}) => void;
-export type CollectionState = {
-  phase: CollectionPhase;
-  counts?: Parameters<CollectionProgress>[1];
-  status: 'RUNNING' | SnapshotResult['status'];
-  snapshotId?: string;
-  startedAt: number;
-  phaseStartedAt: number;
-  updatedAt: number;
-};
+export type CollectionState = CollectionStateDto;
+export type CollectionPhase = CollectionState['phase'];
+export type CollectionProgress = (phase: CollectionPhase, counts?: CollectionState['counts']) => void;
 
 async function withShortTx<T>(db: PoolClient, work: () => Promise<T>): Promise<T> {
   await db.query('BEGIN');
@@ -44,77 +35,65 @@ async function withShortTx<T>(db: PoolClient, work: () => Promise<T>): Promise<T
 
 export async function runSnapshot(pool: Pool, scheduledFor: string | null,
   collect: (db: PoolClient, id: string) => Promise<Published>): Promise<SnapshotResult> {
-  const db = await pool.connect();
-  let locked = false;
-  let destroy = false;
-  try {
-    const lock = await db.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(154213, 2) AS locked');
-    if (!lock.rows[0].locked) return { status: 'BUSY' };
-    locked = true;
-    const created = await db.query<{ id: string }>(`INSERT INTO snapshots (scheduled_for, status)
-      VALUES ($1, 'RUNNING') ON CONFLICT (scheduled_for) DO NOTHING RETURNING id`, [scheduledFor]);
-    if (!created.rows.length) return { status: 'EXISTS' };
-    const { id } = created.rows[0];
-    let result: { status: 'SUCCESS' | 'PARTIAL' | 'FAILED'; diagnostics: Record<string, unknown> };
-    try {
-      result = await collect(db, id);
-      // 歷史快照累積後，單次寫入可能未達自動分析門檻。先讓規劃器取得新快照的資料分布，再整理帳號並發布。
-      await stage('快照查詢統計更新失敗', () => db.query(`ANALYZE
-        ddp.vms, ddp.users, ddp.rdp_principals, ddp.rdp_group_users,
-        ddp.policies, ddp.policy_targets, ddp.user_policies,
-        ddp.vm_admin_principals, ddp.vm_admin_group_users`));
-      await withShortTx(db, async () => {
-        await captureSnapshotUsers(db, id);
-        if (result.status === 'SUCCESS') {
-          await db.query(
-            `DELETE FROM explorer_user e
-             WHERE e.status = 'Active'
-               AND e.removed_ad_groups = '{}'::text[]
-               AND NOT EXISTS (
-                 SELECT 1 FROM users u WHERE u.snapshot_id=$1 AND u.account_key=e.user_key
-               )
-               AND NOT EXISTS (
-                 SELECT 1 FROM vm_role_assignments r WHERE r.user_key=e.user_key
-               )`,
-            [id],
-          );
-        }
-        await db.query('SELECT ddp.materialize_snapshot_grants($1)', [id]);
-        await refreshSnapshotSummary(db, id);
-        await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, finished_at=clock_timestamp() WHERE id=$1',
-          [id, result.status, result.diagnostics]);
-      });
-      await db.query('ANALYZE ddp.snapshot_grants').catch(() => {});
-    } catch (error) {
-      result = { status: 'FAILED', diagnostics: {
-        error: error instanceof CollectionError ? error.message : '採集失敗，請檢查 zCenter、RPC 與 PostgreSQL 設定',
-      } };
-      console.error('快照採集失敗', error instanceof Error ? error.name : 'UnknownError',
-        typeof error === 'object' && error && 'code' in error ? error.code : '');
-      // 清除本次 RUNNING 階段可能已分批寫入的暫存子列，保留失敗快照紀錄且不影響先前已發布快照。
-      await withShortTx(db, async () => {
-        await db.query('DELETE FROM snapshot_grants WHERE snapshot_id=$1', [id]);
-        await db.query('DELETE FROM snapshot_summary WHERE snapshot_id=$1', [id]);
-        await db.query('DELETE FROM policy_targets WHERE snapshot_id=$1', [id]);
-        await db.query('DELETE FROM user_policies WHERE snapshot_id=$1', [id]);
-        await db.query('DELETE FROM policies WHERE snapshot_id=$1', [id]);
-        await db.query('DELETE FROM vms WHERE snapshot_id=$1', [id]);
-        await db.query('DELETE FROM snapshot_user_sdp WHERE snapshot_id=$1', [id]);
-        await db.query('DELETE FROM users WHERE snapshot_id=$1', [id]);
-        await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, grants_materialized=false, finished_at=clock_timestamp() WHERE id=$1',
-          [id, result.status, result.diagnostics]);
-      });
-    }
-    return { id, status: result.status };
-  } catch (error) {
-    destroy = true;
-    throw error;
-  } finally {
-    if (locked && !destroy) {
-      try { await db.query('SELECT pg_advisory_unlock(154213, 2)'); } catch { destroy = true; }
-    }
-    db.release(destroy);
-  }
+  return withAdvisoryLock<SnapshotResult>(
+    pool,
+    DB_LOCKS.SNAPSHOT,
+    async db => {
+      const created = await db.query<{ id: string }>(`INSERT INTO snapshots (scheduled_for, status)
+        VALUES ($1, 'RUNNING') ON CONFLICT (scheduled_for) DO NOTHING RETURNING id`, [scheduledFor]);
+      if (!created.rows.length) return { status: 'EXISTS' };
+      const { id } = created.rows[0];
+      let result: { status: 'SUCCESS' | 'PARTIAL' | 'FAILED'; diagnostics: Record<string, unknown> };
+      try {
+        result = await collect(db, id);
+        // 歷史快照累積後，單次寫入可能未達自動分析門檻。先讓規劃器取得新快照的資料分布，再整理帳號並發布。
+        await stage('快照查詢統計更新失敗', () => db.query(`ANALYZE
+          ddp.vms, ddp.users, ddp.rdp_principals, ddp.rdp_group_users,
+          ddp.policies, ddp.policy_targets, ddp.user_policies,
+          ddp.vm_admin_principals, ddp.vm_admin_group_users`));
+        await withShortTx(db, async () => {
+          await captureSnapshotUsers(db, id);
+          if (result.status === 'SUCCESS') {
+            await db.query(
+              `DELETE FROM explorer_user e
+               WHERE e.status = 'Active'
+                 AND e.removed_ad_groups = '{}'::text[]
+                 AND NOT EXISTS (
+                   SELECT 1 FROM users u WHERE u.snapshot_id=$1 AND u.account_key=e.user_key
+                 )
+                 AND NOT EXISTS (
+                   SELECT 1 FROM vm_role_assignments r WHERE r.user_key=e.user_key
+                 )`,
+              [id],
+            );
+          }
+          await db.query('SELECT ddp.materialize_snapshot_grants($1)', [id]);
+          await refreshSnapshotSummary(db, id);
+          await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, finished_at=clock_timestamp() WHERE id=$1',
+            [id, result.status, result.diagnostics]);
+        });
+        await db.query('ANALYZE ddp.snapshot_grants').catch(() => {});
+      } catch (error) {
+        result = { status: 'FAILED', diagnostics: {
+          error: error instanceof CollectionError ? error.message : '採集失敗，請檢查 zCenter、RPC 與 PostgreSQL 設定',
+        } };
+        console.error('快照採集失敗', error instanceof Error ? error.name : 'UnknownError', pgErrorCode(error) ?? '');
+        // 清除本次 RUNNING 階段可能已分批寫入的暫存子列，保留失敗快照紀錄且不影響先前已發布快照。
+        await withShortTx(db, async () => {
+          for (const table of [
+            'snapshot_grants', 'snapshot_summary', 'policy_targets', 'user_policies',
+            'policies', 'vms', 'snapshot_user_sdp', 'users',
+          ] as const) {
+            await db.query(`DELETE FROM ${table} WHERE snapshot_id=$1`, [id]);
+          }
+          await db.query('UPDATE snapshots SET status=$2, diagnostics=$3, grants_materialized=false, finished_at=clock_timestamp() WHERE id=$1',
+            [id, result.status, result.diagnostics]);
+        });
+      }
+      return { id, status: result.status };
+    },
+    () => ({ status: 'BUSY' }),
+  );
 }
 
 class CollectionError extends Error {}
@@ -148,40 +127,44 @@ export function classifyPrincipalSource(
   return null;
 }
 
+async function insertPrincipalRows(
+  db: PoolClient,
+  table: 'rdp_principals' | 'vm_admin_principals',
+  snapshot: string,
+  vmId: string,
+  principals: readonly Principal[],
+  scan: ServerScan,
+) {
+  await db.query(`INSERT INTO ${table} (snapshot_id, vm_id, sid, principal_name, principal_kind, user_key, principal_source)
+    SELECT $1, $2, sid, name, kind, user_key, source FROM jsonb_to_recordset($3) AS r(sid text, name text, kind text, user_key text, source text)`,
+  [snapshot, vmId, JSON.stringify(principals.map(p => ({
+    sid: p.sid, name: p.name, kind: p.kind, user_key: p.kind === 'USER' ? p.user.accountKey : null,
+    source: classifyPrincipalSource(p, scan),
+  })))]);
+}
+
 async function savePrincipals(db: PoolClient, snapshot: string, vm: VM, scan: ServerScan) {
   const adminPrincipals = scan.adminPrincipals ?? [];
   const directUsers = [...scan.principals, ...adminPrincipals].flatMap(p => p.kind === 'USER' ? [p.user] : []);
   await insertUsers(db, snapshot, [...new Map(directUsers.map(u => [u.accountKey, u])).values()]);
-  await db.query(`INSERT INTO rdp_principals (snapshot_id, vm_id, sid, principal_name, principal_kind, user_key, principal_source)
-    SELECT $1, $2, sid, name, kind, user_key, source FROM jsonb_to_recordset($3) AS r(sid text, name text, kind text, user_key text, source text)`,
-  [snapshot, vm.vmId, JSON.stringify(scan.principals.map(p => ({
-    sid: p.sid, name: p.name, kind: p.kind, user_key: p.kind === 'USER' ? p.user.accountKey : null,
-    source: classifyPrincipalSource(p, scan),
-  })))]);
+  await insertPrincipalRows(db, 'rdp_principals', snapshot, vm.vmId, scan.principals, scan);
   if (adminPrincipals.length) {
-    await db.query(`INSERT INTO vm_admin_principals (snapshot_id, vm_id, sid, principal_name, principal_kind, user_key, principal_source)
-      SELECT $1, $2, sid, name, kind, user_key, source FROM jsonb_to_recordset($3) AS r(sid text, name text, kind text, user_key text, source text)`,
-    [snapshot, vm.vmId, JSON.stringify(adminPrincipals.map(p => ({
-      sid: p.sid, name: p.name, kind: p.kind, user_key: p.kind === 'USER' ? p.user.accountKey : null,
-      source: classifyPrincipalSource(p, scan),
-    })))]);
+    await insertPrincipalRows(db, 'vm_admin_principals', snapshot, vm.vmId, adminPrincipals, scan);
   }
 }
 
 type GroupMember = Account & { groupSid: string };
 
-async function saveGroupMembers(db: PoolClient, snapshot: string, vm: VM, members: GroupMember[]) {
+async function saveGroupMembers(
+  db: PoolClient,
+  table: 'rdp_group_users' | 'vm_admin_group_users',
+  snapshot: string,
+  vm: VM,
+  members: GroupMember[],
+) {
   if (!members.length) return;
   await insertUsers(db, snapshot, [...new Map(members.map(member => [member.accountKey, member])).values()]);
-  await db.query(`INSERT INTO rdp_group_users (snapshot_id, vm_id, group_sid, user_key)
-    SELECT $1, $2, "groupSid", "accountKey" FROM jsonb_to_recordset($3) AS r("groupSid" text, "accountKey" text)
-    ON CONFLICT DO NOTHING`, [snapshot, vm.vmId, JSON.stringify(members)]);
-}
-
-async function saveAdminGroupMembers(db: PoolClient, snapshot: string, vm: VM, members: GroupMember[]) {
-  if (!members.length) return;
-  await insertUsers(db, snapshot, [...new Map(members.map(member => [member.accountKey, member])).values()]);
-  await db.query(`INSERT INTO vm_admin_group_users (snapshot_id, vm_id, group_sid, user_key)
+  await db.query(`INSERT INTO ${table} (snapshot_id, vm_id, group_sid, user_key)
     SELECT $1, $2, "groupSid", "accountKey" FROM jsonb_to_recordset($3) AS r("groupSid" text, "accountKey" text)
     ON CONFLICT DO NOTHING`, [snapshot, vm.vmId, JSON.stringify(members)]);
 }
@@ -278,45 +261,44 @@ export async function collectInto(db: PoolClient, id: string, sources: Sources,
         scan.principals.filter(principal => principal.kind === 'GROUP').length +
         (scan.adminPrincipals ?? []).filter(principal => principal.kind === 'GROUP').length, 0);
       progress('GROUPS', { processed: 0, total, problems: 0 });
-      for (const vm of vms) {
-        const scan = results.get(vm);
-        if (!scan) continue;
-        scan.timeout = Date.now() + 180_000;
+      async function expandPrincipalGroups(
+        vm: VM,
+        scan: ServerScan,
+        principals: readonly Principal[],
+        table: 'rdp_group_users' | 'vm_admin_group_users',
+        onIssue?: () => void,
+      ): Promise<GroupMember[]> {
         let members: GroupMember[] = [];
-        for (const group of scan.principals) {
+        for (const group of principals) {
           if (group.kind !== 'GROUP') continue;
           const { users, issues } = await windows.expand(scan, group);
-          if (issues.length) groupProblems++;
+          if (issues.length) {
+            groupProblems++;
+            onIssue?.();
+          }
           progress('GROUPS', { processed: ++groups, total, problems: groupProblems });
           for (const user of users) members.push({ ...user, groupSid: group.sid });
           if (members.length >= 5000) {
             const batch = members;
             members = [];
-            await withShortTx(db, () => saveGroupMembers(db, id, vm, batch));
+            await withShortTx(db, () => saveGroupMembers(db, table, id, vm, batch));
           }
           scan.issues.push(...issues);
         }
+        return members;
+      }
+      for (const vm of vms) {
+        const scan = results.get(vm);
+        if (!scan) continue;
+        scan.timeout = Date.now() + 180_000;
+        const members = await expandPrincipalGroups(vm, scan, scan.principals, 'rdp_group_users');
         let adminComplete = scan.adminPrincipals !== undefined && !scan.issues.some(issue => issue.startsWith('ADMIN_'));
-        let adminMembers: GroupMember[] = [];
-        for (const group of scan.adminPrincipals ?? []) {
-          if (group.kind !== 'GROUP') continue;
-          const { users, issues } = await windows.expand(scan, group);
-          if (issues.length) {
-            groupProblems++;
-            adminComplete = false;
-          }
-          progress('GROUPS', { processed: ++groups, total, problems: groupProblems });
-          for (const user of users) adminMembers.push({ ...user, groupSid: group.sid });
-          if (adminMembers.length >= 5000) {
-            const batch = adminMembers;
-            adminMembers = [];
-            await withShortTx(db, () => saveAdminGroupMembers(db, id, vm, batch));
-          }
-          scan.issues.push(...issues);
-        }
+        const adminMembers = await expandPrincipalGroups(vm, scan, scan.adminPrincipals ?? [], 'vm_admin_group_users', () => {
+          adminComplete = false;
+        });
         await withShortTx(db, async () => {
-          await saveGroupMembers(db, id, vm, members);
-          await saveAdminGroupMembers(db, id, vm, adminMembers);
+          await saveGroupMembers(db, 'rdp_group_users', id, vm, members);
+          await saveGroupMembers(db, 'vm_admin_group_users', id, vm, adminMembers);
           await updateVM(db, id, vm, scan.issues, adminComplete);
         });
         if (scan.issues.length) incomplete++;

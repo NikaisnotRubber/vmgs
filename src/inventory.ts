@@ -1,4 +1,5 @@
 import type { InventoryRow, JobLimit, JobLimitsResponse, VmCapacity, VmJob } from './api-contract.ts';
+import { HAS_VM_RDP_ACCESS_SQL, isGrantsMaterialized } from './db.ts';
 import type { QueryClient } from './db.ts';
 import { InvalidRequest, JOB_CODE } from './schemas.ts';
 
@@ -93,11 +94,11 @@ type InventoryEvidence = Omit<InventoryRow, 'capacity' | 'similarity'> & {
 
 /** 授權交集先依 VM 和帳號去重，只與指定主機比對，避免展開所有主機配對。已物化快照直接讀取 snapshot_grants。 */
 export async function serverInventory(db: QueryClient, snapshot: string, focus: string | null) {
-  const [limits, snapMeta] = await Promise.all([
+  const [limits, materialized] = await Promise.all([
     readLimits(db),
-    db.query<{ grants_materialized: boolean }>('SELECT grants_materialized FROM snapshots WHERE id=$1', [snapshot]),
+    isGrantsMaterialized(db, snapshot),
   ]);
-  const grantedCte = snapMeta.rows[0]?.grants_materialized
+  const grantedCte = materialized
     ? `SELECT DISTINCT vm_id, user_key
        FROM snapshot_grants
        WHERE snapshot_id=$1 AND vm_id IS NOT NULL AND user_key IS NOT NULL`
@@ -105,16 +106,7 @@ export async function serverInventory(db: QueryClient, snapshot: string, focus: 
        FROM policy_targets t
        JOIN user_policies up ON (up.snapshot_id, up.policy_id) = (t.snapshot_id, t.policy_id)
        WHERE t.snapshot_id=$1 AND t.vm_id IS NOT NULL
-         AND (
-           EXISTS (
-             SELECT 1 FROM rdp_principals rp
-             WHERE rp.snapshot_id=$1 AND rp.vm_id=t.vm_id AND rp.user_key=up.user_key
-           )
-           OR EXISTS (
-             SELECT 1 FROM rdp_group_users g
-             WHERE g.snapshot_id=$1 AND g.vm_id=t.vm_id AND g.user_key=up.user_key
-           )
-         )`;
+         AND ${HAS_VM_RDP_ACCESS_SQL}`;
   const { rows } = await db.query<InventoryEvidence>(`
       WITH granted AS (
         ${grantedCte}

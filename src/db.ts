@@ -107,6 +107,40 @@ export async function withAdvisoryLock<T>(
   }
 }
 
+export const DB_LOCKS = {
+  MIGRATE: [154213, 1],
+  SNAPSHOT: [154213, 2],
+  SDP_EDIT: [154213, 3],
+  LOA_REINSTATE: [154213, 4],
+  LOA_DEACTIVATE: [154213, 5],
+} as const satisfies Record<string, readonly [number, number]>;
+
+export function pgErrorCode(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+    ? error.code
+    : undefined;
+}
+
+/** 未物化快照判定帳號於指定 VM 具 Windows RDP 權限（直接或群組展開）的共用 SQL 條件。 */
+export const HAS_VM_RDP_ACCESS_SQL = `(
+  EXISTS (
+    SELECT 1 FROM rdp_principals rp
+    WHERE rp.snapshot_id=$1 AND rp.vm_id=t.vm_id AND rp.user_key=up.user_key
+  )
+  OR EXISTS (
+    SELECT 1 FROM rdp_group_users g
+    WHERE g.snapshot_id=$1 AND g.vm_id=t.vm_id AND g.user_key=up.user_key
+  )
+)`;
+
+export async function isGrantsMaterialized(db: QueryClient, id: string): Promise<boolean> {
+  const res = await db.query<{ grants_materialized: boolean }>(
+    'SELECT grants_materialized FROM snapshots WHERE id=$1',
+    [id],
+  );
+  return Boolean(res.rows[0]?.grants_materialized);
+}
+
 const MIGRATIONS = [
   { version: 1, file: '../db/001_initial.sql' },
   { version: 2, file: '../db/002_explorer_users_sdp.sql' },
@@ -150,10 +184,7 @@ async function provisionReadOnlyRole(
 }
 
 export async function migrate(pool: Pool, sqlPassword?: string, integrationPassword?: string, normalization?: { domain: string; dnsSuffix: string }) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query('SELECT pg_advisory_xact_lock(154213, 1)');
+  await withTransaction(pool, async client => {
     await client.query('CREATE SCHEMA IF NOT EXISTS ddp');
     await client.query('CREATE TABLE IF NOT EXISTS ddp.schema_migrations (version INTEGER PRIMARY KEY)');
     for (const migration of MIGRATIONS) {
@@ -170,13 +201,7 @@ export async function migrate(pool: Pool, sqlPassword?: string, integrationPassw
     if (sqlPassword) {
       await provisionReadOnlyRole(client, 'ddp_sql_reader', sqlPassword, SQL_READER_RELATIONS);
     }
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  }, { advisoryXactLock: DB_LOCKS.MIGRATE });
 }
 
 export async function insertUsers(client: PoolClient, snapshot: string, accounts: { accountKey: string; username: string }[]) {

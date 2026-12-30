@@ -1,5 +1,6 @@
 import * as v from 'valibot';
-import { AD_SHORT_ACCOUNT_PATTERN, MAX_BIGINT, plainStrictObject } from '../schemas.ts';
+import { AD_SHORT_ACCOUNT_PATTERN, plainStrictObject } from '../schemas.ts';
+import { parseDatasetName } from './validation.ts';
 
 export type AccountKey = string & { readonly __brand: 'AccountKey' };
 export type HostKey = string & { readonly __brand: 'HostKey' };
@@ -239,7 +240,7 @@ export const sdpRequestsBodySchema = v.config(
 
 const datasetNameSchema = v.pipe(
   v.string(),
-  v.check(name => /^snapshot-[1-9]\d{0,18}$/.test(name) && BigInt(name.slice(9)) <= MAX_BIGINT),
+  v.check(name => parseDatasetName(name) !== null),
 );
 
 const serviceAccountItemSchema = plainStrictObject({

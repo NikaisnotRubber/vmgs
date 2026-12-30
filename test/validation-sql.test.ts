@@ -216,3 +216,12 @@ test('searchFilters validates column filters and compiles parameterized SQL clau
     InvalidRequest,
   );
 });
+
+test('parseDatasetName enforces PostgreSQL BIGINT upper bound consistently', async () => {
+  const { parseDatasetName } = await import('../src/integration/validation.ts');
+  assert.equal(parseDatasetName('snapshot-1'), '1');
+  assert.equal(parseDatasetName('snapshot-9223372036854775807'), '9223372036854775807');
+  assert.equal(parseDatasetName('snapshot-9223372036854775808'), null);
+  assert.equal(parseDatasetName('snapshot-0'), null);
+  assert.equal(parseDatasetName('snapshot-abc'), null);
+});

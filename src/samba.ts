@@ -8,8 +8,8 @@ const exec = promisify(execFile);
 export const rpcPasswordMaxBytes = 127;
 export const SAMBA_ERROR_STATUS_RE = /\b(?:NT_STATUS_(?!OK\b)[A-Z0-9_]+|WERR_(?!OK\b)[A-Z0-9_]+)\b/;
 
-const SAMBA_DOMAIN_RE = /^[a-z0-9_.-]+$/i;
-const SAMBA_USER_RE = /^[a-z0-9_.-]{1,64}$/i;
+export const AD_NAME_PATTERN = /^[a-z0-9_.-]+$/i;
+export const AD_SHORT_ACCOUNT_PATTERN = /^[a-z0-9_.-]{1,64}$/i;
 
 export interface SambaCredentials {
   readonly domain: string;
@@ -18,8 +18,8 @@ export interface SambaCredentials {
 }
 
 export function assertSambaCredentials(config: SambaCredentials): void {
-  if (!SAMBA_DOMAIN_RE.test(config.domain) ||
-      !SAMBA_USER_RE.test(config.username) ||
+  if (!AD_NAME_PATTERN.test(config.domain) ||
+      !AD_SHORT_ACCOUNT_PATTERN.test(config.username) ||
       !config.password ||
       Buffer.byteLength(config.password) > rpcPasswordMaxBytes ||
       /[\r\n\0]/.test(config.password)) {

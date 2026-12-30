@@ -1,6 +1,7 @@
 import type { AdGroupSyncResult } from './api-contract.ts';
 import { assertSambaAddress, assertSambaCredentials, runSambaCommand, SAMBA_ERROR_STATUS_RE } from './samba.ts';
 import { AD_SHORT_ACCOUNT_PATTERN } from './schemas.ts';
+import { mergeSearchTerms } from './search-shared.ts';
 import type { Credentials } from './session.ts';
 
 export type { AdGroupSyncResult };
@@ -124,14 +125,7 @@ function classifyOutput(action: AdGroupAction, output: NetRpcOutput): SingleGrou
 }
 
 function normalizeGroups(groups: readonly string[]): string[] {
-  const unique = new Map<string, string>();
-  for (const raw of groups) {
-    const trimmed = raw.trim();
-    if (!trimmed || !SAFE_GROUP_RE.test(trimmed)) continue;
-    const key = trimmed.toLowerCase();
-    if (!unique.has(key)) unique.set(key, trimmed);
-  }
-  return [...unique.values()];
+  return mergeSearchTerms([], groups).filter(group => SAFE_GROUP_RE.test(group));
 }
 
 async function runGroupSync(

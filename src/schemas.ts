@@ -1,11 +1,14 @@
 import * as v from 'valibot';
-import { rpcPasswordMaxBytes } from './samba.ts';
+import type { AccessRole, AccountStatus, SourceKind, VmRole } from './api-contract.ts';
+import { AD_NAME_PATTERN, AD_SHORT_ACCOUNT_PATTERN, rpcPasswordMaxBytes } from './samba.ts';
 import { BG_OPTIONS } from './search-shared.ts';
 import type { Credentials } from './session.ts';
 
+export { AD_NAME_PATTERN, AD_SHORT_ACCOUNT_PATTERN };
+export type { AccountStatus, VmRole };
+
 export const MAX_BIGINT = 9223372036854775807n;
-export const AD_NAME_PATTERN = /^[a-z0-9_.-]+$/i;
-export const AD_SHORT_ACCOUNT_PATTERN = /^[a-z0-9_.-]{1,64}$/i;
+export const HOST_KEY_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 export const LOOPBACK_PEERS: ReadonlySet<string> = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 export const LOCALHOST_HOST_PATTERN = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i;
 
@@ -54,14 +57,15 @@ export function parseOrThrow<TSchema extends v.GenericSchema>(
   throw new InvalidRequest(result.issues[0]?.message || fallbackMessage);
 }
 
-export const dataSources = ['snapshot', 'all', 'sdp'] as const;
-export type DataSource = (typeof dataSources)[number];
+export const dataSources = ['snapshot', 'all', 'sdp'] as const satisfies readonly SourceKind[];
+export type DataSource = SourceKind;
 
 export const matchModes = ['like', 'exact', 'multi'] as const;
 export type MatchMode = (typeof matchModes)[number];
 
-export const accountStatuses = ['Active', 'Inactive', 'Pending'] as const;
-export type AccountStatus = (typeof accountStatuses)[number];
+export const accountStatuses = ['Active', 'Inactive', 'Pending'] as const satisfies readonly AccountStatus[];
+export const accessRoles = ['system_admin', 'administrator', 'users'] as const satisfies readonly AccessRole[];
+export const vmRoles = ['leader', 'deputy'] as const satisfies readonly VmRole[];
 
 const safeString = (maxLength: number, message: string) =>
   v.pipe(
@@ -186,20 +190,13 @@ export const positiveIntParamSchema = (fallback: number, max: number) =>
 
 export const sdpTextField = (name: string, required = true) => {
   const invalid = '請輸入有效的 ' + name;
-  return required
-    ? v.pipe(
-        v.string(invalid),
-        v.maxLength(256, invalid),
-        v.check(value => !/[\u0000-\u001f]/.test(value), invalid),
-        v.trim(),
-        v.nonEmpty(invalid),
-      )
-    : v.pipe(
-        v.string(invalid),
-        v.maxLength(256, invalid),
-        v.check(value => !/[\u0000-\u001f]/.test(value), invalid),
-        v.trim(),
-      );
+  const base = v.pipe(
+    v.string(invalid),
+    v.maxLength(256, invalid),
+    v.check(value => !/[\u0000-\u001f]/.test(value), invalid),
+    v.trim(),
+  );
+  return required ? v.pipe(base, v.nonEmpty(invalid)) : base;
 };
 
 export const sdpEditMetaSchema = plainObject(
@@ -291,7 +288,7 @@ export const userStatusInputSchema = plainObject({
 
 export const accessMemberSchema = plainStrictObject({
   username: v.pipe(v.string(), v.trim(), v.regex(AD_SHORT_ACCOUNT_PATTERN, '請輸入有效的 AD 短帳號')),
-  role: v.picklist(['system_admin', 'administrator', 'users'], '無效的系統角色'),
+  role: v.picklist(accessRoles, '無效的系統角色'),
 }, '無效的權限設定');
 
 export const JOB_CODE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/i;
@@ -301,9 +298,6 @@ export const jobLimitSchema = plainStrictObject({
   user_limit: v.nullable(v.pipe(v.number(limitError), v.safeInteger(limitError), v.minValue(1, limitError), v.maxValue(2147483647, limitError))),
 }, '無效的職系上限設定');
 
-export const vmRoles = ['leader', 'deputy'] as const;
-export type VmRole = (typeof vmRoles)[number];
-
 export const vmRoleSchema = v.picklist(vmRoles, '無效的幹部角色');
 
 export const serverRoleUpdateSchema = plainObject({
@@ -312,7 +306,7 @@ export const serverRoleUpdateSchema = plainObject({
     v.string('無效的 VM 主機識別碼'),
     v.trim(),
     v.maxLength(63, '無效的 VM 主機識別碼'),
-    v.regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i, '無效的 VM 主機識別碼'),
+    v.regex(HOST_KEY_PATTERN, '無效的 VM 主機識別碼'),
     v.toLowerCase(),
   ),
   user_key: sdpTextField('使用者帳號'),

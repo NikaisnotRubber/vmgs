@@ -6,6 +6,7 @@ import {
   DEFAULT_SCHEDULE_TIMEZONE,
 } from './schedule.ts';
 import type { CollectionSchedule } from './schedule.ts';
+import { mergeSearchTerms } from './search-shared.ts';
 
 export const DEFAULT_AD_MANAGED_GROUPS = [
   'DDP_HSM',
@@ -133,15 +134,8 @@ export function loadAppConfig(
   const dnsSuffix = (env.DNS_SUFFIX?.trim() || yaml.ad?.dnsSuffix?.trim() || '').toLowerCase().replace(/\.$/, '');
   const dnsServers = parseListEnv(env.DDP_DNS_SERVERS) ?? (yaml.ad?.dnsServers?.map(s => s.trim()).filter(Boolean) ?? []);
   const rawManagedGroups = parseListEnv(env.AD_MANAGED_GROUPS)
-    ?? (yaml.ad?.managedGroups !== undefined
-      ? yaml.ad.managedGroups.map(s => s.trim()).filter(Boolean)
-      : [...DEFAULT_AD_MANAGED_GROUPS]);
-  const managedGroupMap = new Map<string, string>();
-  for (const group of rawManagedGroups) {
-    const key = group.toLowerCase();
-    if (!managedGroupMap.has(key)) managedGroupMap.set(key, group);
-  }
-  const managedGroups = [...managedGroupMap.values()];
+    ?? (yaml.ad?.managedGroups !== undefined ? yaml.ad.managedGroups : [...DEFAULT_AD_MANAGED_GROUPS]);
+  const managedGroups = mergeSearchTerms([], rawManagedGroups);
 
   const onlineField = env.ZENTERA_ONLINE_FIELD?.trim() || yaml.zentera?.onlineField?.trim() || '';
   const onlineValue = (env.ZENTERA_ONLINE_VALUE?.trim() || yaml.zentera?.onlineValue?.trim() || 'online').toLowerCase();

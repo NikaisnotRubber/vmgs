@@ -15,7 +15,7 @@ import type {
   VmRoleAssignment,
 } from './api-contract.ts';
 import { capacityFor, readLimits } from './inventory.ts';
-import { querySql, withTransaction } from './db.ts';
+import { HAS_VM_RDP_ACCESS_SQL, isGrantsMaterialized, pgErrorCode, querySql, withTransaction } from './db.ts';
 import type { QueryClient } from './db.ts';
 import {
   AD_NAME_PATTERN,
@@ -45,9 +45,9 @@ export const columns = [
   'principal_source', 'access_policy_type', 'target_count', 'member_count', 'policy_id', 'rdp_id', 'vm_id', 'resolved_vm_key',
   'is_leader', 'is_deputy', 'is_admin',
 ] as const;
-type Column = (typeof columns)[number];
-export type Grant = Record<Column, string | number | boolean | Date | null>;
-const grantColumns = sql.raw(columns.join(', '));
+export type Grant = Omit<GrantRecord, 'imported_at'> & { imported_at: Date | string | null };
+const selectGrants = columns.join(', ');
+const grantColumns = sql.raw(selectGrants);
 const exportLimit = 200_000;
 
 export const EXPORT_HEADERS = [
@@ -309,7 +309,6 @@ export async function serverDetail(pool: QueryClient, id: string, host: string):
     WHERE snapshot_id=$1 AND (host_key=lower($2) OR lower(hostname)=lower($2))`, [id, host])).rows[0];
   if (!vm) return { key: host, vm: null, capacity: null, entries: [], grants: [], members: [], admins: [], roles: [], targets: [] };
   const args = [id, vm.vm_id];
-  const selectGrants = columns.join(', ');
   const [entries, grants, members, admins, roles, targets, limits] = await Promise.all([
     pool.query<ServerPrincipalEntry>(`SELECT p.principal_name, p.principal_kind, p.principal_source, p.sid, p.member_count
       FROM rdp_principals p
@@ -403,7 +402,6 @@ export async function memberNames(pool: QueryClient, id: string, vm: string, sid
 }
 
 export async function memberDetail(pool: QueryClient, id: string, name: string): Promise<MemberDetailResponse> {
-  const selectGrants = columns.join(', ');
   const [grants, members] = await Promise.all([
     pool.query<GrantRecord>(`SELECT ${selectGrants} FROM v_explorer_grant WHERE snapshot_id=$1 AND record_source='snapshot' AND (lower(member_name)=lower($2) OR user_key=lower($2))
       ORDER BY policy_name, ps_computer_name, principal_name, user_key`, [id, name]),
@@ -450,9 +448,13 @@ export async function openGrantExport(pool: Pool, id: string, filters: Filters) 
   }
 }
 
-const SNAPSHOT_SUMMARY_FIELDS = `policies, servers, rdp_principals, authorized_users, members, ad_members, local_members,
-  user_policies, access_grants, orphan_targets, policy_targets, group_links, grant_rows,
-  policy_distribution, target_distribution, object_distribution, principal_distribution`;
+const SNAPSHOT_SUMMARY_COLUMNS = [
+  'policies', 'servers', 'rdp_principals', 'authorized_users', 'members', 'ad_members', 'local_members',
+  'user_policies', 'access_grants', 'orphan_targets', 'policy_targets', 'group_links', 'grant_rows',
+  'policy_distribution', 'target_distribution', 'object_distribution', 'principal_distribution',
+] as const satisfies readonly (keyof SnapshotSummaryData)[];
+const SNAPSHOT_SUMMARY_FIELDS = SNAPSHOT_SUMMARY_COLUMNS.join(', ');
+const SNAPSHOT_SUMMARY_UPSERT_SET = SNAPSHOT_SUMMARY_COLUMNS.map(col => `${col} = excluded.${col}`).join(', ');
 
 function buildSummaryCte(materialized: boolean) {
   const grantMetrics = materialized
@@ -468,10 +470,7 @@ function buildSummaryCte(materialized: boolean) {
       FROM policy_targets t
       JOIN user_policies up ON (up.snapshot_id, up.policy_id) = (t.snapshot_id, t.policy_id)
       WHERE t.snapshot_id=$1 AND t.vm_id IS NOT NULL
-        AND (
-          EXISTS (SELECT 1 FROM rdp_principals rp2 WHERE rp2.snapshot_id=$1 AND rp2.vm_id=t.vm_id AND rp2.user_key=up.user_key)
-          OR EXISTS (SELECT 1 FROM rdp_group_users g2 WHERE g2.snapshot_id=$1 AND g2.vm_id=t.vm_id AND g2.user_key=up.user_key)
-        )
+        AND ${HAS_VM_RDP_ACCESS_SQL}
     ),
     ag AS (
       SELECT count(*)::int AS grant_rows,
@@ -520,14 +519,6 @@ const COMPUTE_SUMMARY_SELECT = `SELECT
       (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT principal_kind k,count(*)::int n FROM rp GROUP BY k) x) AS object_distribution,
       (SELECT coalesce(jsonb_object_agg(k,n),'{}'::jsonb) FROM (SELECT src k,count(*)::int n FROM rp GROUP BY k) x) AS principal_distribution`;
 
-async function isGrantsMaterialized(db: QueryClient, id: string): Promise<boolean> {
-  const res = await db.query<{ grants_materialized: boolean }>(
-    'SELECT grants_materialized FROM snapshots WHERE id=$1',
-    [id],
-  );
-  return Boolean(res.rows[0]?.grants_materialized);
-}
-
 /** 精確計算並持久化已發布快照的摘要統計（含去重的已授權使用者與 AD／本機 Windows 成員拆解）。 */
 export async function refreshSnapshotSummary(db: QueryClient, id: string): Promise<SnapshotSummaryData> {
   const cte = buildSummaryCte(await isGrantsMaterialized(db, id));
@@ -540,23 +531,7 @@ export async function refreshSnapshotSummary(db: QueryClient, id: string): Promi
     SELECT $1::bigint, ${SNAPSHOT_SUMMARY_FIELDS}, clock_timestamp()
     FROM computed
     ON CONFLICT (snapshot_id) DO UPDATE SET
-      policies = excluded.policies,
-      servers = excluded.servers,
-      rdp_principals = excluded.rdp_principals,
-      authorized_users = excluded.authorized_users,
-      members = excluded.members,
-      ad_members = excluded.ad_members,
-      local_members = excluded.local_members,
-      user_policies = excluded.user_policies,
-      access_grants = excluded.access_grants,
-      orphan_targets = excluded.orphan_targets,
-      policy_targets = excluded.policy_targets,
-      group_links = excluded.group_links,
-      grant_rows = excluded.grant_rows,
-      policy_distribution = excluded.policy_distribution,
-      target_distribution = excluded.target_distribution,
-      object_distribution = excluded.object_distribution,
-      principal_distribution = excluded.principal_distribution,
+      ${SNAPSHOT_SUMMARY_UPSERT_SET},
       computed_at = excluded.computed_at
     RETURNING ${SNAPSHOT_SUMMARY_FIELDS}`,
     [id],
@@ -582,7 +557,7 @@ export async function summary(pool: QueryClient, id: string, includeSDP = false)
     try {
       snapshot = await refreshSnapshotSummary(pool, id);
     } catch (error) {
-      const code = typeof error === 'object' && error && 'code' in error ? error.code : undefined;
+      const code = pgErrorCode(error);
       if (code !== '25006' && code !== '42501') throw error;
       const cte = buildSummaryCte(await isGrantsMaterialized(pool, id));
       snapshot = (await pool.query<SnapshotSummaryData>(`${cte} ${COMPUTE_SUMMARY_SELECT}`, [id])).rows[0];

@@ -1,3 +1,4 @@
+import { MAX_BIGINT } from '../schemas.ts';
 import { accountKey as sourceAccountKey, hostKey } from '../zentera.ts';
 import type { AccountKey, GrantLookupsBody, HostKey } from './schemas.ts';
 
@@ -29,10 +30,11 @@ export function normalizedHost(value: string, suffix: string, field: string): Ho
 
 const DATASET_NAME_RE = /^snapshot-([1-9]\d{0,18})$/;
 
-/** 解析 `snapshot-<id>` 名稱並回傳快照 ID；格式無效回傳 null。 */
+/** 解析 `snapshot-<id>` 名稱並回傳快照 ID；格式無效或超過 BIGINT 上限時回傳 null。 */
 export function parseDatasetName(name: string): string | null {
   const match = DATASET_NAME_RE.exec(name);
-  return match ? match[1] : null;
+  if (!match) return null;
+  return BigInt(match[1]) <= MAX_BIGINT ? match[1] : null;
 }
 
 export type Normalization = { domain: string; dnsSuffix: string };

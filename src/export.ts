@@ -60,8 +60,8 @@ export function createExportBatchFormatter(
       // 以小寫帳號鍵去重，避免同批出現大小寫不同的相同帳號而重複查詢上游目錄。
       const missing = new Map<string, string>();
       for (const row of batch) {
-        const account = typeof row.member_name === 'string' ? row.member_name.trim() : '';
-        const userKey = typeof row.user_key === 'string' ? row.user_key.toLowerCase() : '';
+        const account = row.member_name?.trim() ?? '';
+        const userKey = row.user_key?.toLowerCase() ?? '';
         if (!account || userKey.startsWith('local:')) continue;
         if (userKey.includes('\\') && profileDomain && !userKey.startsWith(profileDomain + '\\')) continue;
         const cacheKey = account.toLowerCase();
@@ -81,25 +81,23 @@ export function createExportBatchFormatter(
     }
 
     return batch.map(row => {
-      const account = typeof row.member_name === 'string' ? row.member_name : '';
-      const userKey = typeof row.user_key === 'string' ? row.user_key.toLowerCase() : '';
+      const account = row.member_name ?? '';
+      const userKey = row.user_key?.toLowerCase() ?? '';
       const zentera = (userKey ? directory.get(userKey) : undefined) ?? (account ? directory.get(account.toLowerCase()) : undefined);
       const profile = account ? profileCache.get(account.toLowerCase()) ?? null : null;
       const chineseName = formatChineseName(zentera?.firstName, zentera?.lastName)
         || formatChineseName(profile?.firstName, profile?.lastName);
-      const bu = profile?.bu ?? '';
-      const policyName = typeof row.policy_name === 'string' ? row.policy_name : '';
-      const role = parsePolicyRole(policyName);
+      const policyName = row.policy_name ?? '';
       return [
         account,
         chineseName,
-        bu,
-        role,
-        typeof row.group_name === 'string' ? row.group_name : '',
+        profile?.bu ?? '',
+        parsePolicyRole(policyName),
+        row.group_name ?? '',
         policyName,
-        typeof row.ps_computer_name === 'string' ? row.ps_computer_name : '',
-        typeof row.from_role === 'string' ? row.from_role : '',
-        typeof row.target_server_raw === 'string' ? row.target_server_raw : '',
+        row.ps_computer_name ?? '',
+        row.from_role ?? '',
+        row.target_server_raw ?? '',
         row.is_leader === true ? 'V' : '',
         row.is_deputy === true ? 'V' : '',
         row.is_admin == null ? '未知' : row.is_admin === true ? 'V' : '',

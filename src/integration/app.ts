@@ -7,6 +7,7 @@ import { matchedRoutes } from 'hono/route';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
+import { pgErrorCode } from '../db.ts';
 import type { QueryClient } from '../db.ts';
 import { LOOPBACK_PEERS } from '../schemas.ts';
 import { authenticate } from './accounts.ts';
@@ -116,10 +117,10 @@ function errorResponse(c: Ctx, error: Error) {
     return fail(c, 400, 'INVALID_ARGUMENT', '無效的參數', false, 'body');
   }
   if (error instanceof ApiError) return fail(c, error.status, error.code, error.message, error.retryable);
-  const code = 'code' in error ? error.code : undefined;
+  const code = pgErrorCode(error);
   if (code === '57014') return fail(c, 504, 'QUERY_TIMEOUT', '查詢逾時', true);
   if (code === '42P01' || code === '42703') return fail(c, 409, 'SCHEMA_UPGRADE_REQUIRED', '資料庫需升級');
-  if (typeof code === 'string' && (/^08/.test(code) || ['ECONNREFUSED', 'ECONNRESET', '57P01', '53300', '28P01', '42501'].includes(code))) {
+  if (code && (/^08/.test(code) || ['ECONNREFUSED', 'ECONNRESET', '57P01', '53300', '28P01', '42501'].includes(code))) {
     return fail(c, 503, 'DATABASE_UNAVAILABLE', '資料庫暫時無法使用', true);
   }
   return fail(c, 500, 'INTERNAL_ERROR', '服務暫時無法完成請求');
