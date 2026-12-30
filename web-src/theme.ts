@@ -1,7 +1,7 @@
 import { computed, effect, signal } from 'hono/jsx/signal';
 import { readStorage, writeStorage } from './storage.ts';
 
-export type ThemeMode = 'light' | 'dark';
+type ThemeMode = 'light' | 'dark';
 
 const THEME_STORAGE_KEY = 'vmgs-color-scheme';
 
@@ -14,7 +14,7 @@ function persistTheme(mode: ThemeMode): void {
   writeStorage(THEME_STORAGE_KEY, mode);
 }
 
-export const themeMode = signal<ThemeMode>('light');
+const themeMode = signal<ThemeMode>('light');
 export const isDarkTheme = computed(() => themeMode.value === 'dark');
 export const themeToggleLabel = computed(() => (isDarkTheme.value ? '光明模式' : '黑暗模式'));
 export const themeToggleAction = computed(() => (isDarkTheme.value ? '切換至光明模式' : '切換至黑暗模式'));

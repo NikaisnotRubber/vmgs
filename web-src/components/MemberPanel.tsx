@@ -1,38 +1,31 @@
-import { batch, effect, signal } from 'hono/jsx/signal';
+import { batch, signal } from 'hono/jsx/signal';
 import { bindInput } from '../signals.ts';
 import { rpc, unwrap } from '../api.ts';
 import { grantKeys } from '../format.ts';
-import { datasetResetSeq } from '../state/dataset.ts';
 import { localOperations, profileEnabled } from '../state/session.ts';
 import type { MemberDetailResponse } from '../types.ts';
 import { DetailTable } from './DataTable.tsx';
-import { runDatasetQuery } from './panel-utils.ts';
+import { useDatasetQuery } from './panel-utils.ts';
 
 export function MemberPanel() {
   const memberKey = signal('');
-  const memberStatus = signal('');
   const memberProfileStatus = signal('');
-  const memberBusy = signal(false);
-  const memberData = signal<MemberDetailResponse | null>(null);
-
-  effect(() => {
-    void datasetResetSeq.value;
-    batch(() => {
-      memberStatus.value = '';
+  const { busy: memberBusy, status: memberStatus, data: memberData, run: runMemberQuery } =
+    useDatasetQuery<MemberDetailResponse>(() => {
       memberProfileStatus.value = '';
-      memberData.value = null;
     });
-  });
 
   const onSubmit = (event: Event) => {
     event.preventDefault();
     const key = memberKey.peek().trim();
     if (!key) return;
-    void runDatasetQuery(
-      { busy: memberBusy, status: memberStatus, data: memberData },
+    void runMemberQuery(
       '查詢失敗',
-      async (dataset, isCurrent) => {
-        const data = await unwrap(rpc.api.member.$get({ query: { dataset, key } }), '查詢失敗');
+      async (dataset, abortSignal, isCurrent) => {
+        const data = await unwrap(
+          rpc.api.member.$get({ query: { dataset, key } }, { init: { signal: abortSignal } }),
+          '查詢失敗',
+        );
         if (!isCurrent()) return;
         const vmCount = new Set(data.windows_memberships.map(row => row.host_key)).size;
         batch(() => {
@@ -42,7 +35,7 @@ export function MemberPanel() {
         if (profileEnabled.peek() && localOperations.peek()) {
           memberProfileStatus.value = '正在查詢人員目錄';
           const { users } = await unwrap(
-            rpc.api.snapshot.users.$post({ json: { dataset, accounts: [key] } }),
+            rpc.api.snapshot.users.$post({ json: { dataset, accounts: [key] } }, { init: { signal: abortSignal } }),
             '查詢失敗',
           );
           if (!isCurrent()) return;
@@ -79,7 +72,7 @@ export function MemberPanel() {
         </form>
       </search>
       <p id="member-status" role="status">{memberStatus}</p>
-      {profileMsg && <p id="profile-status" role="status" class="mono">{profileMsg}</p>}
+      <p id="profile-status" role="status" class="mono" hidden={!profileMsg}>{profileMsg}</p>
       {data && (
         <div id="member-data" class="tables">
           <DetailTable caption="吻合的 Policy 與 Windows 授權" keys={grantKeys} records={data.rows} />

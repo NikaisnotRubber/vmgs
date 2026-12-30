@@ -3,7 +3,7 @@
  * 善用 Hono v5 屬性直接接受 `SignalLike` 與元件作用域 `signal`/`effect` 的特性，
  * 減少重複的事件轉型樣板與手動 `document.getElementById`／ref 重綁問題。
  */
-import { effect, signal } from 'hono/jsx/signal';
+import { batch, effect, signal } from 'hono/jsx/signal';
 import type { ReadonlySignal, Signal } from 'hono/jsx/signal';
 
 /** 建立元件生命週期內固定參考的 ref 回呼與元素 signal，避免每次重繪觸發 ref cleanup 與重綁。 */
@@ -28,12 +28,20 @@ export function bindInput(sig: Signal<string>) {
   };
 }
 
-/** 綁定 `<select>` 至字串聯集 signal。 */
-export function bindSelect<T extends string>(sig: Signal<T>) {
+/** 綁定 `<select>` 至字串聯集 signal，可附帶變更後批次執行的副作用回呼。 */
+export function bindSelect<T extends string>(sig: Signal<T>, onAfterChange?: (value: T) => void) {
   return {
     value: sig,
     onChange: (event: Event) => {
-      sig.value = (event.currentTarget as HTMLSelectElement).value as T;
+      const next = (event.currentTarget as HTMLSelectElement).value as T;
+      if (onAfterChange) {
+        batch(() => {
+          sig.value = next;
+          onAfterChange(next);
+        });
+      } else {
+        sig.value = next;
+      }
     },
   };
 }
@@ -69,10 +77,16 @@ function supportsTopLayerExit(): boolean {
   return topLayerExitSupported;
 }
 
+function isPointerOutside(event: PointerEvent, dialog: HTMLDialogElement): boolean {
+  const rect = dialog.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX > rect.right ||
+    event.clientY < rect.top || event.clientY > rect.bottom;
+}
+
 /**
  * 宣告式 `<dialog>` 控制器：
  * - 透過穩定 ref 與 `effect` 同步 `showModal()` / `close()` 與 `close` / `cancel` 事件
- * - 內建 `isBusy` 關閉鎖定與舊版瀏覽器 backdrop 點擊關閉回退
+ * - 內建 `isBusy` 使用者取消鎖定（程式主動設 `open=false` 強制關閉）與 pointerdown/pointerup backdrop 關閉回退
  * - 若瀏覽器不支援 `overlay` + `transition-behavior: allow-discrete`，改以 `data-closing` 搭配 `getAnimations()` 完成退場轉場
  */
 export function useDialogController(
@@ -87,9 +101,9 @@ export function useDialogController(
   latest.closedby = closedby;
   latest.isBusy = isBusy;
 
-  const beginAnimatedClose = (dialog: HTMLDialogElement, returnValue?: string) => {
+  const beginAnimatedClose = (dialog: HTMLDialogElement, returnValue?: string, force = false) => {
     if (!dialog.open) return;
-    if (latest.isBusy?.()) return;
+    if (!force && latest.isBusy?.()) return;
     if (supportsTopLayerExit()) {
       dialog.close(returnValue);
       return;
@@ -118,7 +132,7 @@ export function useDialogController(
       dialog.removeAttribute('data-closing');
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
-      beginAnimatedClose(dialog);
+      beginAnimatedClose(dialog, undefined, true);
     }
   });
 
@@ -138,25 +152,35 @@ export function useDialogController(
     };
     const handleClose = () => {
       dialog.removeAttribute('data-closing');
+      dialog.returnValue = '';
       latest.onClose();
     };
     dialog.addEventListener('cancel', handleCancel);
     dialog.addEventListener('close', handleClose);
 
     const needsBackdropFallback = !('closedBy' in HTMLDialogElement.prototype);
-    const handleBackdropClick = (event: MouseEvent) => {
-      if (latest.closedby !== 'any' || event.target !== dialog || latest.isBusy?.()) return;
-      const rect = dialog.getBoundingClientRect();
-      const inside = rect.top <= event.clientY && event.clientY <= rect.top + rect.height &&
-        rect.left <= event.clientX && event.clientX <= rect.left + rect.width;
-      if (!inside) beginAnimatedClose(dialog, 'cancel');
+    let pressedOutside = false;
+    const handlePointerDown = (event: PointerEvent) => {
+      pressedOutside = latest.closedby === 'any' && !latest.isBusy?.() && isPointerOutside(event, dialog);
     };
-    if (needsBackdropFallback) dialog.addEventListener('click', handleBackdropClick);
+    const handlePointerUp = (event: PointerEvent) => {
+      if (pressedOutside && latest.closedby === 'any' && !latest.isBusy?.() && isPointerOutside(event, dialog)) {
+        beginAnimatedClose(dialog, 'cancel');
+      }
+      pressedOutside = false;
+    };
+    if (needsBackdropFallback) {
+      dialog.addEventListener('pointerdown', handlePointerDown);
+      dialog.addEventListener('pointerup', handlePointerUp);
+    }
 
     return () => {
       dialog.removeEventListener('cancel', handleCancel);
       dialog.removeEventListener('close', handleClose);
-      if (needsBackdropFallback) dialog.removeEventListener('click', handleBackdropClick);
+      if (needsBackdropFallback) {
+        dialog.removeEventListener('pointerdown', handlePointerDown);
+        dialog.removeEventListener('pointerup', handlePointerUp);
+      }
     };
   });
 

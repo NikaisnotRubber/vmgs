@@ -10,6 +10,7 @@ import {
   fmt,
   labels,
   monoKeys,
+  readField,
 } from '../../format.ts';
 import { selectedDatasetId } from '../../state/dataset.ts';
 import {
@@ -33,7 +34,7 @@ import {
 import { canEditStatus, localOperations, profileEnabled } from '../../state/session.ts';
 import { bindTableSelection } from '../../table-selection.ts';
 import type { AccountGroupRow, GrantRelation, ProfileData } from '../../types.ts';
-import { FlagCell, StatusBadge } from '../DataTable.tsx';
+import { FlagCell, Pager, StatusBadge } from '../DataTable.tsx';
 
 let memberNamesKey = 0;
 
@@ -118,10 +119,6 @@ interface GroupedRowModel {
   isFirstForAccount: boolean;
   accountVmCount: number;
   cellTexts: string[];
-}
-
-function readField(record: object, key: string): unknown {
-  return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
 }
 
 function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: GroupedRowModel[]; copyRows: string[][] } {
@@ -243,7 +240,7 @@ export function QueryResultsTable() {
                           <span class="sort-icon" aria-hidden="true" />
                         </button>
                       ) : (
-                        <span class="th-label">{labels[key] ?? key}</span>
+                        <span>{labels[key] ?? key}</span>
                       )}
                       {filterableKeys.has(key) && (
                         <button
@@ -293,12 +290,14 @@ export function QueryResultsTable() {
                       }
                       if (key === 'status' && item.account.status) {
                         const tone = badgeTone(item.account.status);
+                        const accountLabel = item.account.member_name ?? item.account.user_key;
                         return (
                           <td key={key} rowSpan={item.accountVmCount} class="account-meta">
                             {statusEditable ? (
                               <button
                                 type="button"
                                 class={`badge badge-${tone || 'muted'} badge-btn mono`}
+                                aria-label={`變更 ${accountLabel} 狀態（目前為 ${item.account.status}）`}
                                 onClick={() => { statusDialogAccount.value = item.account; }}
                               >
                                 {item.account.status}
@@ -341,6 +340,7 @@ export function QueryResultsTable() {
                                   key={p.rdp_id}
                                   type="button"
                                   class="btn btn-secondary btn-xs"
+                                  aria-label={`查看 ${p.group_name ?? item.vmDisplay} 成員名單`}
                                   onClick={() => {
                                     memberNamesDialogState.value = { vmId: p.vm_id, rdpId: p.rdp_id, key: ++memberNamesKey };
                                   }}
@@ -398,13 +398,13 @@ export function QueryResultsTable() {
           <span class="copy-hint">拖曳或 Shift+方向鍵選取儲存格以複製至 Excel</span>
         </div>
         {total > 0 && (
-          <div class="actions" id="pagination-actions">
-            <button id="first" type="button" class="btn btn-secondary btn-sm" disabled={currentPage <= 1} onClick={() => goToPage(1)}>首頁</button>
-            <button id="previous" type="button" class="btn btn-secondary btn-sm" disabled={currentPage <= 1} onClick={() => goToPage(currentPage - 1)}>上一頁</button>
-            <span class="page-indicator mono">{`${currentPage} / ${maxPage}`}</span>
-            <button id="next" type="button" class="btn btn-secondary btn-sm" disabled={currentPage >= maxPage} onClick={() => goToPage(currentPage + 1)}>下一頁</button>
-            <button id="last" type="button" class="btn btn-secondary btn-sm" disabled={currentPage >= maxPage} onClick={() => goToPage(maxPage)}>末頁</button>
-          </div>
+          <Pager
+            id="pagination-actions"
+            page={currentPage}
+            pageCount={maxPage}
+            showEdges
+            onPage={goToPage}
+          />
         )}
       </footer>
     </div>

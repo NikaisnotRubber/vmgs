@@ -1,4 +1,4 @@
-import { signal } from 'hono/jsx/signal';
+import { computed, signal } from 'hono/jsx/signal';
 import { getSessionSignal, rpc, unwrap } from '../api.ts';
 import {
   displayValues,
@@ -20,9 +20,26 @@ import {
   scheduleStatusText,
   statusRuns,
 } from '../state/session.ts';
+import type { ManualRunStatusResponse } from '../types.ts';
 import { DataTable } from './DataTable.tsx';
 import { ReloadIcon } from './Icons.tsx';
 import { SyncChangesSection } from './SyncChangesSection.tsx';
+
+const runsTableModel = computed(() => {
+  const runs = statusRuns.value;
+  return {
+    rawRows: runs.map(run => [undefined, undefined, undefined, undefined, run.status, undefined, undefined]),
+    rows: runs.map(run => [
+      '',
+      fmt(run.scheduled_for) || '手動',
+      fmt(run.started_at),
+      fmt(run.finished_at),
+      displayValues[run.status] ?? run.status,
+      formatChangeSummary(run.change_summary),
+      formatDiagnostics(run.diagnostics),
+    ]),
+  };
+});
 
 function waitMs(ms: number, abortSignal?: AbortSignal): Promise<void> {
   if (abortSignal?.aborted) return Promise.reject(abortSignal.reason);
@@ -89,6 +106,7 @@ export function StatusPanel() {
   const selectedChangeRunId = signal<string | null>(null);
 
   const runs = statusRuns.value;
+  const { rows: runRows, rawRows: runRawRows } = runsTableModel.value;
   const summary = summaryData.value;
   const canManual = manualEnabled.value;
   const canSchedule = scheduleEnabled.value;
@@ -109,7 +127,7 @@ export function StatusPanel() {
       const { jobId } = await unwrap(rpc.api.snapshot.collect.$post({ json: {} }), '操作失敗');
       collectStatus.value = '採集已啟動';
       void refreshStatus();
-      let run: { status: string; id?: string };
+      let run: ManualRunStatusResponse;
       do {
         await waitMs(2000, signalAbort);
         run = await unwrap(rpc.api.snapshot.collect[':jobId'].$get({ param: { jobId } }), '操作失敗');
@@ -189,16 +207,8 @@ export function StatusPanel() {
           caption="最近同步紀錄（保留單一即時快照，僅增量更新並紀錄每次異動）"
           headers={['變更明細', '排程時段', '開始時間', '完成時間', '狀態', '異動摘要', '採集結果']}
           rawKeys={['action', 'scheduled_for', 'started_at', 'finished_at', 'status', 'change_summary', 'diagnostics']}
-          rawRows={runs.map(run => [undefined, undefined, undefined, undefined, run.status, undefined, undefined])}
-          rows={runs.map(run => [
-            '',
-            fmt(run.scheduled_for) || '手動',
-            fmt(run.started_at),
-            fmt(run.finished_at),
-            displayValues[run.status] ?? run.status,
-            formatChangeSummary(run.change_summary),
-            formatDiagnostics(run.diagnostics),
-          ])}
+          rawRows={runRawRows}
+          rows={runRows}
           actionRender={index => {
             const run = runs[index];
             if (!run || (run.status !== 'SUCCESS' && run.status !== 'PARTIAL')) return '-';

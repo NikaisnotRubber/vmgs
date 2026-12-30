@@ -24,7 +24,6 @@ import {
   visibleOptionalCols,
 } from '../../state/query.ts';
 import { localOperations, sessionStatus } from '../../state/session.ts';
-import type { BgOption, SourceKind } from '../../types.ts';
 import { ChevronIcon, DownloadIcon } from '../Icons.tsx';
 import { commitField, SearchField } from './SearchField.tsx';
 
@@ -54,7 +53,7 @@ export function QueryForm() {
   };
 
   return (
-    <div class="card filter-card">
+    <div class="card">
       <div class="sr-only"><h2 id="query-title">授權查詢</h2></div>
       <search>
         <form id="query-form" aria-labelledby="query-title" onSubmit={onSubmit}>
@@ -68,15 +67,10 @@ export function QueryForm() {
                 id="filter-bg"
                 class="mono"
                 aria-label="依 BG 模糊查詢 Zentera Role"
-                value={bgFilter}
-                onChange={(event: Event) => {
-                  const next = (event.currentTarget as HTMLSelectElement).value as BgOption | '';
-                  batch(() => {
-                    bgFilter.value = next;
-                    page.value = 1;
-                  });
+                {...bindSelect(bgFilter, () => {
+                  page.value = 1;
                   void runQuery();
-                }}
+                })}
               >
                 <option value="">全部</option>
                 {BG_OPTIONS.map(option => (
@@ -96,6 +90,7 @@ export function QueryForm() {
                 type="button"
                 class="btn btn-secondary btn-sm"
                 aria-expanded={optionsExpanded}
+                aria-controls="query-advanced-panel"
                 onClick={() => { optionsOpen.value = !optionsOpen.peek(); }}
               >
                 <ChevronIcon open={showOptions} />
@@ -124,24 +119,19 @@ export function QueryForm() {
           </div>
 
           {showOptions && (
-            <div class="advanced-panel">
+            <div id="query-advanced-panel" class="advanced-panel">
               <div class="filters">
                 {isLocal && (
                   <div class="field" id="source-field">
                     <label for="source">資料來源</label>
                     <select
                       id="source"
-                      value={source}
-                      onChange={(event: Event) => {
-                        const next = (event.currentTarget as HTMLSelectElement).value as SourceKind;
-                        batch(() => {
-                          source.value = next;
-                          columnFilters.value = {};
-                          page.value = 1;
-                        });
+                      {...bindSelect(source, () => {
+                        columnFilters.value = {};
+                        page.value = 1;
                         void runQuery();
                         void refreshSummary();
-                      }}
+                      })}
                     >
                       <option value="all">全部（快照＋SDP 申請）</option>
                       <option value="snapshot">Role／掃描快照</option>
@@ -163,14 +153,10 @@ export function QueryForm() {
                   <label for="page-size">每頁帳號數</label>
                   <select
                     id="page-size"
-                    value={pageSize}
-                    onChange={(e: Event) => {
-                      batch(() => {
-                        pageSize.value = (e.currentTarget as HTMLSelectElement).value;
-                        page.value = 1;
-                      });
+                    {...bindSelect(pageSize, () => {
+                      page.value = 1;
                       void runQuery();
-                    }}
+                    })}
                   >
                     <option value="25">25</option>
                     <option value="50">50</option>
@@ -179,7 +165,7 @@ export function QueryForm() {
                 </div>
               </div>
 
-              <label class="check admin-check">
+              <label class="check">
                 <input type="checkbox" {...bindCheck(includeItAdmin)} />
                 <span>包含 DDP-IT-ADMIN 與 TRA 開頭的 Role</span>
               </label>

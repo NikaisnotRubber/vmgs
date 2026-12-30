@@ -68,6 +68,7 @@ export function showLogin(message = '') {
     scheduleEnabled.value = false;
     scheduleReady.value = false;
     statusRuns.value = [];
+    scheduleStatusText.value = '';
     collectionProgress.value = null;
     closeAllDialogs();
     for (const reset of resetListeners) reset();

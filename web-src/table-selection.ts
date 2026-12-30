@@ -18,12 +18,13 @@ export function bindTableSelection(getRows: () => string[][]): (el: HTMLTableEle
   return setRef;
 }
 
-export function enableTableSelection(table: HTMLTableElement, values: string[][]): () => void {
+function enableTableSelection(table: HTMLTableElement, values: string[][]): () => void {
   const body = table.tBodies[0];
-  const wrapper = table.parentElement;
-  if (!body || !wrapper || !body.rows.length || !values.length || !values[0]?.length) {
+  const parent = table.parentElement;
+  if (!body || !parent || !body.rows.length || !values.length || !values[0]?.length) {
     return () => {};
   }
+  const container: HTMLElement = parent;
 
   const grid: HTMLTableCellElement[][] = Array.from(body.rows, () => []);
   const positions = new Map<HTMLTableCellElement, Point>();
@@ -70,16 +71,17 @@ export function enableTableSelection(table: HTMLTableElement, values: string[][]
   }
 
   const cellAt = (point: Point) => grid[point[0]]?.[point[1]] ?? active;
-  const bounds = (): [number, number, number, number] => [
-    Math.min(anchor![0], end![0]), Math.max(anchor![0], end![0]),
-    Math.min(anchor![1], end![1]), Math.max(anchor![1], end![1]),
+  const bounds = (a: Point, b: Point): [number, number, number, number] => [
+    Math.min(a[0], b[0]), Math.max(a[0], b[0]),
+    Math.min(a[1], b[1]), Math.max(a[1], b[1]),
   ];
 
   function select(cell: HTMLTableCellElement, extend: boolean, focus: boolean, point: Point = position(cell)) {
     if (extend && end && point[0] === end[0] && point[1] === end[1]) return;
-    if (!extend || !anchor) anchor = point;
+    const nextAnchor = !extend || !anchor ? point : anchor;
+    anchor = nextAnchor;
     end = point;
-    const range = bounds();
+    const range = bounds(nextAnchor, point);
     const next = new Set<HTMLTableCellElement>();
     for (let r = range[0]; r <= range[1]; r++) {
       for (let c = range[2]; c <= range[3]; c++) {
@@ -94,7 +96,7 @@ export function enableTableSelection(table: HTMLTableElement, values: string[][]
       item.classList.remove('cell-anchor');
     });
     selected = next;
-    cellAt(anchor).classList.add('cell-anchor');
+    cellAt(nextAnchor).classList.add('cell-anchor');
     active.tabIndex = -1;
     active = cell;
     activePoint = point;
@@ -133,15 +135,15 @@ export function enableTableSelection(table: HTMLTableElement, values: string[][]
   function drag() {
     frame = null;
     if (!pointer || !table.isConnected || !table.getClientRects().length) { stopDrag(); return; }
-    const rect = wrapper!.getBoundingClientRect();
-    const left = Math.max(0, rect.left + wrapper!.clientLeft);
-    const right = Math.min(document.documentElement.clientWidth, rect.left + wrapper!.clientLeft + wrapper!.clientWidth);
-    const top = Math.max(0, rect.top + wrapper!.clientTop, headerBottom());
-    const bottom = Math.min(document.documentElement.clientHeight, rect.top + wrapper!.clientTop + wrapper!.clientHeight);
+    const rect = container.getBoundingClientRect();
+    const left = Math.max(0, rect.left + container.clientLeft);
+    const right = Math.min(document.documentElement.clientWidth, rect.left + container.clientLeft + container.clientWidth);
+    const top = Math.max(0, rect.top + container.clientTop, headerBottom());
+    const bottom = Math.min(document.documentElement.clientHeight, rect.top + container.clientTop + container.clientHeight);
     const dx = pointer.x < left + 24 ? -16 : pointer.x > right - 24 ? 16 : 0;
     const dy = pointer.y < top + 24 ? -16 : pointer.y > bottom - 24 ? 16 : 0;
-    if (dx !== 0) wrapper!.scrollLeft += dx;
-    if (dy !== 0) wrapper!.scrollTop += dy;
+    if (dx !== 0) container.scrollLeft += dx;
+    if (dy !== 0) container.scrollTop += dy;
     const cell = dataCell(document.elementFromPoint(
       Math.max(left + 1, Math.min(right - 1, pointer.x)),
       Math.max(top + 1, Math.min(bottom - 1, pointer.y)),
@@ -211,12 +213,12 @@ export function enableTableSelection(table: HTMLTableElement, values: string[][]
     next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     const header = headerBottom();
     const cellTop = next.getBoundingClientRect().top;
-    if (cellTop < header) wrapper!.scrollTop -= header - cellTop;
+    if (cellTop < header) container.scrollTop -= header - cellTop;
   });
 
   listen('copy', event => {
-    if (!anchor || window.getSelection()?.toString() || !dataCell(document.activeElement) || !event.clipboardData) return;
-    const range = bounds();
+    if (!anchor || !end || window.getSelection()?.toString() || !dataCell(document.activeElement) || !event.clipboardData) return;
+    const range = bounds(anchor, end);
     const text: string[] = [];
     const html: string[] = [];
     for (let r = range[0]; r <= range[1]; r++) {

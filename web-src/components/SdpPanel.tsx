@@ -1,3 +1,4 @@
+import { computed } from 'hono/jsx/signal';
 import { cellValue, fmt, labels } from '../format.ts';
 import { sdpEditRow } from '../state/dialogs.ts';
 import { loadSDP, sdpProfiles, sdpRows, sdpStatusText } from '../state/sdp.ts';
@@ -5,16 +6,15 @@ import { DataTable } from './DataTable.tsx';
 import { ReloadIcon } from './Icons.tsx';
 
 const SDP_FIELDS = ['request_id', 'account', 'bg', 'bu', 'group_name', 'hostname', 'policy_name', 'nb_hostnames', 'updated_at', 'imported_at'] as const;
+const SDP_HEADERS = [
+  '操作',
+  ...SDP_FIELDS.map(key => labels[key] || (key === 'updated_at' ? '人員更新時間' : key)),
+  'AD Name', 'FirstName', 'LastName', 'Mail',
+];
 
-export function SdpPanel() {
-  const rows = sdpRows.value;
+const sdpTableRows = computed(() => {
   const profiles = sdpProfiles.value;
-  const headers = [
-    '操作',
-    ...SDP_FIELDS.map(key => labels[key] || (key === 'updated_at' ? '人員更新時間' : key)),
-    'AD Name', 'FirstName', 'LastName', 'Mail',
-  ];
-  const tableRows = rows.map(row => {
+  return sdpRows.value.map(row => {
     const profile = profiles[row.user_key];
     return [
       '',
@@ -30,6 +30,10 @@ export function SdpPanel() {
       profile?.email ?? '',
     ];
   });
+});
+
+export function SdpPanel() {
+  const rows = sdpRows.value;
 
   return (
     <section id="sdp" class="card" aria-labelledby="sdp-title">
@@ -45,17 +49,21 @@ export function SdpPanel() {
       <div class="tables" id="sdp-data">
         <DataTable
           caption="已確認的待開通配對"
-          headers={headers}
-          rows={tableRows}
-          actionRender={index => (
-            <button
-              type="button"
-              class="btn btn-secondary btn-xs"
-              onClick={() => { sdpEditRow.value = rows[index]; }}
-            >
-              編輯
-            </button>
-          )}
+          headers={SDP_HEADERS}
+          rows={sdpTableRows.value}
+          actionRender={index => {
+            const row = rows[index];
+            return (
+              <button
+                type="button"
+                class="btn btn-secondary btn-xs"
+                aria-label={row ? `編輯工單 ${row.request_id} ${row.account}` : '編輯'}
+                onClick={() => { if (row) sdpEditRow.value = row; }}
+              >
+                編輯
+              </button>
+            );
+          }}
         />
       </div>
     </section>

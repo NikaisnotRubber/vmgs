@@ -13,7 +13,7 @@
     <p>以下為虛構資料的靜態範例。實際操作請開啟「伺服器」的「VM 盤點」。</p>
     <section class="card vm-inventory">
       <div class="actions">
-        <h2>VM 盤點</h2>
+        <h3>VM 盤點</h3>
         <span>共 4 台</span>
         <span class="badge badge-danger">超載 1 台</span>
         <span class="badge badge-warn">滿額 1 台</span>
@@ -25,12 +25,13 @@
           <div class="vm-origin">
             <span class="muted-text">比對基準</span>
             <strong class="mono">VM-RD-01</strong>
-            <div class="actions vm-capacity"><strong>ME</strong>可訪問 13 人 ／ 預設上限 10 人<span class="badge badge-danger">超載 3 人</span></div>
+            <div class="actions vm-capacity"><strong>ME</strong><span>可訪問 13 人 ／ 預設上限 10 人</span><span class="mono">130%</span><span class="badge badge-danger">超載 3 人</span></div>
             <span class="vm-meter">
-              <svg aria-hidden="true" viewBox="0 0 130 12" preserveAspectRatio="none">
-                <rect width="100" height="8" y="2" fill="var(--warning)"/>
-                <rect x="100" width="30" height="8" y="2" fill="var(--error)"/>
-                <path d="M100 0v12" stroke="var(--on-surface)"/>
+              <svg aria-hidden="true" viewBox="0 0 100 12" preserveAspectRatio="none">
+                <rect width="100" height="8" y="2" rx="2" fill="var(--surface-high)"/>
+                <rect width="76.92" height="8" y="2" fill="var(--warning)"/>
+                <rect x="76.92" width="23.08" height="8" y="2" fill="var(--error)"/>
+                <path d="M76.92 0v12" stroke="var(--on-surface)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
               </svg>
               <span class="mono">130%</span>
             </span>
@@ -43,39 +44,39 @@
             </svg>
           </div>
           <div class="vm-neighbors">
-            <div class="vm-neighbor">
+            <button type="button" class="vm-neighbor">
               <span class="vm-overlap">重疊 76.9%<small>共用 10 人</small></span>
               <span><strong class="mono">VM-RD-02</strong><small>EE · 10 / 10 人</small></span>
-              <span class="vm-meter"><svg aria-hidden="true" viewBox="0 0 130 12" preserveAspectRatio="none"><rect width="130" height="8" y="2" fill="var(--surface-high)"/><rect width="100" y="2" height="8" fill="var(--warning)"/><path d="M100 0v12" stroke="var(--on-surface)"/></svg><span class="mono">100%</span></span>
+              <span class="vm-meter"><svg aria-hidden="true" viewBox="0 0 100 12" preserveAspectRatio="none"><rect width="100" height="8" y="2" rx="2" fill="var(--surface-high)"/><rect width="76.92" y="2" height="8" fill="var(--warning)"/><path d="M76.92 0v12" stroke="var(--on-surface)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg><span class="mono">100%</span></span>
               <span class="badge badge-warn">滿額</span>
-            </div>
-            <div class="vm-neighbor">
+            </button>
+            <button type="button" class="vm-neighbor">
               <span class="vm-overlap">重疊 40%<small>共用 6 人</small></span>
               <span><strong class="mono">VM-RD-03</strong><small>TE · 8 / 10 人</small></span>
-              <span class="vm-meter"><svg aria-hidden="true" viewBox="0 0 130 12" preserveAspectRatio="none"><rect width="130" height="8" y="2" fill="var(--surface-high)"/><rect width="80" y="2" height="8" fill="var(--success)"/><path d="M100 0v12" stroke="var(--on-surface)"/></svg><span class="mono">80%</span></span>
+              <span class="vm-meter"><svg aria-hidden="true" viewBox="0 0 100 12" preserveAspectRatio="none"><rect width="100" height="8" y="2" rx="2" fill="var(--surface-high)"/><rect width="61.54" y="2" height="8" fill="var(--success)"/><path d="M76.92 0v12" stroke="var(--on-surface)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg><span class="mono">80%</span></span>
               <span class="badge badge-ok">未滿額</span>
-            </div>
-            <div class="vm-neighbor">
+            </button>
+            <button type="button" class="vm-neighbor">
               <span class="vm-overlap">重疊 12.5%<small>共用 2 人</small></span>
               <span><strong class="mono">VM-RD-04</strong><small>RD · 5 / 8 人</small></span>
-              <span class="vm-meter"><svg aria-hidden="true" viewBox="0 0 130 12" preserveAspectRatio="none"><rect width="130" height="8" y="2" fill="var(--surface-high)"/><rect width="62.5" y="2" height="8" fill="var(--success)"/><path d="M100 0v12" stroke="var(--on-surface)"/></svg><span class="mono">62.5%</span></span>
+              <span class="vm-meter"><svg aria-hidden="true" viewBox="0 0 100 12" preserveAspectRatio="none"><rect width="100" height="8" y="2" rx="2" fill="var(--surface-high)"/><rect width="48.08" y="2" height="8" fill="var(--success)"/><path d="M76.92 0v12" stroke="var(--on-surface)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg><span class="mono">62.5%</span></span>
               <span class="badge badge-ok">未滿額</span>
-            </div>
+            </button>
           </div>
         </div>
       </figure>
-      <section class="table-region vm-table" aria-label="盤點清單" tabindex="0">
-        <table>
+      <div class="table-region vm-table" role="region" aria-label="VM 盤點清單" tabindex="0">
+        <table class="flat-table">
           <caption>依共用帳號重疊率排序</caption>
-          <thead><tr><th scope="col">主機</th><th scope="col">職系</th><th scope="col">可訪問人數</th><th scope="col">上限</th><th scope="col">使用率</th><th scope="col">共用人數</th><th scope="col">重疊率</th></tr></thead>
+          <thead><tr><th scope="col">VM 主機名稱</th><th scope="col">職系</th><th scope="col">可訪問人數</th><th scope="col">上限</th><th scope="col">使用率</th><th scope="col">共用人數</th><th scope="col">重疊率</th></tr></thead>
           <tbody>
-            <tr><th scope="row">VM-RD-02</th><td>EE</td><td>10</td><td>10（預設）</td><td>100%</td><td>10</td><td>76.9%</td></tr>
-            <tr><th scope="row">VM-RD-03</th><td>TE</td><td>8</td><td>10（預設）</td><td>80%</td><td>6</td><td>40%</td></tr>
-            <tr><th scope="row">VM-RD-04</th><td>RD</td><td>5</td><td>8</td><td>62.5%</td><td>2</td><td>12.5%</td></tr>
-            <tr><th scope="row">VM-RD-01</th><td>ME</td><td>13</td><td>10（預設）</td><td>130%</td><td>基準</td><td>基準</td></tr>
+            <tr><th scope="row"><button type="button" class="btn btn-ghost mono">VM-RD-02</button></th><td>EE</td><td>10</td><td>10（預設）</td><td>100%</td><td>10</td><td>76.9%</td></tr>
+            <tr><th scope="row"><button type="button" class="btn btn-ghost mono">VM-RD-03</button></th><td>TE</td><td>8</td><td>10（預設）</td><td>80%</td><td>6</td><td>40%</td></tr>
+            <tr><th scope="row"><button type="button" class="btn btn-ghost mono">VM-RD-04</button></th><td>RD</td><td>5</td><td>8</td><td>62.5%</td><td>2</td><td>12.5%</td></tr>
+            <tr><th scope="row"><button type="button" class="btn btn-ghost mono">VM-RD-01</button></th><td>ME</td><td>13</td><td>10（預設）</td><td>130%</td><td>基準</td><td>基準</td></tr>
           </tbody>
         </table>
-      </section>
+      </div>
     </section>
     <section class="card vm-limits">
       <h2>職系人數上限</h2>

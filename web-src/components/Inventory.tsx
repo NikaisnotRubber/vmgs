@@ -3,10 +3,11 @@ import type { ReadonlySignal } from 'hono/jsx/signal';
 import { bindCheck, bindInput, bindSelect, useStableRef } from '../signals.ts';
 import { rpc, unwrap } from '../api.ts';
 import { displayValues, errorMessage } from '../format.ts';
+import type { BadgeTone } from '../format.ts';
 import { activePanel } from '../state/session.ts';
 import { bindTableSelection } from '../table-selection.ts';
 import type { InventoryRow, VmCapacity } from '../types.ts';
-import { StatusBadge } from './DataTable.tsx';
+import { Pager, StatusBadge } from './DataTable.tsx';
 
 const percent = new Intl.NumberFormat('zh-TW', { style: 'percent', maximumFractionDigits: 1 });
 const jobLabel = (c: VmCapacity) => c.job ?? (c.tied ? '職系並列' : '無標準職系');
@@ -15,7 +16,7 @@ const states = {
   full: { label: '滿額', tone: 'warn', bar: 'warning' },
   available: { label: '未滿額', tone: 'ok', bar: 'success' },
   unverified: { label: '待確認', tone: 'muted', bar: 'muted' },
-} satisfies Record<VmCapacity['state'], { label: string; tone: string; bar: string }>;
+} satisfies Record<VmCapacity['state'], { label: string; tone: BadgeTone; bar: string }>;
 const loadLabel = (c: VmCapacity) => states[c.state].label + (c.excess ? ' ' + c.excess + ' 人' : '');
 
 function LoadBadge({ capacity: c }: { capacity: VmCapacity }) {
@@ -108,19 +109,14 @@ interface ListProps {
 
 function InventoryTable({ rows, focus, compare, open, scale }: ListProps & { scale: number }) {
   const headers = ['VM 主機名稱', '職系', '可訪問人數', '上限', '使用率', '負載', '掃描', ...(focus ? ['共用人數', '重疊率'] : []), '關聯圖'];
-  const rowsSig = signal(rows);
-  rowsSig.value = rows;
-  const focusSig = signal(focus);
-  focusSig.value = focus;
-  const tableRef = bindTableSelection(() => {
-    const activeFocus = focusSig.value;
-    return rowsSig.value.map(({ hostname, capacity: c, scan_status, shared_count, similarity, host_key }) => [
+  const tableRef = bindTableSelection(() =>
+    rows.map(({ hostname, capacity: c, scan_status, shared_count, similarity, host_key }) => [
       hostname, jobLabel(c), String(c.access_count), String(c.user_limit), percent.format(c.ratio), loadLabel(c),
       displayValues[scan_status] ?? scan_status,
-      ...(activeFocus ? (activeFocus === host_key ? ['基準', '基準'] : [String(shared_count), percent.format(similarity)]) : []),
+      ...(focus ? (focus === host_key ? ['基準', '基準'] : [String(shared_count), percent.format(similarity)]) : []),
       '',
-    ]);
-  });
+    ]),
+  );
   return (
     <div class="table-region vm-table" role="region" aria-label="VM 盤點清單" tabIndex={0}>
       <table ref={tableRef} class="flat-table">
@@ -151,8 +147,6 @@ function InventoryTable({ rows, focus, compare, open, scale }: ListProps & { sca
 }
 
 function InventoryList({ rows, focus, compare, open }: ListProps) {
-  const rowsSig = signal(rows);
-  rowsSig.value = rows;
   const keyword = signal('');
   const overloaded = signal(false);
   const page = signal(1);
@@ -161,12 +155,12 @@ function InventoryList({ rows, focus, compare, open }: ListProps) {
   const visibleSig = computed(() => {
     const filter = keyword.value.trim().toLowerCase();
     const onlyOverloaded = overloaded.value;
-    return rowsSig.value.filter(row =>
+    return rows.filter(row =>
       (!onlyOverloaded || row.capacity.state === 'overloaded') &&
       (!filter || [row.hostname, row.host_key, row.capacity.job].some(value => value?.toLowerCase().includes(filter))),
     );
   });
-  const scaleSig = computed(() => rowsSig.value.reduce((max, row) => Math.max(max, row.capacity.ratio), 1.25));
+  const scaleSig = computed(() => rows.reduce((max, row) => Math.max(max, row.capacity.ratio), 1.25));
 
   const visible = visibleSig.value;
   const maxPage = Math.ceil(visible.length / pageSize);
@@ -180,11 +174,7 @@ function InventoryList({ rows, focus, compare, open }: ListProps) {
         <input id="vm-filter" type="search" placeholder="主機名稱或職系" {...bindInput(keyword)} />
         <label><input type="checkbox" {...bindCheck(overloaded)} /> 只看超載</label>
         <span class="muted-text">{visible.length} 台 · 依{focus ? '重疊率' : '使用率'}排序</span>
-        {maxPage > 1 && <>
-          <button type="button" class="btn btn-secondary btn-sm" disabled={safePage <= 1} onClick={() => { page.value = safePage - 1; }}>上一頁</button>
-          <span class="page-indicator mono">{safePage} / {maxPage}</span>
-          <button type="button" class="btn btn-secondary btn-sm" disabled={safePage >= maxPage} onClick={() => { page.value = safePage + 1; }}>下一頁</button>
-        </>}
+        {maxPage > 1 && <Pager page={safePage} pageCount={maxPage} inline onPage={next => { page.value = next; }} />}
       </search>
       {current.length
         ? <InventoryTable rows={current} scale={scaleSig.value} focus={focus} compare={compare} open={open} />
@@ -240,14 +230,22 @@ export function Inventory({
   const state = result.value;
   const rows = state.kind === 'ready' ? state.rows : null;
   const base = rows?.find(row => row.host_key === focus.value);
+  let overloadedCount = 0;
+  let fullCount = 0;
+  if (rows) {
+    for (const row of rows) {
+      if (row.capacity.state === 'overloaded') overloadedCount += 1;
+      else if (row.capacity.state === 'full') fullCount += 1;
+    }
+  }
   return (
     <div class="vm-inventory">
       <div class="actions">
         <h3 ref={setHeading} tabIndex={-1}>VM 盤點</h3>
         {rows && <>
           <span>共 {rows.length} 台</span>
-          <span class="badge badge-danger">超載 {rows.filter(row => row.capacity.state === 'overloaded').length} 台</span>
-          <span class="badge badge-warn">滿額 {rows.filter(row => row.capacity.state === 'full').length} 台</span>
+          <span class="badge badge-danger">超載 {overloadedCount} 台</span>
+          <span class="badge badge-warn">滿額 {fullCount} 台</span>
         </>}
         <button type="button" class="btn btn-secondary btn-sm" onClick={() => { refresh.value++; }}>重新整理</button>
         {focus.value && <button type="button" class="btn btn-secondary btn-sm" onClick={() => compare('')}>結束比對</button>}

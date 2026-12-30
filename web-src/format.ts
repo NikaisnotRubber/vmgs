@@ -13,7 +13,7 @@ export const accessLabels: Record<AccessRole, string> = {
   users: 'users',
 };
 
-export const grantLabels: Record<string, string> = {
+const grantLabels: Record<string, string> = {
   policy_name: 'Zentera Role',
   ps_computer_name: 'VM Hostname',
   group_name: 'Group Name',
@@ -118,11 +118,12 @@ export const phaseLabels: Record<CollectionProgress['phase'], string> = {
 
 export const grantKeys = Object.keys(grantLabels);
 export const booleanFlagKeys = new Set(['is_leader', 'is_deputy', 'is_admin']);
-export const accountKeys = ['member_name', 'sdp_request_ids', 'sdp_updated_at', 'nb_hostnames', 'status', 'loa_start_date', 'loa_end_date'] as const;
+const accountKeys = ['member_name', 'sdp_request_ids', 'sdp_updated_at', 'nb_hostnames', 'status', 'loa_start_date', 'loa_end_date'] as const;
 export const accountKeySet: ReadonlySet<string> = new Set(accountKeys);
 export const fixedKeys = ['member_name', 'ps_computer_name', 'group_name', 'policy_name', 'is_leader', 'is_deputy', 'is_admin', ...accountKeys.slice(1)] as const;
+const fixedKeySet: ReadonlySet<string> = new Set(fixedKeys);
 export const optionalKeys = [
-  ...grantKeys.filter(key => !(fixedKeys as readonly string[]).includes(key)),
+  ...grantKeys.filter(key => !fixedKeySet.has(key)),
   'target_server_key', 'member_names', 'principal_source', 'target_count',
   'access_policy_type', 'member_count', 'policy_id', 'rdp_id', 'imported_at',
 ] as const;
@@ -168,6 +169,14 @@ export function cellValue(value: unknown): string {
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 
+export function readField(record: object, key: string): unknown {
+  return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
+}
+
+export function entriesOf<K extends string, V>(record: Record<K, V>): [K, V][] {
+  return Object.entries(record) as [K, V][];
+}
+
 export function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
@@ -201,6 +210,12 @@ export const syncChangeLabels: Record<SyncChangeType, string> = {
   removed: '移除',
 };
 
+const SUMMARY_ENTITY_LABELS = [
+  ['grants', '授權'],
+  ['vms', 'VM'],
+  ['policies', 'Role'],
+] as const;
+
 export function formatChangeSummary(summary: SyncChangeSummary | undefined): string {
   if (!summary) return '-';
   if (summary.migrated) return '歷史紀錄';
@@ -210,17 +225,11 @@ export function formatChangeSummary(summary: SyncChangeSummary | undefined): str
   }
   if (!summary.total_changes) return '無變更';
   const parts: string[] = [];
-  const g = summary.grants;
-  if (g && (g.added || g.updated || g.removed)) {
-    parts.push(`授權 +${g.added} / ~${g.updated} / -${g.removed}`);
-  }
-  const v = summary.vms;
-  if (v && (v.added || v.updated || v.removed)) {
-    parts.push(`VM +${v.added} / ~${v.updated} / -${v.removed}`);
-  }
-  const p = summary.policies;
-  if (p && (p.added || p.updated || p.removed)) {
-    parts.push(`Role +${p.added} / ~${p.updated} / -${p.removed}`);
+  for (const [key, label] of SUMMARY_ENTITY_LABELS) {
+    const c = summary[key];
+    if (c && (c.added || c.updated || c.removed)) {
+      parts.push(`${label} +${c.added} / ~${c.updated} / -${c.removed}`);
+    }
   }
   parts.push(`總異動 ${formatCount(summary.total_changes)} 筆`);
   if (summary.details_truncated) parts.push('明細已截斷');
@@ -232,23 +241,17 @@ export function formatChangeDiff(
   after: Record<string, unknown> | null,
 ): string {
   if (!before && !after) return '-';
-  if (!before && after) {
-    return Object.entries(after)
+  if (!before || !after) {
+    return Object.entries(after ?? before!)
       .filter(([, v]) => v !== null && v !== undefined && v !== '')
       .map(([k, v]) => `${labels[k] ?? k}: ${cellValue(v)}`)
       .join(' · ') || '-';
   }
-  if (before && !after) {
-    return Object.entries(before)
-      .filter(([, v]) => v !== null && v !== undefined && v !== '')
-      .map(([k, v]) => `${labels[k] ?? k}: ${cellValue(v)}`)
-      .join(' · ') || '-';
-  }
-  const keys = new Set([...Object.keys(before!), ...Object.keys(after!)]);
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
   const diffs: string[] = [];
   for (const key of keys) {
-    const prev = cellValue(before![key]);
-    const next = cellValue(after![key]);
+    const prev = cellValue(before[key]);
+    const next = cellValue(after[key]);
     if (prev !== next) {
       diffs.push(`${labels[key] ?? key}: ${prev || '(空)'} → ${next || '(空)'}`);
     }
@@ -256,7 +259,9 @@ export function formatChangeDiff(
   return diffs.join(' · ') || '內容已更新';
 }
 
-export function badgeTone(value: string | null | undefined): 'ok' | 'warn' | 'danger' | 'muted' | '' {
+export type BadgeTone = 'ok' | 'warn' | 'danger' | 'muted';
+
+export function badgeTone(value: string | null | undefined): BadgeTone | '' {
   switch (value) {
     case 'matched':
     case 'matched_exact':

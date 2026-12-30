@@ -28,16 +28,16 @@ export const psField = signal<SearchFieldState>(emptySearchField());
 export const groupField = signal<SearchFieldState>(emptySearchField());
 export const bgFilter = signal<BgOption | ''>('');
 
-export const objectClass = signal('');
-export const principalSource = signal('ActiveDirectory');
-export const accessPolicyType = signal('Remote Desktop Access');
-export const policyMatchStatus = signal('mixed');
-export const targetMatchStatus = signal('matched_exact');
+const objectClass = signal('');
+const principalSource = signal('ActiveDirectory');
+const accessPolicyType = signal('Remote Desktop Access');
+const policyMatchStatus = signal('mixed');
+const targetMatchStatus = signal('matched_exact');
 export const pageSize = signal('25');
 export const includeItAdmin = signal(false);
 export const optionsOpen = signal(false);
 
-export interface SnapshotFilterSpec {
+interface SnapshotFilterSpec {
   readonly id: string;
   readonly label: string;
   readonly param: string;
@@ -153,6 +153,10 @@ onSessionReset(() => {
   page.value = 1;
   columnFilters.value = {};
   sortDir.value = 'asc';
+  pageSize.value = '25';
+  includeItAdmin.value = false;
+  optionsOpen.value = false;
+  for (const filter of SNAPSHOT_FILTERS) filter.signal.value = filter.defaultValue;
   resetSearchFields();
 });
 
@@ -233,7 +237,7 @@ export async function exportQuery(format: 'csv' | 'xlsx') {
       ? await rpc.api['export.csv'].$get({ query })
       : await rpc.api['export.xlsx'].$get({ query });
     if (!response.ok) {
-      const message = await readResponseError(response as unknown as Response, '匯出失敗');
+      const message = await readResponseError(response, '匯出失敗');
       sessionSignal?.throwIfAborted();
       throw new Error(message);
     }

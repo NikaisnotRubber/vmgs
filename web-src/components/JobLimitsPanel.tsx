@@ -109,7 +109,7 @@ export function JobLimitsPanel({ onSaved }: { onSaved: () => void }) {
           <button type="button" class="btn btn-secondary" hidden={resetHidden} disabled={saving}
             onClick={() => void save(null)}>恢復預設 {data.default_limit} 人</button>
         </form>
-        <p class="muted-text">{jobHint}</p>
+        <p class="muted-text" aria-live="polite">{jobHint}</p>
       </>}
       <p role="status">{message}</p>
       {data && <div class="table-region" role="region" aria-label="職系人數上限清單" tabIndex={0}>

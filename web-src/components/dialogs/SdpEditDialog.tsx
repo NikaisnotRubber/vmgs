@@ -97,7 +97,10 @@ export function SdpEditDialog() {
         }),
         '儲存失敗',
       );
-      sdpEditRow.value = null;
+      batch(() => {
+        sdpEditSaving.value = false;
+        sdpEditRow.value = null;
+      });
       await Promise.all([loadSDP(), runQuery(), refreshSummary()]);
     } catch (error) {
       sdpEditMsg.value = errorMessage(error, '儲存失敗');

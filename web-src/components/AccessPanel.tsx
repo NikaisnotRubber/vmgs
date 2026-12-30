@@ -1,11 +1,10 @@
 import { batch, computed, effect, signal } from 'hono/jsx/signal';
-import { bindInput, bindSelect, useDialogController } from '../signals.ts';
+import { bindInput, bindSelect } from '../signals.ts';
 import { rpc, unwrap } from '../api.ts';
 import { accessLabels, errorMessage } from '../format.ts';
 import { activePanel, sessionStatus } from '../state/session.ts';
 import type { AccessMember, AccessOverview, AccessRole } from '../types.ts';
-
-export { accessLabels };
+import { ModalDialog } from './dialogs/ModalDialog.tsx';
 
 interface PendingAccessChange {
   readonly domain: string;
@@ -44,13 +43,6 @@ export function AccessPanel() {
     if (!key || !overview.value) return '';
     return isLocked.value ? '不可變更部署管理員或自己的權限。' : '目前權限為 ' + accessLabels[currentRole.value];
   });
-
-  const confirmOpen = computed(() => pendingChange.value !== null);
-  const confirmDialogRef = useDialogController(
-    confirmOpen,
-    () => { if (!saving.peek()) pendingChange.value = null; },
-    'closerequest',
-  );
 
   effect(() => {
     if (activePanel.value !== 'access') return;
@@ -108,6 +100,10 @@ export function AccessPanel() {
     };
   }
 
+  const closeConfirm = () => {
+    if (!saving.peek()) pendingChange.value = null;
+  };
+
   async function confirmSave() {
     const change = pendingChange.peek();
     if (!change || saving.peek()) return;
@@ -121,6 +117,7 @@ export function AccessPanel() {
         '更新權限失敗',
       );
       batch(() => {
+        saving.value = false;
         pendingChange.value = null;
         username.value = '';
         role.value = 'users';
@@ -129,6 +126,7 @@ export function AccessPanel() {
       });
     } catch (error) {
       batch(() => {
+        saving.value = false;
         pendingChange.value = null;
         message.value = errorMessage(error, '更新權限失敗');
       });
@@ -166,7 +164,7 @@ export function AccessPanel() {
         <button type="submit" class="btn btn-primary" disabled={submitDisabled}>{submitLabel}</button>
       </form>
       <p class="muted-text">建議來自最新已發布快照的同網域帳號，最多 30 筆。手動輸入前請核對 AD 帳號。{suggestionError}</p>
-      <p>{targetHint}</p>
+      <p aria-live="polite">{targetHint}</p>
       <p role="status">{message}</p>
       <div class="actions">
         <h3>已指派的管理員</h3>
@@ -191,14 +189,15 @@ export function AccessPanel() {
           </table>
         </div>
       )}
-      <dialog
+      <ModalDialog
         id="access-confirm-dialog"
+        titleId="access-confirm-title"
+        title="確認變更權限"
+        open={Boolean(pending)}
         closedby="closerequest"
-        aria-labelledby="access-confirm-title"
-        ref={confirmDialogRef}
-        onCancel={(event: Event) => { if (saving.peek()) event.preventDefault(); }}
+        onClose={closeConfirm}
+        isBusy={() => saving.peek()}
       >
-        <h2 id="access-confirm-title">確認變更權限</h2>
         {pending && (
           <p>
             確認將 <span class="mono">{`${pending.domain}\\${pending.key}`}</span> 的權限從{' '}
@@ -207,10 +206,10 @@ export function AccessPanel() {
           </p>
         )}
         <div class="actions dialog-actions">
-          <button type="button" class="btn btn-secondary" disabled={saving} onClick={() => { pendingChange.value = null; }}>取消</button>
+          <button type="button" class="btn btn-secondary" disabled={saving} onClick={closeConfirm}>取消</button>
           <button type="button" class="btn btn-primary" disabled={saving} onClick={() => void confirmSave()}>確認變更</button>
         </div>
-      </dialog>
+      </ModalDialog>
     </section>
   );
 }

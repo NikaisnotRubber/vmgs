@@ -156,7 +156,7 @@ function SummaryStrip() {
   return (
     <div class="summary-strip">
       <div class="shell summary-strip-inner">
-        <dl class="summary top-summary" id="top-summary">
+        <dl class="top-summary" id="top-summary">
           {SUMMARY_PILLS.map(pill => {
             if (pill.key === 'authorized_users' && summary.authorized_users === undefined) return null;
             return (

@@ -5,7 +5,6 @@
   --surface-low: #ffffff;
   --surface-container: #f0f3f6;
   --surface-high: #e6ebf1;
-  --surface-highest: #dbe2ea;
   --dialog-surface: #ffffff;
   --on-surface: #1f2328;
   --on-surface-variant: #57606a;
@@ -35,7 +34,6 @@
   --radius-sm: 4px;
   --radius: 6px;
   --radius-md: 8px;
-  --radius-lg: 12px;
   --t-state: 100ms ease-out;
   font: 13px/1.46 var(--font-sans);
   color: var(--on-surface);
@@ -50,7 +48,6 @@
   --surface-low: #15171a;
   --surface-container: #1a1d21;
   --surface-high: #21252b;
-  --surface-highest: #2a2f37;
   --dialog-surface: #21252b;
   --on-surface: #e6edf3;
   --on-surface-variant: #9da7b3;
@@ -90,6 +87,7 @@ body { margin: 0; background: var(--surface); color: var(--on-surface); -webkit-
 }
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .muted-text { color: var(--muted); }
+.hint { margin: 0; font-size: 12px; color: var(--on-surface-variant); }
 
 .app-shell { min-block-size: 100dvh; display: flex; flex-direction: column; background: var(--surface); }
 .shell { max-inline-size: 100%; inline-size: 100%; margin-inline: auto; padding-inline: 20px; }
@@ -280,7 +278,7 @@ textarea { resize: vertical; inline-size: 100%; }
   border: 1px solid var(--outline); border-radius: var(--radius); contain: layout style;
 }
 .table-card > .table-region { border: 0; border-radius: 0; }
-table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: start; background: var(--surface-low); }
+table { inline-size: 100%; border-collapse: separate; border-spacing: 0; text-align: start; background: var(--surface-low); }
 caption {
   font-size: 12px; font-weight: 600; color: var(--on-surface-variant); text-align: start;
   padding: 6px 12px; background: var(--surface-container); border-block-end: 1px solid var(--outline);
@@ -315,8 +313,7 @@ tbody tr { transition: background-color var(--t-state); }
 tbody tr:hover { background: var(--row-hover); }
 tbody tr.row-unmatched { background: var(--row-unmatched); }
 :is(td, th)[aria-selected="true"] { background: var(--primary-container) !important; color: var(--on-surface); }
-td.cell-anchor, th.cell-anchor { outline: 2px solid var(--primary); outline-offset: -2px; }
-td:focus-visible, th:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+:is(td, th):is(.cell-anchor, :focus-visible) { outline: 2px solid var(--primary); outline-offset: -2px; }
 
 #query-table thead th:first-child { position: sticky; inset-inline-start: 0; z-index: 6; background: var(--surface-container); min-inline-size: 10.5rem; }
 #query-table .account-cell {
@@ -477,9 +474,6 @@ dialog h2 { margin-block-end: 12px; }
   :is(td, th)[aria-selected="true"] { forced-color-adjust: none; background: Highlight !important; color: HighlightText; }
   .cell-anchor { outline: 2px solid HighlightText; outline-offset: -3px; }
 }
-@media (pointer: coarse) {
-  input, select, textarea, .btn, .nav-tab { min-block-size: 40px; }
-}
 
 /* VM 盤點與職系上限 */
 .vm-inventory { container-type: inline-size; }
@@ -517,7 +511,7 @@ dialog h2 { margin-block-end: 12px; }
 .vm-origin .vm-capacity .mono { display: none; }
 .vm-links { position: relative; align-self: stretch; }
 .vm-links svg {
-  position: absolute; inset: 0; width: 100%; height: 100%;
+  position: absolute; inset: 0; inline-size: 100%; block-size: 100%;
   fill: none; stroke: var(--primary); opacity: 0.72;
 }
 .vm-neighbors { display: grid; grid-auto-rows: 1fr; align-self: stretch; }
@@ -546,5 +540,6 @@ dialog h2 { margin-block-end: 12px; }
   .vm-table th button { max-inline-size: 16ch; }
 }
 @media (pointer: coarse) {
+  input:not([type=checkbox]), select, textarea, .btn, .nav-tab { min-block-size: 44px; }
   :is(.vm-inventory, .vm-limits) :is(button, select, input:not([type=checkbox]), .vm-filters label) { min-block-size: 48px; }
 }

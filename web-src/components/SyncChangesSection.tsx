@@ -1,7 +1,8 @@
-import { batch, effect, signal } from 'hono/jsx/signal';
+import { batch, computed, effect, signal } from 'hono/jsx/signal';
 import type { ReadonlySignal } from 'hono/jsx/signal';
 import { rpc, unwrap } from '../api.ts';
 import {
+  entriesOf,
   errorMessage,
   fmt,
   formatChangeDiff,
@@ -10,8 +11,9 @@ import {
   syncChangeLabels,
   syncEntityLabels,
 } from '../format.ts';
+import { bindSelect } from '../signals.ts';
 import type { SyncChangesResponse, SyncChangeType, SyncEntityType } from '../types.ts';
-import { DataTable } from './DataTable.tsx';
+import { DataTable, Pager } from './DataTable.tsx';
 
 export function SyncChangesSection({ runId }: { runId: ReadonlySignal<string | null> }) {
   const entityFilter = signal<SyncEntityType | ''>('');
@@ -20,12 +22,25 @@ export function SyncChangesSection({ runId }: { runId: ReadonlySignal<string | n
   const busy = signal(false);
   const statusText = signal('');
   const data = signal<SyncChangesResponse | null>(null);
-  let lastRunId: string | null = null;
+  const prevRun = signal<{ id: string | null }>({ id: null }).peek();
+
+  const tableModel = computed(() => {
+    const rows = data.value?.rows ?? [];
+    return {
+      rawRows: rows.map(row => [undefined, row.change_type, undefined, undefined]),
+      rows: rows.map(row => [
+        syncEntityLabels[row.entity_type] ?? row.entity_type,
+        syncChangeLabels[row.change_type] ?? row.change_type,
+        row.display_name,
+        formatChangeDiff(row.before_data, row.after_data),
+      ]),
+    };
+  });
 
   effect(() => {
     const selectedId = runId.value;
-    if (selectedId !== lastRunId) {
-      lastRunId = selectedId;
+    if (selectedId !== prevRun.id) {
+      prevRun.id = selectedId;
       if (page.peek() !== 1) {
         page.value = 1;
         return;
@@ -92,7 +107,7 @@ export function SyncChangesSection({ runId }: { runId: ReadonlySignal<string | n
   if (!currentRunId) return null;
 
   const result = data.value;
-  const rows = result?.rows ?? [];
+  const { rows, rawRows } = tableModel.value;
 
   return (
     <div id="sync-changes" class="tables">
@@ -106,36 +121,18 @@ export function SyncChangesSection({ runId }: { runId: ReadonlySignal<string | n
       <div class="actions form-end">
         <div class="field">
           <label for="sync-change-entity">實體類型</label>
-          <select
-            id="sync-change-entity"
-            value={entityFilter}
-            onChange={(event: Event) => {
-              batch(() => {
-                entityFilter.value = (event.currentTarget as HTMLSelectElement).value as SyncEntityType | '';
-                page.value = 1;
-              });
-            }}
-          >
+          <select id="sync-change-entity" {...bindSelect(entityFilter, () => { page.value = 1; })}>
             <option value="">全部</option>
-            {(Object.entries(syncEntityLabels) as [SyncEntityType, string][]).map(([key, label]) => (
+            {entriesOf(syncEntityLabels).map(([key, label]) => (
               <option key={key} value={key}>{label}</option>
             ))}
           </select>
         </div>
         <div class="field">
           <label for="sync-change-type">異動類型</label>
-          <select
-            id="sync-change-type"
-            value={changeFilter}
-            onChange={(event: Event) => {
-              batch(() => {
-                changeFilter.value = (event.currentTarget as HTMLSelectElement).value as SyncChangeType | '';
-                page.value = 1;
-              });
-            }}
-          >
+          <select id="sync-change-type" {...bindSelect(changeFilter, () => { page.value = 1; })}>
             <option value="">全部</option>
-            {(Object.entries(syncChangeLabels) as [SyncChangeType, string][]).map(([key, label]) => (
+            {entriesOf(syncChangeLabels).map(([key, label]) => (
               <option key={key} value={key}>{label}</option>
             ))}
           </select>
@@ -148,35 +145,17 @@ export function SyncChangesSection({ runId }: { runId: ReadonlySignal<string | n
         caption="同步變更紀錄明細"
         headers={['類型', '異動', '項目', '變更內容']}
         rawKeys={['entity_type', 'change_type', 'display_name', 'diff']}
-        rawRows={rows.map(row => [undefined, row.change_type, undefined, undefined])}
-        rows={rows.map(row => [
-          syncEntityLabels[row.entity_type] ?? row.entity_type,
-          syncChangeLabels[row.change_type] ?? row.change_type,
-          row.display_name,
-          formatChangeDiff(row.before_data, row.after_data),
-        ])}
+        rawRows={rawRows}
+        rows={rows}
       />
 
       {result && result.page_count > 1 && (
-        <div class="actions">
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm"
-            disabled={busy.value || result.page <= 1}
-            onClick={() => { page.value = Math.max(1, page.peek() - 1); }}
-          >
-            上一頁
-          </button>
-          <span class="page-indicator mono">{`${result.page} / ${result.page_count}`}</span>
-          <button
-            type="button"
-            class="btn btn-secondary btn-sm"
-            disabled={busy.value || result.page >= result.page_count}
-            onClick={() => { page.value = Math.min(result.page_count, page.peek() + 1); }}
-          >
-            下一頁
-          </button>
-        </div>
+        <Pager
+          page={result.page}
+          pageCount={result.page_count}
+          disabled={busy.value}
+          onPage={next => { page.value = next; }}
+        />
       )}
     </div>
   );

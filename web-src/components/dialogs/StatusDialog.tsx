@@ -74,7 +74,10 @@ export function StatusDialog() {
       if (result.ad_sync?.message) {
         snapshotMessage.value = `${account.member_name ?? account.user_key}：${result.ad_sync.message}`;
       }
-      statusDialogAccount.value = null;
+      batch(() => {
+        statusSaving.value = false;
+        statusDialogAccount.value = null;
+      });
       await runQuery();
     } catch (error) {
       statusMessage.value = errorMessage(error, '儲存失敗');
@@ -109,23 +112,25 @@ export function StatusDialog() {
               <input
                 type="date"
                 id="user-loa-start-date"
+                aria-describedby="user-loa-start-hint"
                 max={statusDraftEndDate}
                 disabled={statusSaving}
                 {...bindInput(statusDraftStartDate)}
               />
-              <small class="hint">未設定或日期 ≤ 今天時將立即移除 AD 群組；未來日期於每日 00:00 與服務重啟時觸發。</small>
+              <small id="user-loa-start-hint" class="hint">未設定或日期 ≤ 今天時將立即移除 AD 群組；未來日期於每日 00:00 與服務重啟時觸發。</small>
             </div>
             <div class="field" id="user-loa-end-field">
               <label for="user-loa-end-date">LOA End Date（{expected === 'Active' && val === 'Pending' ? '必填' : '選填'}，台北日期）</label>
               <input
                 type="date"
                 id="user-loa-end-date"
+                aria-describedby="user-loa-end-hint"
                 min={statusDraftStartDate}
                 disabled={statusSaving}
                 required={expected === 'Active' && val === 'Pending'}
                 {...bindInput(statusDraftEndDate)}
               />
-              <small class="hint">到期當日 00:00 或服務重啟時自動加回 AD 群組並切回 Active。</small>
+              <small id="user-loa-end-hint" class="hint">到期當日 00:00 或服務重啟時自動加回 AD 群組並切回 Active。</small>
             </div>
           </>
         ) : (

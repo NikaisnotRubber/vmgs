@@ -10,10 +10,12 @@ import {
   activePanel,
   isSystemAdmin,
   loadSession,
+  localOperations,
   loginStatusText,
   logoutStatusText,
   sessionView,
   showExplorer,
+  sqlEnabled,
 } from './state/session.ts';
 import type { PanelId } from './types.ts';
 import { AccessPanel } from './components/AccessPanel.tsx';
@@ -63,7 +65,7 @@ function LoginGate() {
       {view === 'checking' && <p id="session-check-status" role="status">正在檢查登入狀態</p>}
       {view === 'error' && (
         <div class="card">
-          <p id="session-check-status" role="status">無法檢查登入狀態，請重試</p>
+          <p id="session-check-status" role="alert">無法檢查登入狀態，請重試</p>
           <button id="retry-session" type="button" class="btn btn-primary" onClick={() => void loadSession()}>重新檢查</button>
         </div>
       )}
@@ -110,8 +112,7 @@ function LoginGate() {
 
 function NoticeBanner({ id, message }: { id: string; message: Signal<string> }) {
   const text = message.value;
-  if (!text) return null;
-  return <p class="notice" id={id} role="status">{text}</p>;
+  return <p class="notice" id={id} role="status" hidden={!text}>{text}</p>;
 }
 
 function PanelSlot({ panel, children }: PropsWithChildren<{ panel: PanelId }>) {
@@ -126,6 +127,8 @@ function PanelSlot({ panel, children }: PropsWithChildren<{ panel: PanelId }>) {
 function ExplorerWorkspace() {
   const view = sessionView.value;
   const admin = isSystemAdmin.value;
+  const showSql = sqlEnabled.value;
+  const showLocal = localOperations.value;
   const limitRevision = signal(0);
 
   if (view !== 'explorer') return <LoginGate />;
@@ -138,13 +141,13 @@ function ExplorerWorkspace() {
         <PanelSlot panel="server"><ServerPanel limitRevision={limitRevision} /></PanelSlot>
         <PanelSlot panel="member"><MemberPanel /></PanelSlot>
         <PanelSlot panel="reports"><ReportsPanel /></PanelSlot>
-        <PanelSlot panel="sql"><SqlPanel /></PanelSlot>
+        {showSql && <PanelSlot panel="sql"><SqlPanel /></PanelSlot>}
         <PanelSlot panel="status"><StatusPanel /></PanelSlot>
         {admin && <PanelSlot panel="access"><AccessPanel /></PanelSlot>}
         {admin && (
           <PanelSlot panel="limits"><JobLimitsPanel onSaved={() => { limitRevision.value++; }} /></PanelSlot>
         )}
-        <PanelSlot panel="sdp"><SdpPanel /></PanelSlot>
+        {showLocal && <PanelSlot panel="sdp"><SdpPanel /></PanelSlot>}
       </main>
       <RoleDialog />
       <FilterDialog />
