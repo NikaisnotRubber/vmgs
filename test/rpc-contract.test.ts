@@ -13,7 +13,8 @@ import { createExportBatchFormatter } from '../src/export.ts';
 import { createApp } from '../src/http.ts';
 import type { AppType } from '../src/http.ts';
 import { source } from '../web-src/state/dataset.ts';
-import { localOperations, showLogin } from '../web-src/state/session.ts';
+import { includeItAdmin, optionsOpen, pageSize, SNAPSHOT_FILTERS } from '../web-src/state/query.ts';
+import { localOperations, scheduleStatusText, showLogin } from '../web-src/state/session.ts';
 import { bindCheck, bindInput, bindSelect } from '../web-src/signals.ts';
 
 // 編譯期契約保護：確保 `src/http.ts` 的鏈式路由覆蓋前端共享契約 `GuiApiSchema` 的每一條路徑。
@@ -184,7 +185,8 @@ test('Hono v5 signal binding helpers update signals reactively and batch cleanly
   const text = signal('');
   const choice = signal<'a' | 'b'>('a');
   const flag = signal(false);
-  const summary = computed(() => `${text.value}:${choice.value}:${flag.value}`);
+  const pageNum = signal(3);
+  const summary = computed(() => `${text.value}:${choice.value}:${flag.value}:${pageNum.value}`);
 
   const snapshots: string[] = [];
   const dispose = effect(() => {
@@ -192,7 +194,7 @@ test('Hono v5 signal binding helpers update signals reactively and batch cleanly
   });
 
   const inputProps = bindInput(text);
-  const selectProps = bindSelect(choice);
+  const selectProps = bindSelect(choice, () => { pageNum.value = 1; });
   const checkProps = bindCheck(flag);
 
   assert.equal(inputProps.value, text);
@@ -206,7 +208,7 @@ test('Hono v5 signal binding helpers update signals reactively and batch cleanly
   });
 
   dispose();
-  assert.deepEqual(snapshots, [':a:false', 'alice:b:true']);
+  assert.deepEqual(snapshots, [':a:false:3', 'alice:b:true:1']);
 });
 
 test('CSV export formats 12 columns with on-demand zCenter Chinese name, Role, and V markers', async () => {
@@ -617,15 +619,27 @@ test('人員目錄沒有回應時，匯出截止後中止在途請求並略過�
   }
 });
 
-test('管理員登出後不將本機 SDP 查詢範圍沿用至下一個帳號', () => {
+test('管理員登出後不將本機 SDP 查詢範圍、篩選狀態與排程訊息沿用至下一個帳號', () => {
   localOperations.value = true;
   source.value = 'all';
+  scheduleStatusText.value = '排程帳號 admin';
+  pageSize.value = '100';
+  includeItAdmin.value = true;
+  optionsOpen.value = true;
+  SNAPSHOT_FILTERS[0].signal.value = 'GROUP';
   showLogin();
   assert.equal(localOperations.value, false);
   assert.equal(source.value, 'snapshot');
+  assert.equal(scheduleStatusText.value, '');
+  assert.equal(pageSize.value, '25');
+  assert.equal(includeItAdmin.value, false);
+  assert.equal(optionsOpen.value, false);
+  for (const filter of SNAPSHOT_FILTERS) {
+    assert.equal(filter.signal.value, filter.defaultValue);
+  }
 });
 
-test('readBody 依 UTF-8 位元組上限拒收多位元組 JSON，非 GET/POST 回傳 Allow 標頭', async () => {
+test('readBody 依 UTF-8 位元組上限拒收多位元組 JSON，非 GET/POST 回傳 Allow 標頭並錨定 /api/v1 邊界', async () => {
   const pool = { query: async () => ({ rows: [] }) } as unknown as Pool;
   const app = createApp(pool, {
     isCollecting: () => false,
@@ -639,6 +653,13 @@ test('readBody 依 UTF-8 位元組上限拒收多位元組 JSON，非 GET/POST �
   const methodNotAllowed = await app.request('http://localhost/api/health', { method: 'DELETE' }, { peer: '127.0.0.1' });
   assert.equal(methodNotAllowed.status, 405);
   assert.equal(methodNotAllowed.headers.get('allow'), 'GET, POST');
+
+  // /api/v10 不得被誤判為 /api/v1 整合路徑而略過 GUI 方法與驗證守門。
+  const siblingMethod = await app.request('http://localhost/api/v10', { method: 'DELETE' }, { peer: '127.0.0.1' });
+  assert.equal(siblingMethod.status, 405);
+  assert.equal(siblingMethod.headers.get('allow'), 'GET, POST');
+  const siblingGet = await app.request('http://localhost/api/v10', {}, { peer: '127.0.0.1' });
+  assert.equal(siblingGet.status, 401);
 
   // 2000 個中文字在 JS 字串僅 2000 code unit，但 UTF-8 為 6000 bytes（超過登入 4096 bytes 上限）。
   const cjkPayload = JSON.stringify({ username: 'a', password: '中'.repeat(2000) });
@@ -657,17 +678,30 @@ test('readBody 依 UTF-8 位元組上限拒收多位元組 JSON，非 GET/POST �
   assert.deepEqual(await res.json(), { error: '登入資料過長' });
 });
 
-test('directoryProfiles 以單次批次查詢與 in-flight 去重避免重複呼叫上游目錄', async () => {
+test('directoryProfiles 以單次批次查詢與 in-flight 去重避免重複呼叫上游目錄，且中止隔離不誤殺其他併發呼叫端', async () => {
   const { directoryProfiles } = await import('../src/profile.ts');
   let upstreamCalls = 0;
   let dbCalls = 0;
+  let resolveSoloAbort!: () => void;
+  const soloAbortObserved = new Promise<boolean>(resolve => {
+    resolveSoloAbort = () => resolve(true);
+  });
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     fetch: async req => {
       upstreamCalls++;
       const acct = new URL(req.url).searchParams.get('action') ?? '';
-      await new Promise(resolve => setTimeout(resolve, 25));
+      if (acct === 'solo.abort') {
+        await new Promise<void>(resolve => {
+          req.signal.addEventListener('abort', () => {
+            resolveSoloAbort();
+            resolve();
+          }, { once: true });
+        });
+        return new Response();
+      }
+      await new Promise(resolve => setTimeout(resolve, 40));
       return new Response(
         `<dl><dt>帳號</dt><dd>${acct}</dd><dt>CN</dt><dd>${acct} Name</dd><dt>信箱</dt><dd>${acct}@example.test</dd></dl>`,
         { headers: { 'content-type': 'text/html; charset=utf-8' } },
@@ -693,6 +727,27 @@ test('directoryProfiles 以單次批次查詢與 in-flight 去重避免重複呼
     assert.equal(first['dedup.user.a']?.email, 'dedup.user.a@example.test');
     assert.equal(first['DEDUP.USER.A']?.email, 'dedup.user.a@example.test');
     assert.equal(second['dedup.user.a']?.email, 'dedup.user.a@example.test');
+
+    // 共用 in-flight 時，呼叫端 A 提早 abort 不得中止呼叫端 B 的上游查詢。
+    const abortA = new AbortController();
+    const pA = directoryProfiles(db, '1', ['shared.abort.user'], 'ad', server.url, 'snapshot', abortA.signal);
+    const pB = directoryProfiles(db, '1', ['shared.abort.user'], 'ad', server.url, 'snapshot');
+    setTimeout(() => abortA.abort(), 10);
+    const [resA, resB] = await Promise.all([pA, pB]);
+    assert.equal(resA['shared.abort.user'], null);
+    assert.equal(resB['shared.abort.user']?.email, 'shared.abort.user@example.test');
+    assert.equal(upstreamCalls, 2);
+
+    // 單一呼叫端中止時仍須立即取消上游連線。
+    const soloController = new AbortController();
+    setTimeout(() => soloController.abort(), 15);
+    const soloRes = await directoryProfiles(db, '1', ['solo.abort'], 'ad', server.url, 'snapshot', soloController.signal);
+    assert.equal(soloRes['solo.abort'], null);
+    const aborted = await Promise.race([
+      soloAbortObserved,
+      new Promise<boolean>(resolve => setTimeout(() => resolve(false), 500)),
+    ]);
+    assert.equal(aborted, true);
   } finally {
     await server.stop(true);
   }

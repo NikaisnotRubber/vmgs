@@ -11,15 +11,22 @@ import {
   policyTargetsBodySchema,
   relationsBodySchema,
   sdpRequestsBodySchema,
+  serviceAccountsConfigSchema,
 } from '../src/integration/schemas.ts';
+import { parseDatasetName } from '../src/integration/validation.ts';
 import {
+  accessMemberSchema,
   columnFiltersSchema,
   credentialsSchema,
   isoCalendarDateSchema,
   loaDateInputSchema,
+  memberNamesParamsSchema,
   parseOrThrow,
+  positiveIntParamSchema,
   snapshotIdSchema,
   sqlConsoleBodySchema,
+  syncChangeTypeSchema,
+  syncEntityTypeSchema,
   userStatusInputSchema,
 } from '../src/schemas.ts';
 import { InvalidRequest, searchFilters } from '../src/search.ts';
@@ -47,6 +54,11 @@ test('core Valibot schemas enforce login, SQL console, snapshot ID, column filte
   assert.equal(v.safeParse(snapshotIdSchema, '9223372036854775807').success, true);
   assert.equal(v.safeParse(snapshotIdSchema, '9223372036854775808').success, false);
   assert.equal(v.safeParse(snapshotIdSchema, 'abc').success, false);
+  assert.equal(parseDatasetName('snapshot-9223372036854775807'), '9223372036854775807');
+  assert.equal(parseDatasetName('snapshot-9223372036854775808'), null);
+  const baseSvc = { id: 'svc', token_sha256: digest('t'), scopes: ['directory:read'], expires_at: '2099-01-01T00:00:00Z' };
+  assert.equal(v.safeParse(serviceAccountsConfigSchema, [{ ...baseSvc, datasets: ['snapshot-9223372036854775807'] }]).success, true);
+  assert.equal(v.safeParse(serviceAccountsConfigSchema, [{ ...baseSvc, datasets: ['snapshot-9223372036854775808'] }]).success, false);
 
   assert.equal(v.safeParse(credentialsSchema, { username: 'alice.wu', password: 'secret' }).success, true);
   assert.equal(v.safeParse(credentialsSchema, { username: 'ad\\alice', password: 'secret' }).success, false);
@@ -93,6 +105,19 @@ test('core Valibot schemas enforce login, SQL console, snapshot ID, column filte
       () => parseOrThrow(sqlConsoleBodySchema, invalidSqlBody, '請輸入一段 SELECT 或 WITH 查詢'),
       (error: unknown) => error instanceof InvalidRequest && error.message === '請輸入一段 SELECT 或 WITH 查詢',
     );
+  }
+
+  // 其他表單／查詢驗證失敗皆須回傳中文訊息，不外洩 Valibot 預設英文訊息。
+  for (const [schema, badInput] of [
+    [syncEntityTypeSchema, 'unknown'],
+    [syncChangeTypeSchema, 'deleted'],
+    [accessMemberSchema, { username: 123, role: 'users' }],
+    [positiveIntParamSchema(1, 1000), '0'],
+    [memberNamesParamsSchema, { vm_id: '', rdp_id: '' }],
+  ] as const) {
+    const parsed = v.safeParse(schema, badInput);
+    assert.equal(parsed.success, false);
+    assert.doesNotMatch(parsed.issues[0].message, /Invalid (type|key|length)/);
   }
 });
 

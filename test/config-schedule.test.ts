@@ -97,6 +97,7 @@ integration:
 test('fails fast on missing explicit config path or invalid YAML types', () => {
   assert.throws(() => loadAppConfig({ DDP_CONFIG_FILE: '/nonexistent/vmgs-config.yml' }));
   assert.throws(() => parseYamlConfig('collection:\n  enabled: "not-a-boolean"\n'));
+  assert.throws(() => parseYamlConfig('- item1\n- item2\n'));
 });
 
 test('computes slot UTC offset at the slot instant across DST transitions', () => {
