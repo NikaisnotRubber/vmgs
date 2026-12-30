@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import type { SyncChangeSummary } from './api-contract.ts';
+import { ADVISORY_LOCKS, LIVE_SNAPSHOT_ID_SQL, withAdvisoryLock } from './db.ts';
 import { captureSnapshotUsers } from './sdp.ts';
 import { refreshSnapshotSummary } from './search.ts';
 import {
@@ -8,6 +9,7 @@ import {
   mergeStagedIntoLive,
   prepareStagingTables,
   recordGrantChanges,
+  snapshotPrevGrants,
 } from './sync-merge.ts';
 import type { Group, Principal, ServerScan } from './rpc.ts';
 import type { Account, Policy, VM, ZenteraUser, readInventory } from './zentera.ts';
@@ -57,19 +59,10 @@ async function withShortTx<T>(db: PoolClient, work: () => Promise<T>): Promise<T
  * 2. 於單一原子交易內以集合式 diff + upsert + delete 僅更新異動資料至唯一 is_live 快照，並寫入 sync_runs／sync_changes 變更紀錄。
  * 3. 若任何階段（含 ANALYZE）失敗，交易完整回滾、既有即時快照維持原狀，僅於 sync_runs 紀錄 FAILED。
  */
-export async function runSnapshot(pool: Pool, scheduledFor: string | null,
+export function runSnapshot(pool: Pool, scheduledFor: string | null,
   collect: (db: PoolClient, id: string) => Promise<Published>): Promise<SnapshotResult> {
-  const db = await pool.connect();
-  let locked = false;
-  let destroy = false;
-  try {
-    const lock = await db.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(154213, 2) AS locked');
-    if (!lock.rows[0].locked) return { status: 'BUSY' };
-    locked = true;
-
-    const existingLive = await db.query<{ id: string }>(
-      `SELECT id FROM snapshots WHERE status IN ('SUCCESS', 'PARTIAL') ORDER BY is_live DESC, id DESC LIMIT 1`,
-    );
+  return withAdvisoryLock<SnapshotResult>(pool, ADVISORY_LOCKS.SNAPSHOT, async db => {
+    const existingLive = await db.query<{ id: string }>(LIVE_SNAPSHOT_ID_SQL);
     const initialLiveId = existingLive.rows[0]?.id ?? null;
 
     const createdRun = await db.query<{ id: string; started_at: Date }>(
@@ -126,6 +119,10 @@ export async function runSnapshot(pool: Pool, scheduledFor: string | null,
 
         const merged = await mergeStagedIntoLive(db, txLiveId, runId, isInitial);
 
+        if (!isInitial && merged.totalEvidenceChanges > 0) {
+          await snapshotPrevGrants(db, txLiveId);
+        }
+
         if (isInitial || merged.totalEvidenceChanges > 0 || !wasMaterialized) {
           // 發布前更新規劃器統計：若受鎖阻塞則於交易內拋錯並完整回滾，上一份即時快照維持不受影響。
           await stage('快照查詢統計更新失敗', () => db.query(`ANALYZE
@@ -133,7 +130,7 @@ export async function runSnapshot(pool: Pool, scheduledFor: string | null,
             ddp.policies, ddp.policy_targets, ddp.user_policies,
             ddp.vm_admin_principals, ddp.vm_admin_group_users`));
           await db.query('SELECT ddp.materialize_snapshot_grants($1)', [txLiveId]);
-          await refreshSnapshotSummary(db, txLiveId);
+          await refreshSnapshotSummary(db, txLiveId, true);
           shouldAnalyzeGrants = true;
         }
 
@@ -209,7 +206,7 @@ export async function runSnapshot(pool: Pool, scheduledFor: string | null,
         );
       });
     } finally {
-      await dropStagingTables(db).catch(() => { destroy = true; });
+      await dropStagingTables(db).catch(() => {});
     }
     return {
       id: committedLiveId ?? runId,
@@ -217,15 +214,7 @@ export async function runSnapshot(pool: Pool, scheduledFor: string | null,
       status: result.status,
       ...(finalSummary ? { changeSummary: finalSummary } : {}),
     };
-  } catch (error) {
-    destroy = true;
-    throw error;
-  } finally {
-    if (locked && !destroy) {
-      try { await db.query('SELECT pg_advisory_unlock(154213, 2)'); } catch { destroy = true; }
-    }
-    db.release(destroy);
-  }
+  }, () => ({ status: 'BUSY' }));
 }
 
 class CollectionError extends Error {}
@@ -240,10 +229,12 @@ async function stage<T>(label: string, run: () => Promise<T>): Promise<T> {
 }
 
 async function insertStagedUsers(db: PoolClient, accounts: { accountKey: string; username: string }[]) {
-  if (!accounts.length) return;
-  await db.query(`INSERT INTO _stg_users (account_key, username)
-    SELECT "accountKey", username FROM jsonb_to_recordset($1) AS u("accountKey" text, username text)
-    ON CONFLICT (account_key) DO UPDATE SET username = EXCLUDED.username`, [JSON.stringify(accounts)]);
+  for (let start = 0; start < accounts.length; start += 5000) {
+    await db.query(`INSERT INTO _stg_users (account_key, username)
+      SELECT "accountKey", username FROM jsonb_to_recordset($1) AS u("accountKey" text, username text)
+      ON CONFLICT (account_key) DO UPDATE SET username = EXCLUDED.username`,
+    [JSON.stringify(accounts.slice(start, start + 5000))]);
+  }
 }
 
 async function updateStagedVM(db: PoolClient, vm: VM, issues: string[], adminComplete = false, status = issues.length ? 'PARTIAL' : 'SCANNED') {
@@ -266,50 +257,55 @@ export function classifyPrincipalSource(
   return null;
 }
 
-async function saveStagedPrincipals(db: PoolClient, vm: VM, scan: ServerScan) {
-  const adminPrincipals = scan.adminPrincipals ?? [];
-  const directUsers = [...scan.principals, ...adminPrincipals].flatMap(p => p.kind === 'USER' ? [p.user] : []);
-  await insertStagedUsers(db, [...new Map(directUsers.map(u => [u.accountKey, u])).values()]);
-  await db.query(`INSERT INTO _stg_rdp_principals (vm_id, sid, principal_name, principal_kind, user_key, principal_source)
-    SELECT $1, sid, name, kind, user_key, source FROM jsonb_to_recordset($2) AS r(sid text, name text, kind text, user_key text, source text)
-    ON CONFLICT (vm_id, sid) DO UPDATE SET
-      principal_name = EXCLUDED.principal_name,
-      principal_kind = EXCLUDED.principal_kind,
-      user_key = EXCLUDED.user_key,
-      principal_source = EXCLUDED.principal_source`,
-  [vm.vmId, JSON.stringify(scan.principals.map(p => ({
-    sid: p.sid, name: p.name, kind: p.kind, user_key: p.kind === 'USER' ? p.user.accountKey : null,
-    source: classifyPrincipalSource(p, scan),
-  })))]);
-  if (adminPrincipals.length) {
-    await db.query(`INSERT INTO _stg_vm_admin_principals (vm_id, sid, principal_name, principal_kind, user_key, principal_source)
-      SELECT $1, sid, name, kind, user_key, source FROM jsonb_to_recordset($2) AS r(sid text, name text, kind text, user_key text, source text)
+type StagedPrincipalRow = {
+  vmId: string;
+  sid: string;
+  name: string;
+  kind: string;
+  user_key: string | null;
+  source: 'ActiveDirectory' | 'Local' | null;
+};
+
+async function insertStagedPrincipals(
+  db: PoolClient,
+  table: '_stg_rdp_principals' | '_stg_vm_admin_principals',
+  rows: StagedPrincipalRow[],
+) {
+  for (let start = 0; start < rows.length; start += 5000) {
+    await db.query(`INSERT INTO ${table} (vm_id, sid, principal_name, principal_kind, user_key, principal_source)
+      SELECT "vmId", sid, name, kind, user_key, source
+      FROM jsonb_to_recordset($1) AS r("vmId" text, sid text, name text, kind text, user_key text, source text)
       ON CONFLICT (vm_id, sid) DO UPDATE SET
         principal_name = EXCLUDED.principal_name,
         principal_kind = EXCLUDED.principal_kind,
         user_key = EXCLUDED.user_key,
         principal_source = EXCLUDED.principal_source`,
-    [vm.vmId, JSON.stringify(adminPrincipals.map(p => ({
-      sid: p.sid, name: p.name, kind: p.kind, user_key: p.kind === 'USER' ? p.user.accountKey : null,
-      source: classifyPrincipalSource(p, scan),
-    })))]);
+    [JSON.stringify(rows.slice(start, start + 5000))]);
   }
+}
+
+function toStagedPrincipalRows(vmId: string, principals: readonly Principal[], scan: ServerScan): StagedPrincipalRow[] {
+  return principals.map(p => ({
+    vmId,
+    sid: p.sid,
+    name: p.name,
+    kind: p.kind,
+    user_key: p.kind === 'USER' ? p.user.accountKey : null,
+    source: classifyPrincipalSource(p, scan),
+  }));
 }
 
 type GroupMember = Account & { groupSid: string };
 
-async function saveStagedGroupMembers(db: PoolClient, vm: VM, members: GroupMember[]) {
+async function saveStagedGroupMembers(
+  db: PoolClient,
+  table: '_stg_rdp_group_users' | '_stg_vm_admin_group_users',
+  vm: VM,
+  members: GroupMember[],
+) {
   if (!members.length) return;
   await insertStagedUsers(db, [...new Map(members.map(member => [member.accountKey, member])).values()]);
-  await db.query(`INSERT INTO _stg_rdp_group_users (vm_id, group_sid, user_key)
-    SELECT $1, "groupSid", "accountKey" FROM jsonb_to_recordset($2) AS r("groupSid" text, "accountKey" text)
-    ON CONFLICT DO NOTHING`, [vm.vmId, JSON.stringify(members)]);
-}
-
-async function saveStagedAdminGroupMembers(db: PoolClient, vm: VM, members: GroupMember[]) {
-  if (!members.length) return;
-  await insertStagedUsers(db, [...new Map(members.map(member => [member.accountKey, member])).values()]);
-  await db.query(`INSERT INTO _stg_vm_admin_group_users (vm_id, group_sid, user_key)
+  await db.query(`INSERT INTO ${table} (vm_id, group_sid, user_key)
     SELECT $1, "groupSid", "accountKey" FROM jsonb_to_recordset($2) AS r("groupSid" text, "accountKey" text)
     ON CONFLICT DO NOTHING`, [vm.vmId, JSON.stringify(members)]);
 }
@@ -397,11 +393,34 @@ export async function collectInto(db: PoolClient, _id: string, sources: Sources,
       if (!results.size) throw new CollectionError('所有 VM 的 DNS 或 Windows RPC 查詢均失敗');
 
       progress('SAVE_RDP');
+      const directUsers = new Map<string, Account>();
+      const rdpRows: StagedPrincipalRow[] = [];
+      const adminRows: StagedPrincipalRow[] = [];
+      const failedVmIds: string[] = [];
+      for (const vm of vms) {
+        const scan = results.get(vm);
+        if (!scan) {
+          failedVmIds.push(vm.vmId);
+          continue;
+        }
+        const admins = scan.adminPrincipals ?? [];
+        for (const p of [...scan.principals, ...admins]) {
+          if (p.kind === 'USER') directUsers.set(p.user.accountKey, p.user);
+        }
+        rdpRows.push(...toStagedPrincipalRows(vm.vmId, scan.principals, scan));
+        if (admins.length) adminRows.push(...toStagedPrincipalRows(vm.vmId, admins, scan));
+      }
       await withShortTx(db, async () => {
-        for (const vm of vms) {
-          const scan = results.get(vm);
-          if (scan) await saveStagedPrincipals(db, vm, scan);
-          else await updateStagedVM(db, vm, ['DNS_OR_RPC_FAILED'], false, 'FAILED');
+        await insertStagedUsers(db, [...directUsers.values()]);
+        await insertStagedPrincipals(db, '_stg_rdp_principals', rdpRows);
+        await insertStagedPrincipals(db, '_stg_vm_admin_principals', adminRows);
+        if (failedVmIds.length) {
+          await db.query(
+            `UPDATE _stg_vms
+             SET scan_status = 'FAILED', issues = '["DNS_OR_RPC_FAILED"]'::jsonb, admin_scan_complete = false
+             WHERE vm_id = ANY($1::text[])`,
+            [failedVmIds],
+          );
         }
       });
 
@@ -412,45 +431,47 @@ export async function collectInto(db: PoolClient, _id: string, sources: Sources,
         scan.principals.filter(principal => principal.kind === 'GROUP').length +
         (scan.adminPrincipals ?? []).filter(principal => principal.kind === 'GROUP').length, 0);
       progress('GROUPS', { processed: 0, total, problems: 0 });
-      for (const vm of vms) {
-        const scan = results.get(vm);
-        if (!scan) continue;
-        scan.timeout = Date.now() + 180_000;
+
+      async function expandPrincipalGroups(
+        vm: VM,
+        scan: ServerScan,
+        principals: readonly Principal[],
+        table: '_stg_rdp_group_users' | '_stg_vm_admin_group_users',
+        onIssue?: () => void,
+      ): Promise<GroupMember[]> {
         let members: GroupMember[] = [];
-        for (const group of scan.principals) {
+        for (const group of principals) {
           if (group.kind !== 'GROUP') continue;
           const { users, issues } = await windows.expand(scan, group);
-          if (issues.length) groupProblems++;
+          if (issues.length) {
+            groupProblems++;
+            onIssue?.();
+          }
           progress('GROUPS', { processed: ++groups, total, problems: groupProblems });
           for (const user of users) members.push({ ...user, groupSid: group.sid });
           if (members.length >= 5000) {
             const batch = members;
             members = [];
-            await withShortTx(db, () => saveStagedGroupMembers(db, vm, batch));
+            await withShortTx(db, () => saveStagedGroupMembers(db, table, vm, batch));
           }
           scan.issues.push(...issues);
         }
+        return members;
+      }
+
+      for (const vm of vms) {
+        const scan = results.get(vm);
+        if (!scan) continue;
+        scan.timeout = Date.now() + 180_000;
+        const members = await expandPrincipalGroups(vm, scan, scan.principals, '_stg_rdp_group_users');
         let adminComplete = scan.adminPrincipals !== undefined && !scan.issues.some(issue => issue.startsWith('ADMIN_'));
-        let adminMembers: GroupMember[] = [];
-        for (const group of scan.adminPrincipals ?? []) {
-          if (group.kind !== 'GROUP') continue;
-          const { users, issues } = await windows.expand(scan, group);
-          if (issues.length) {
-            groupProblems++;
-            adminComplete = false;
-          }
-          progress('GROUPS', { processed: ++groups, total, problems: groupProblems });
-          for (const user of users) adminMembers.push({ ...user, groupSid: group.sid });
-          if (adminMembers.length >= 5000) {
-            const batch = adminMembers;
-            adminMembers = [];
-            await withShortTx(db, () => saveStagedAdminGroupMembers(db, vm, batch));
-          }
-          scan.issues.push(...issues);
-        }
+        const adminMembers = await expandPrincipalGroups(
+          vm, scan, scan.adminPrincipals ?? [], '_stg_vm_admin_group_users',
+          () => { adminComplete = false; },
+        );
         await withShortTx(db, async () => {
-          await saveStagedGroupMembers(db, vm, members);
-          await saveStagedAdminGroupMembers(db, vm, adminMembers);
+          await saveStagedGroupMembers(db, '_stg_rdp_group_users', vm, members);
+          await saveStagedGroupMembers(db, '_stg_vm_admin_group_users', vm, adminMembers);
           await updateStagedVM(db, vm, scan.issues, adminComplete);
         });
         if (scan.issues.length) incomplete++;

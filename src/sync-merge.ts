@@ -10,7 +10,7 @@ import type {
   SyncRunRow,
 } from './api-contract.ts';
 import type { QueryClient } from './db.ts';
-import { querySql } from './db.ts';
+import { querySql, toIsoString } from './db.ts';
 import { sql } from './sql.ts';
 import type { SqlFragment } from './sql.ts';
 
@@ -27,6 +27,19 @@ const STAGING_TABLE_NAMES = [
   '_stg_policy_targets',
   '_stg_user_policies',
 ] as const;
+
+export const SYNC_RUN_COLUMNS =
+  'id, snapshot_id, scheduled_for, started_at, finished_at, status, revision, diagnostics, change_summary';
+
+export type SyncRunDbRow = Omit<SyncRunRow, 'started_at' | 'finished_at' | 'scheduled_for'> & {
+  scheduled_for: Date | string | null;
+  started_at: Date | string;
+  finished_at: Date | string | null;
+};
+
+type SyncChangeDbRow = Omit<SyncChangeRecord, 'created_at'> & {
+  created_at: Date | string;
+};
 
 export async function dropStagingTables(db: PoolClient) {
   await db.query(`DROP TABLE IF EXISTS ${STAGING_TABLE_NAMES.join(', ')}, _stg_prev_grants`);
@@ -113,141 +126,105 @@ export async function prepareStagingTables(db: PoolClient) {
 }
 
 export async function analyzeStagingTables(db: PoolClient) {
-  for (const table of STAGING_TABLE_NAMES) {
-    await db.query(`ANALYZE pg_temp.${table}`);
-  }
+  await db.query(`ANALYZE ${STAGING_TABLE_NAMES.map(table => `pg_temp.${table}`).join(', ')}`);
 }
 
-function sumEntity(counts: EntityChangeCounts): number {
-  return counts.added + counts.updated + counts.removed;
+/** 僅於實質證據變更前保留舊 snapshot_grants，避免無異動同步複製暫存表。 */
+export async function snapshotPrevGrants(db: PoolClient, snapshotId: string) {
+  await db.query(`
+    CREATE TEMP TABLE _stg_prev_grants ON COMMIT DROP AS
+    SELECT policy_id, policy_name, vm_id, ps_computer_name, target_server_raw,
+           rdp_id, group_name, user_key, member_name, is_admin,
+           target_match_status, policy_match_status
+    FROM snapshot_grants
+    WHERE snapshot_id = $1 AND user_key IS NOT NULL
+  `, [snapshotId]);
 }
 
-function sumEdge(counts: EdgeChangeCounts): number {
-  return counts.added + counts.removed;
+function jsonbObject(alias: string, cols: readonly string[]): string {
+  return `jsonb_build_object(${cols.map(c => `'${c}', ${alias}.${c}`).join(', ')})`;
 }
 
-async function insertDetailQuery(db: PoolClient, sqlText: string, params: unknown[]): Promise<boolean> {
-  const res = await db.query(sqlText, params);
-  return (res.rowCount ?? 0) >= MAX_DETAILS_PER_ENTITY;
+function colTuple(alias: string, cols: readonly string[]): string {
+  return cols.length === 1
+    ? `${alias}.${cols[0]}`
+    : `(${cols.map(c => `${alias}.${c}`).join(', ')})`;
 }
 
-async function capturePreMergeDetails(db: PoolClient, snapshotId: string, runId: string): Promise<boolean> {
-  let truncated = false;
+function distinctClause(leftAlias: string, rightAlias: string, cols: readonly string[]): string {
+  return `${colTuple(leftAlias, cols)} IS DISTINCT FROM ${colTuple(rightAlias, cols)}`;
+}
 
-  // 1. VM 變更明細
-  truncated = (await insertDetailQuery(db, `
-    INSERT INTO sync_changes (run_id, entity_type, change_type, entity_key, display_name, before_data, after_data)
-    SELECT $2::bigint, 'vm', diff.change_type, diff.entity_key, diff.display_name, diff.before_data, diff.after_data
-    FROM (
-      SELECT
-        CASE
-          WHEN cur.vm_id IS NULL THEN 'added'
-          WHEN stg.vm_id IS NULL THEN 'removed'
-          ELSE 'updated'
-        END AS change_type,
-        COALESCE(stg.vm_id, cur.vm_id) AS entity_key,
-        COALESCE(stg.hostname, cur.hostname) AS display_name,
-        CASE WHEN cur.vm_id IS NOT NULL THEN jsonb_build_object(
-          'hostname', cur.hostname, 'host_key', cur.host_key, 'scan_status', cur.scan_status,
-          'admin_scan_complete', cur.admin_scan_complete, 'issues', cur.issues
-        ) END AS before_data,
-        CASE WHEN stg.vm_id IS NOT NULL THEN jsonb_build_object(
-          'hostname', stg.hostname, 'host_key', stg.host_key, 'scan_status', stg.scan_status,
-          'admin_scan_complete', stg.admin_scan_complete, 'issues', stg.issues
-        ) END AS after_data
-      FROM (SELECT * FROM vms WHERE snapshot_id = $1) cur
-      FULL OUTER JOIN _stg_vms stg ON stg.vm_id = cur.vm_id
-      WHERE cur.vm_id IS NULL OR stg.vm_id IS NULL
-         OR (cur.hostname, cur.host_key, cur.scan_status, cur.issues, cur.admin_scan_complete)
-            IS DISTINCT FROM
-            (stg.hostname, stg.host_key, stg.scan_status, stg.issues, stg.admin_scan_complete)
-      ORDER BY COALESCE(stg.hostname, cur.hostname), COALESCE(stg.vm_id, cur.vm_id)
-      LIMIT $3
-    ) diff
-  `, [snapshotId, runId, MAX_DETAILS_PER_ENTITY])) || truncated;
+interface EntityDiffSpec {
+  readonly entityType: Exclude<SyncEntityType, 'grant'>;
+  readonly cte?: string;
+  readonly curFrom: string;
+  readonly stgFrom: string;
+  readonly joinOn: string;
+  readonly presenceCol: string;
+  readonly entityKeyExpr: string;
+  readonly displayNameExpr: string;
+  readonly dataCols: readonly string[];
+  readonly compareCols: readonly string[];
+  readonly orderBy: string;
+}
 
-  // 2. Policy 變更明細
-  truncated = (await insertDetailQuery(db, `
-    INSERT INTO sync_changes (run_id, entity_type, change_type, entity_key, display_name, before_data, after_data)
-    SELECT $2::bigint, 'policy', diff.change_type, diff.entity_key, diff.display_name, diff.before_data, diff.after_data
-    FROM (
-      SELECT
-        CASE
-          WHEN cur.policy_id IS NULL THEN 'added'
-          WHEN stg.policy_id IS NULL THEN 'removed'
-          ELSE 'updated'
-        END AS change_type,
-        COALESCE(stg.policy_id, cur.policy_id) AS entity_key,
-        COALESCE(stg.policy_name, cur.policy_name) AS display_name,
-        CASE WHEN cur.policy_id IS NOT NULL THEN jsonb_build_object(
-          'policy_name', cur.policy_name, 'role_id', cur.role_id, 'role_name', cur.role_name, 'policy_status', cur.policy_status
-        ) END AS before_data,
-        CASE WHEN stg.policy_id IS NOT NULL THEN jsonb_build_object(
-          'policy_name', stg.policy_name, 'role_id', stg.role_id, 'role_name', stg.role_name, 'policy_status', stg.policy_status
-        ) END AS after_data
-      FROM (SELECT * FROM policies WHERE snapshot_id = $1) cur
-      FULL OUTER JOIN _stg_policies stg ON stg.policy_id = cur.policy_id
-      WHERE cur.policy_id IS NULL OR stg.policy_id IS NULL
-         OR (cur.policy_name, cur.role_id, cur.role_name, cur.policy_status)
-            IS DISTINCT FROM
-            (stg.policy_name, stg.role_id, stg.role_name, stg.policy_status)
-      ORDER BY COALESCE(stg.policy_name, cur.policy_name), COALESCE(stg.policy_id, cur.policy_id)
-      LIMIT $3
-    ) diff
-  `, [snapshotId, runId, MAX_DETAILS_PER_ENTITY])) || truncated;
-
-  // 3. Policy Target 變更明細
-  truncated = (await insertDetailQuery(db, `
-    INSERT INTO sync_changes (run_id, entity_type, change_type, entity_key, display_name, before_data, after_data)
-    SELECT $2::bigint, 'policy_target', diff.change_type, diff.entity_key, diff.display_name, diff.before_data, diff.after_data
-    FROM (
-      SELECT
-        CASE
-          WHEN cur.policy_id IS NULL THEN 'added'
-          WHEN stg.policy_id IS NULL THEN 'removed'
-          ELSE 'updated'
-        END AS change_type,
-        COALESCE(stg.policy_id, cur.policy_id) || '::' ||
-          COALESCE(stg.target_end_server_id, cur.target_end_server_id, '') || '::' ||
-          COALESCE(stg.target_server_raw, cur.target_server_raw) AS entity_key,
-        COALESCE(stg.policy_name, cur.policy_name, COALESCE(stg.policy_id, cur.policy_id)) || ' -> ' ||
-          COALESCE(stg.target_server_raw, cur.target_server_raw) AS display_name,
-        CASE WHEN cur.policy_id IS NOT NULL THEN jsonb_build_object(
-          'policy_id', cur.policy_id, 'policy_name', cur.policy_name, 'target_server_raw', cur.target_server_raw,
-          'vm_id', cur.vm_id, 'target_match_status', cur.target_match_status
-        ) END AS before_data,
-        CASE WHEN stg.policy_id IS NOT NULL THEN jsonb_build_object(
-          'policy_id', stg.policy_id, 'policy_name', stg.policy_name, 'target_server_raw', stg.target_server_raw,
-          'vm_id', stg.vm_id, 'target_match_status', stg.target_match_status
-        ) END AS after_data
-      FROM (
-        SELECT t.policy_id, p.policy_name, t.vm_id, t.target_end_server_id, t.target_server_raw,
-               t.target_server_key, t.target_match_status
-        FROM policy_targets t
-        LEFT JOIN policies p ON (p.snapshot_id, p.policy_id) = (t.snapshot_id, t.policy_id)
-        WHERE t.snapshot_id = $1
-      ) cur
-      FULL OUTER JOIN (
-        SELECT t.policy_id, p.policy_name, t.vm_id, t.target_end_server_id, t.target_server_raw,
-               t.target_server_key, t.target_match_status
-        FROM _stg_policy_targets t
-        LEFT JOIN _stg_policies p ON p.policy_id = t.policy_id
-      ) stg
-        ON stg.policy_id = cur.policy_id
-       AND COALESCE(stg.target_end_server_id, '') = COALESCE(cur.target_end_server_id, '')
-       AND stg.target_server_raw = cur.target_server_raw
-      WHERE cur.policy_id IS NULL OR stg.policy_id IS NULL
-         OR (cur.vm_id, cur.target_server_key, cur.target_match_status)
-            IS DISTINCT FROM
-            (stg.vm_id, stg.target_server_key, stg.target_match_status)
-      ORDER BY COALESCE(stg.policy_id, cur.policy_id), COALESCE(stg.target_server_raw, cur.target_server_raw)
-      LIMIT $3
-    ) diff
-  `, [snapshotId, runId, MAX_DETAILS_PER_ENTITY])) || truncated;
-
-  // 4. RDP Principal（含群組展開人數變動）變更明細
-  truncated = (await insertDetailQuery(db, `
-    WITH stg_counts AS (
+const PRE_MERGE_DIFF_SPECS: readonly EntityDiffSpec[] = [
+  {
+    entityType: 'vm',
+    curFrom: '(SELECT * FROM vms WHERE snapshot_id = $1) cur',
+    stgFrom: '_stg_vms stg',
+    joinOn: 'stg.vm_id = cur.vm_id',
+    presenceCol: 'vm_id',
+    entityKeyExpr: 'COALESCE(stg.vm_id, cur.vm_id)',
+    displayNameExpr: 'COALESCE(stg.hostname, cur.hostname)',
+    dataCols: ['hostname', 'host_key', 'scan_status', 'admin_scan_complete', 'issues'],
+    compareCols: ['hostname', 'host_key', 'scan_status', 'issues', 'admin_scan_complete'],
+    orderBy: 'COALESCE(stg.hostname, cur.hostname), COALESCE(stg.vm_id, cur.vm_id)',
+  },
+  {
+    entityType: 'policy',
+    curFrom: '(SELECT * FROM policies WHERE snapshot_id = $1) cur',
+    stgFrom: '_stg_policies stg',
+    joinOn: 'stg.policy_id = cur.policy_id',
+    presenceCol: 'policy_id',
+    entityKeyExpr: 'COALESCE(stg.policy_id, cur.policy_id)',
+    displayNameExpr: 'COALESCE(stg.policy_name, cur.policy_name)',
+    dataCols: ['policy_name', 'role_id', 'role_name', 'policy_status'],
+    compareCols: ['policy_name', 'role_id', 'role_name', 'policy_status'],
+    orderBy: 'COALESCE(stg.policy_name, cur.policy_name), COALESCE(stg.policy_id, cur.policy_id)',
+  },
+  {
+    entityType: 'policy_target',
+    curFrom: `(
+      SELECT t.policy_id, p.policy_name, t.vm_id, t.target_end_server_id, t.target_server_raw,
+             t.target_server_key, t.target_match_status
+      FROM policy_targets t
+      LEFT JOIN policies p ON (p.snapshot_id, p.policy_id) = (t.snapshot_id, t.policy_id)
+      WHERE t.snapshot_id = $1
+    ) cur`,
+    stgFrom: `(
+      SELECT t.policy_id, p.policy_name, t.vm_id, t.target_end_server_id, t.target_server_raw,
+             t.target_server_key, t.target_match_status
+      FROM _stg_policy_targets t
+      LEFT JOIN _stg_policies p ON p.policy_id = t.policy_id
+    ) stg`,
+    joinOn: `stg.policy_id = cur.policy_id
+      AND COALESCE(stg.target_end_server_id, '') = COALESCE(cur.target_end_server_id, '')
+      AND stg.target_server_raw = cur.target_server_raw`,
+    presenceCol: 'policy_id',
+    entityKeyExpr: `COALESCE(stg.policy_id, cur.policy_id) || '::' ||
+      COALESCE(stg.target_end_server_id, cur.target_end_server_id, '') || '::' ||
+      COALESCE(stg.target_server_raw, cur.target_server_raw)`,
+    displayNameExpr: `COALESCE(stg.policy_name, cur.policy_name, COALESCE(stg.policy_id, cur.policy_id)) || ' -> ' ||
+      COALESCE(stg.target_server_raw, cur.target_server_raw)`,
+    dataCols: ['policy_id', 'policy_name', 'target_server_raw', 'vm_id', 'target_match_status'],
+    compareCols: ['vm_id', 'target_server_key', 'target_match_status'],
+    orderBy: 'COALESCE(stg.policy_id, cur.policy_id), COALESCE(stg.target_server_raw, cur.target_server_raw)',
+  },
+  {
+    entityType: 'rdp_principal',
+    cte: `WITH stg_counts AS (
       SELECT vm_id, group_sid AS sid, count(*)::int AS cnt
       FROM _stg_rdp_group_users
       GROUP BY vm_id, group_sid
@@ -264,69 +241,163 @@ async function capturePreMergeDetails(db: PoolClient, snapshotId: string, runId:
       FROM _stg_rdp_principals p
       LEFT JOIN _stg_vms v ON v.vm_id = p.vm_id
       LEFT JOIN stg_counts c ON (c.vm_id, c.sid) = (p.vm_id, p.sid)
-    )
-    INSERT INTO sync_changes (run_id, entity_type, change_type, entity_key, display_name, before_data, after_data)
-    SELECT $2::bigint, 'rdp_principal', diff.change_type, diff.entity_key, diff.display_name, diff.before_data, diff.after_data
-    FROM (
-      SELECT
-        CASE
-          WHEN cur.sid IS NULL THEN 'added'
-          WHEN stg.sid IS NULL THEN 'removed'
-          ELSE 'updated'
-        END AS change_type,
-        COALESCE(stg.vm_id, cur.vm_id) || '::' || COALESCE(stg.sid, cur.sid) AS entity_key,
-        COALESCE(stg.hostname, cur.hostname, COALESCE(stg.vm_id, cur.vm_id)) || ' · ' ||
-          COALESCE(stg.principal_name, cur.principal_name) AS display_name,
-        CASE WHEN cur.sid IS NOT NULL THEN jsonb_build_object(
-          'vm_id', cur.vm_id, 'hostname', cur.hostname, 'sid', cur.sid,
-          'principal_name', cur.principal_name, 'principal_kind', cur.principal_kind,
-          'principal_source', cur.principal_source, 'member_count', cur.member_count
-        ) END AS before_data,
-        CASE WHEN stg.sid IS NOT NULL THEN jsonb_build_object(
-          'vm_id', stg.vm_id, 'hostname', stg.hostname, 'sid', stg.sid,
-          'principal_name', stg.principal_name, 'principal_kind', stg.principal_kind,
-          'principal_source', stg.principal_source, 'member_count', stg.member_count
-        ) END AS after_data
-      FROM cur_p cur
-      FULL OUTER JOIN stg_p stg ON (stg.vm_id, stg.sid) = (cur.vm_id, cur.sid)
-      WHERE cur.sid IS NULL OR stg.sid IS NULL
-         OR (cur.principal_name, cur.principal_kind, cur.user_key, cur.principal_source, cur.member_count)
-            IS DISTINCT FROM
-            (stg.principal_name, stg.principal_kind, stg.user_key, stg.principal_source, stg.member_count)
-      ORDER BY COALESCE(stg.hostname, cur.hostname, ''), COALESCE(stg.principal_name, cur.principal_name)
-      LIMIT $3
-    ) diff
-  `, [snapshotId, runId, MAX_DETAILS_PER_ENTITY])) || truncated;
+    )`,
+    curFrom: 'cur_p cur',
+    stgFrom: 'stg_p stg',
+    joinOn: '(stg.vm_id, stg.sid) = (cur.vm_id, cur.sid)',
+    presenceCol: 'sid',
+    entityKeyExpr: `COALESCE(stg.vm_id, cur.vm_id) || '::' || COALESCE(stg.sid, cur.sid)`,
+    displayNameExpr: `COALESCE(stg.hostname, cur.hostname, COALESCE(stg.vm_id, cur.vm_id)) || ' · ' ||
+      COALESCE(stg.principal_name, cur.principal_name)`,
+    dataCols: ['vm_id', 'hostname', 'sid', 'principal_name', 'principal_kind', 'principal_source', 'member_count'],
+    compareCols: ['principal_name', 'principal_kind', 'user_key', 'principal_source', 'member_count'],
+    orderBy: `COALESCE(stg.hostname, cur.hostname, ''), COALESCE(stg.principal_name, cur.principal_name)`,
+  },
+  {
+    entityType: 'user',
+    curFrom: '(SELECT account_key, username FROM users WHERE snapshot_id = $1) cur',
+    stgFrom: '_stg_users stg',
+    joinOn: 'stg.account_key = cur.account_key',
+    presenceCol: 'account_key',
+    entityKeyExpr: 'COALESCE(stg.account_key, cur.account_key)',
+    displayNameExpr: 'COALESCE(stg.username, cur.username)',
+    dataCols: ['account_key', 'username'],
+    compareCols: ['username'],
+    orderBy: 'COALESCE(stg.account_key, cur.account_key)',
+  },
+];
 
-  // 5. 使用者帳號變更明細
-  truncated = (await insertDetailQuery(db, `
-    INSERT INTO sync_changes (run_id, entity_type, change_type, entity_key, display_name, before_data, after_data)
-    SELECT $2::bigint, 'user', diff.change_type, diff.entity_key, diff.display_name, diff.before_data, diff.after_data
-    FROM (
-      SELECT
-        CASE
-          WHEN cur.account_key IS NULL THEN 'added'
-          WHEN stg.account_key IS NULL THEN 'removed'
-          ELSE 'updated'
-        END AS change_type,
-        COALESCE(stg.account_key, cur.account_key) AS entity_key,
-        COALESCE(stg.username, cur.username) AS display_name,
-        CASE WHEN cur.account_key IS NOT NULL THEN jsonb_build_object(
-          'account_key', cur.account_key, 'username', cur.username
-        ) END AS before_data,
-        CASE WHEN stg.account_key IS NOT NULL THEN jsonb_build_object(
-          'account_key', stg.account_key, 'username', stg.username
-        ) END AS after_data
-      FROM (SELECT account_key, username FROM users WHERE snapshot_id = $1) cur
-      FULL OUTER JOIN _stg_users stg ON stg.account_key = cur.account_key
-      WHERE cur.account_key IS NULL OR stg.account_key IS NULL
-         OR cur.username IS DISTINCT FROM stg.username
-      ORDER BY COALESCE(stg.account_key, cur.account_key)
-      LIMIT $3
-    ) diff
-  `, [snapshotId, runId, MAX_DETAILS_PER_ENTITY])) || truncated;
-
+async function capturePreMergeDetails(db: PoolClient, snapshotId: string, runId: string): Promise<boolean> {
+  let truncated = false;
+  for (const spec of PRE_MERGE_DIFF_SPECS) {
+    const res = await db.query(`
+      ${spec.cte ?? ''}
+      INSERT INTO sync_changes (run_id, entity_type, change_type, entity_key, display_name, before_data, after_data)
+      SELECT $2::bigint, '${spec.entityType}', diff.change_type, diff.entity_key, diff.display_name, diff.before_data, diff.after_data
+      FROM (
+        SELECT
+          CASE
+            WHEN cur.${spec.presenceCol} IS NULL THEN 'added'
+            WHEN stg.${spec.presenceCol} IS NULL THEN 'removed'
+            ELSE 'updated'
+          END AS change_type,
+          ${spec.entityKeyExpr} AS entity_key,
+          ${spec.displayNameExpr} AS display_name,
+          CASE WHEN cur.${spec.presenceCol} IS NOT NULL THEN ${jsonbObject('cur', spec.dataCols)} END AS before_data,
+          CASE WHEN stg.${spec.presenceCol} IS NOT NULL THEN ${jsonbObject('stg', spec.dataCols)} END AS after_data
+        FROM ${spec.curFrom}
+        FULL OUTER JOIN ${spec.stgFrom} ON ${spec.joinOn}
+        WHERE cur.${spec.presenceCol} IS NULL OR stg.${spec.presenceCol} IS NULL
+           OR ${distinctClause('cur', 'stg', spec.compareCols)}
+        ORDER BY ${spec.orderBy}
+        LIMIT $3
+      ) diff
+    `, [snapshotId, runId, MAX_DETAILS_PER_ENTITY]);
+    if ((res.rowCount ?? 0) >= MAX_DETAILS_PER_ENTITY) truncated = true;
+  }
   return truncated;
+}
+
+interface UpsertSpec {
+  readonly table: string;
+  readonly stgTable: string;
+  readonly keyCols: readonly string[];
+  readonly insertCols: readonly string[];
+  readonly updateCols: readonly string[];
+}
+
+async function upsertEntity(
+  db: PoolClient,
+  snapshotId: string,
+  spec: UpsertSpec,
+): Promise<{ added: number; updated: number }> {
+  const allCols = spec.insertCols.join(', ');
+  const conflictCols = ['snapshot_id', ...spec.keyCols].join(', ');
+  const setClauses = spec.updateCols.map(c => `${c} = EXCLUDED.${c}`).join(', ');
+  const { rows } = await db.query<{ added: number; updated: number }>(`
+    WITH upserted AS (
+      INSERT INTO ${spec.table} (snapshot_id, ${allCols})
+      SELECT $1, ${allCols} FROM ${spec.stgTable}
+      ON CONFLICT (${conflictCols}) DO UPDATE
+        SET ${setClauses}
+      WHERE ${distinctClause(spec.table, 'EXCLUDED', spec.updateCols)}
+      RETURNING (xmax = 0) AS inserted
+    )
+    SELECT count(*) FILTER (WHERE inserted)::int AS added,
+           count(*) FILTER (WHERE NOT inserted)::int AS updated
+    FROM upserted
+  `, [snapshotId]);
+  return rows[0] ?? { added: 0, updated: 0 };
+}
+
+async function deleteMissing(
+  db: PoolClient,
+  snapshotId: string,
+  isInitial: boolean,
+  table: string,
+  stgTable: string,
+  matchCols: readonly string[] | string,
+): Promise<number> {
+  if (isInitial) return 0;
+  const condition = typeof matchCols === 'string'
+    ? matchCols
+    : matchCols.map(c => `s.${c} = t.${c}`).join(' AND ');
+  const res = await db.query(`
+    DELETE FROM ${table} t
+    WHERE t.snapshot_id = $1
+      AND NOT EXISTS (SELECT 1 FROM ${stgTable} s WHERE ${condition})
+  `, [snapshotId]);
+  return res.rowCount ?? 0;
+}
+
+async function deleteKindChanged(
+  db: PoolClient,
+  snapshotId: string,
+  isInitial: boolean,
+  table: string,
+  stgTable: string,
+): Promise<number> {
+  if (isInitial) return 0;
+  const res = await db.query(`
+    DELETE FROM ${table} p
+    WHERE p.snapshot_id = $1
+      AND EXISTS (
+        SELECT 1 FROM ${stgTable} s
+        WHERE s.vm_id = p.vm_id AND s.sid = p.sid AND s.principal_kind <> p.principal_kind
+      )
+  `, [snapshotId]);
+  return res.rowCount ?? 0;
+}
+
+async function insertMissingEdges(
+  db: PoolClient,
+  snapshotId: string,
+  table: string,
+  stgTable: string,
+  cols: readonly string[],
+): Promise<number> {
+  const colList = cols.join(', ');
+  const stgCols = cols.map(c => `s.${c}`).join(', ');
+  const match = cols.map(c => `g.${c} = s.${c}`).join(' AND ');
+  const res = await db.query(`
+    INSERT INTO ${table} (snapshot_id, ${colList})
+    SELECT $1, ${stgCols}
+    FROM ${stgTable} s
+    WHERE NOT EXISTS (SELECT 1 FROM ${table} g WHERE g.snapshot_id = $1 AND ${match})
+    ON CONFLICT DO NOTHING
+  `, [snapshotId]);
+  return res.rowCount ?? 0;
+}
+
+const TARGET_NATURAL_MATCH =
+  "s.policy_id = t.policy_id AND COALESCE(s.target_end_server_id, '') = COALESCE(t.target_end_server_id, '') AND s.target_server_raw = t.target_server_raw";
+
+function sumEntity(counts: EntityChangeCounts): number {
+  return counts.added + counts.updated + counts.removed;
+}
+
+function sumEdge(counts: EdgeChangeCounts): number {
+  return counts.added + counts.removed;
 }
 
 export interface MergeResult {
@@ -347,89 +418,33 @@ export async function mergeStagedIntoLive(
 ): Promise<MergeResult> {
   await db.query('SET CONSTRAINTS uk_vms_snapshot_host DEFERRED');
 
-  let detailsTruncated = false;
-  if (!isInitial) {
-    // 保留合併前的有效授權集合供後續比對 grant 變更明細。
-    await db.query(`
-      CREATE TEMP TABLE _stg_prev_grants ON COMMIT DROP AS
-      SELECT policy_id, policy_name, vm_id, ps_computer_name, target_server_raw,
-             rdp_id, group_name, user_key, member_name, is_admin,
-             target_match_status, policy_match_status
-      FROM snapshot_grants
-      WHERE snapshot_id = $1 AND user_key IS NOT NULL
-    `, [snapshotId]);
-    detailsTruncated = await capturePreMergeDetails(db, snapshotId, runId);
-  }
+  const detailsTruncated = isInitial ? false : await capturePreMergeDetails(db, snapshotId, runId);
 
   // 預先統計存活 policy_targets 的實質更新數（避免步驟 3 暫時解除 VM FK 干擾計數）。
   const preUpdatedTargets = isInitial ? 0 : (await db.query<{ cnt: number }>(`
     SELECT count(*)::int AS cnt
     FROM policy_targets t
-    JOIN _stg_policy_targets s
-      ON t.policy_id = s.policy_id
-     AND COALESCE(t.target_end_server_id, '') = COALESCE(s.target_end_server_id, '')
-     AND t.target_server_raw = s.target_server_raw
+    JOIN _stg_policy_targets s ON ${TARGET_NATURAL_MATCH}
     WHERE t.snapshot_id = $1
-      AND (t.vm_id, t.target_server_key, t.target_match_status)
-          IS DISTINCT FROM
-          (s.vm_id, s.target_server_key, s.target_match_status)
+      AND ${distinctClause('t', 's', ['vm_id', 'target_server_key', 'target_match_status'])}
   `, [snapshotId])).rows[0]?.cnt ?? 0;
 
   // 1. Upsert users（先確保新帳號就位供所有子表 FK 參照）
-  const usersUpsert = (await db.query<{ added: number; updated: number }>(`
-    WITH upserted AS (
-      INSERT INTO users (snapshot_id, account_key, username)
-      SELECT $1, account_key, username FROM _stg_users
-      ON CONFLICT (snapshot_id, account_key) DO UPDATE
-        SET username = EXCLUDED.username
-      WHERE users.username IS DISTINCT FROM EXCLUDED.username
-      RETURNING (xmax = 0) AS inserted
-    )
-    SELECT count(*) FILTER (WHERE inserted)::int AS added,
-           count(*) FILTER (WHERE NOT inserted)::int AS updated
-    FROM upserted
-  `, [snapshotId])).rows[0] ?? { added: 0, updated: 0 };
+  const usersUpsert = await upsertEntity(db, snapshotId, {
+    table: 'users',
+    stgTable: '_stg_users',
+    keyCols: ['account_key'],
+    insertCols: ['account_key', 'username'],
+    updateCols: ['username'],
+  });
 
-  // 2. 刪除已移除的葉節點關聯（rdp_group_users、vm_admin_group_users、user_policies）
-  const rdpGroupRemoved = isInitial ? 0 : ((await db.query(`
-    DELETE FROM rdp_group_users g
-    WHERE g.snapshot_id = $1
-      AND NOT EXISTS (
-        SELECT 1 FROM _stg_rdp_group_users s
-        WHERE s.vm_id = g.vm_id AND s.group_sid = g.group_sid AND s.user_key = g.user_key
-      )
-  `, [snapshotId])).rowCount ?? 0);
-
-  const adminGroupRemoved = isInitial ? 0 : ((await db.query(`
-    DELETE FROM vm_admin_group_users g
-    WHERE g.snapshot_id = $1
-      AND NOT EXISTS (
-        SELECT 1 FROM _stg_vm_admin_group_users s
-        WHERE s.vm_id = g.vm_id AND s.group_sid = g.group_sid AND s.user_key = g.user_key
-      )
-  `, [snapshotId])).rowCount ?? 0);
-
-  const userPoliciesRemoved = isInitial ? 0 : ((await db.query(`
-    DELETE FROM user_policies up
-    WHERE up.snapshot_id = $1
-      AND NOT EXISTS (
-        SELECT 1 FROM _stg_user_policies s
-        WHERE s.user_key = up.user_key AND s.policy_id = up.policy_id
-      )
-  `, [snapshotId])).rowCount ?? 0);
+  // 2. 刪除已移除的葉節點關聯
+  const rdpGroupRemoved = await deleteMissing(db, snapshotId, isInitial, 'rdp_group_users', '_stg_rdp_group_users', ['vm_id', 'group_sid', 'user_key']);
+  const adminGroupRemoved = await deleteMissing(db, snapshotId, isInitial, 'vm_admin_group_users', '_stg_vm_admin_group_users', ['vm_id', 'group_sid', 'user_key']);
+  const userPoliciesRemoved = await deleteMissing(db, snapshotId, isInitial, 'user_policies', '_stg_user_policies', ['user_key', 'policy_id']);
 
   // 3. 刪除已移除的 policy_targets，並將指向即將移除 VM 的存活目標先設為 orphan 釋放 FK
-  const targetsRemoved = isInitial ? 0 : ((await db.query(`
-    DELETE FROM policy_targets t
-    WHERE t.snapshot_id = $1
-      AND NOT EXISTS (
-        SELECT 1 FROM _stg_policy_targets s
-        WHERE s.policy_id = t.policy_id
-          AND COALESCE(s.target_end_server_id, '') = COALESCE(t.target_end_server_id, '')
-          AND s.target_server_raw = t.target_server_raw
-      )
-  `, [snapshotId])).rowCount ?? 0);
-
+  const targetsRemoved = await deleteMissing(db, snapshotId, isInitial, 'policy_targets', '_stg_policy_targets', TARGET_NATURAL_MATCH);
   if (!isInitial) {
     await db.query(`
       UPDATE policy_targets t
@@ -440,89 +455,31 @@ export async function mergeStagedIntoLive(
     `, [snapshotId]);
   }
 
-  // 4. 刪除已移除（或 principal_kind 變更須重建）的 rdp_principals 與 vm_admin_principals
-  const rdpPrincipalsRemoved = isInitial ? 0 : ((await db.query(`
-    DELETE FROM rdp_principals p
-    WHERE p.snapshot_id = $1
-      AND NOT EXISTS (SELECT 1 FROM _stg_rdp_principals s WHERE s.vm_id = p.vm_id AND s.sid = p.sid)
-  `, [snapshotId])).rowCount ?? 0);
-
-  const rdpPrincipalsKindChanged = isInitial ? 0 : ((await db.query(`
-    DELETE FROM rdp_principals p
-    WHERE p.snapshot_id = $1
-      AND EXISTS (
-        SELECT 1 FROM _stg_rdp_principals s
-        WHERE s.vm_id = p.vm_id AND s.sid = p.sid AND s.principal_kind <> p.principal_kind
-      )
-  `, [snapshotId])).rowCount ?? 0);
-
-  const adminPrincipalsRemoved = isInitial ? 0 : ((await db.query(`
-    DELETE FROM vm_admin_principals p
-    WHERE p.snapshot_id = $1
-      AND NOT EXISTS (SELECT 1 FROM _stg_vm_admin_principals s WHERE s.vm_id = p.vm_id AND s.sid = p.sid)
-  `, [snapshotId])).rowCount ?? 0);
-
-  const adminPrincipalsKindChanged = isInitial ? 0 : ((await db.query(`
-    DELETE FROM vm_admin_principals p
-    WHERE p.snapshot_id = $1
-      AND EXISTS (
-        SELECT 1 FROM _stg_vm_admin_principals s
-        WHERE s.vm_id = p.vm_id AND s.sid = p.sid AND s.principal_kind <> p.principal_kind
-      )
-  `, [snapshotId])).rowCount ?? 0);
+  // 4. 刪除已移除或 principal_kind 變更須重建的 principals
+  const rdpPrincipalsRemoved = await deleteMissing(db, snapshotId, isInitial, 'rdp_principals', '_stg_rdp_principals', ['vm_id', 'sid']);
+  const rdpPrincipalsKindChanged = await deleteKindChanged(db, snapshotId, isInitial, 'rdp_principals', '_stg_rdp_principals');
+  const adminPrincipalsRemoved = await deleteMissing(db, snapshotId, isInitial, 'vm_admin_principals', '_stg_vm_admin_principals', ['vm_id', 'sid']);
+  const adminPrincipalsKindChanged = await deleteKindChanged(db, snapshotId, isInitial, 'vm_admin_principals', '_stg_vm_admin_principals');
 
   // 5. 刪除已移除的 policies 與 vms
-  const policiesRemoved = isInitial ? 0 : ((await db.query(`
-    DELETE FROM policies p
-    WHERE p.snapshot_id = $1
-      AND NOT EXISTS (SELECT 1 FROM _stg_policies s WHERE s.policy_id = p.policy_id)
-  `, [snapshotId])).rowCount ?? 0);
-
-  const vmsRemoved = isInitial ? 0 : ((await db.query(`
-    DELETE FROM vms v
-    WHERE v.snapshot_id = $1
-      AND NOT EXISTS (SELECT 1 FROM _stg_vms s WHERE s.vm_id = v.vm_id)
-  `, [snapshotId])).rowCount ?? 0);
+  const policiesRemoved = await deleteMissing(db, snapshotId, isInitial, 'policies', '_stg_policies', ['policy_id']);
+  const vmsRemoved = await deleteMissing(db, snapshotId, isInitial, 'vms', '_stg_vms', ['vm_id']);
 
   // 6. Upsert vms 與 policies（僅更新有實質差異的列）
-  const vmsUpsert = (await db.query<{ added: number; updated: number }>(`
-    WITH upserted AS (
-      INSERT INTO vms (snapshot_id, vm_id, hostname, host_key, scan_status, issues, admin_scan_complete)
-      SELECT $1, vm_id, hostname, host_key, scan_status, issues, admin_scan_complete FROM _stg_vms
-      ON CONFLICT (snapshot_id, vm_id) DO UPDATE
-        SET hostname = EXCLUDED.hostname,
-            host_key = EXCLUDED.host_key,
-            scan_status = EXCLUDED.scan_status,
-            issues = EXCLUDED.issues,
-            admin_scan_complete = EXCLUDED.admin_scan_complete
-      WHERE (vms.hostname, vms.host_key, vms.scan_status, vms.issues, vms.admin_scan_complete)
-         IS DISTINCT FROM
-            (EXCLUDED.hostname, EXCLUDED.host_key, EXCLUDED.scan_status, EXCLUDED.issues, EXCLUDED.admin_scan_complete)
-      RETURNING (xmax = 0) AS inserted
-    )
-    SELECT count(*) FILTER (WHERE inserted)::int AS added,
-           count(*) FILTER (WHERE NOT inserted)::int AS updated
-    FROM upserted
-  `, [snapshotId])).rows[0] ?? { added: 0, updated: 0 };
-
-  const policiesUpsert = (await db.query<{ added: number; updated: number }>(`
-    WITH upserted AS (
-      INSERT INTO policies (snapshot_id, policy_id, policy_name, role_id, role_name, policy_status)
-      SELECT $1, policy_id, policy_name, role_id, role_name, policy_status FROM _stg_policies
-      ON CONFLICT (snapshot_id, policy_id) DO UPDATE
-        SET policy_name = EXCLUDED.policy_name,
-            role_id = EXCLUDED.role_id,
-            role_name = EXCLUDED.role_name,
-            policy_status = EXCLUDED.policy_status
-      WHERE (policies.policy_name, policies.role_id, policies.role_name, policies.policy_status)
-         IS DISTINCT FROM
-            (EXCLUDED.policy_name, EXCLUDED.role_id, EXCLUDED.role_name, EXCLUDED.policy_status)
-      RETURNING (xmax = 0) AS inserted
-    )
-    SELECT count(*) FILTER (WHERE inserted)::int AS added,
-           count(*) FILTER (WHERE NOT inserted)::int AS updated
-    FROM upserted
-  `, [snapshotId])).rows[0] ?? { added: 0, updated: 0 };
+  const vmsUpsert = await upsertEntity(db, snapshotId, {
+    table: 'vms',
+    stgTable: '_stg_vms',
+    keyCols: ['vm_id'],
+    insertCols: ['vm_id', 'hostname', 'host_key', 'scan_status', 'issues', 'admin_scan_complete'],
+    updateCols: ['hostname', 'host_key', 'scan_status', 'issues', 'admin_scan_complete'],
+  });
+  const policiesUpsert = await upsertEntity(db, snapshotId, {
+    table: 'policies',
+    stgTable: '_stg_policies',
+    keyCols: ['policy_id'],
+    insertCols: ['policy_id', 'policy_name', 'role_id', 'role_name', 'policy_status'],
+    updateCols: ['policy_name', 'role_id', 'role_name', 'policy_status'],
+  });
 
   // 7. Upsert policy_targets（先更新有變更的存活目標，再補入新目標）
   if (!isInitial) {
@@ -533,105 +490,45 @@ export async function mergeStagedIntoLive(
           target_match_status = s.target_match_status
       FROM _stg_policy_targets s
       WHERE t.snapshot_id = $1
-        AND t.policy_id = s.policy_id
-        AND COALESCE(t.target_end_server_id, '') = COALESCE(s.target_end_server_id, '')
-        AND t.target_server_raw = s.target_server_raw
-        AND (t.vm_id, t.target_server_key, t.target_match_status)
-            IS DISTINCT FROM
-            (s.vm_id, s.target_server_key, s.target_match_status)
+        AND ${TARGET_NATURAL_MATCH}
+        AND ${distinctClause('t', 's', ['vm_id', 'target_server_key', 'target_match_status'])}
     `, [snapshotId]);
   }
-
   const targetsAdded = (await db.query(`
     INSERT INTO policy_targets (snapshot_id, policy_id, vm_id, target_end_server_id, target_server_raw, target_server_key, target_match_status)
     SELECT $1, s.policy_id, s.vm_id, s.target_end_server_id, s.target_server_raw, s.target_server_key, s.target_match_status
     FROM _stg_policy_targets s
     WHERE NOT EXISTS (
       SELECT 1 FROM policy_targets t
-      WHERE t.snapshot_id = $1
-        AND t.policy_id = s.policy_id
-        AND COALESCE(t.target_end_server_id, '') = COALESCE(s.target_end_server_id, '')
-        AND t.target_server_raw = s.target_server_raw
+      WHERE t.snapshot_id = $1 AND ${TARGET_NATURAL_MATCH}
     )
   `, [snapshotId])).rowCount ?? 0;
 
   // 8. Upsert rdp_principals 與 vm_admin_principals
-  const rdpPrincipalsUpsert = (await db.query<{ added: number; updated: number }>(`
-    WITH upserted AS (
-      INSERT INTO rdp_principals (snapshot_id, vm_id, sid, principal_name, principal_kind, user_key, principal_source)
-      SELECT $1, vm_id, sid, principal_name, principal_kind, user_key, principal_source FROM _stg_rdp_principals
-      ON CONFLICT (snapshot_id, vm_id, sid) DO UPDATE
-        SET principal_name = EXCLUDED.principal_name,
-            user_key = EXCLUDED.user_key,
-            principal_source = EXCLUDED.principal_source
-      WHERE (rdp_principals.principal_name, rdp_principals.user_key, rdp_principals.principal_source)
-         IS DISTINCT FROM
-            (EXCLUDED.principal_name, EXCLUDED.user_key, EXCLUDED.principal_source)
-      RETURNING (xmax = 0) AS inserted
-    )
-    SELECT count(*) FILTER (WHERE inserted)::int AS added,
-           count(*) FILTER (WHERE NOT inserted)::int AS updated
-    FROM upserted
-  `, [snapshotId])).rows[0] ?? { added: 0, updated: 0 };
+  const principalCols = ['vm_id', 'sid', 'principal_name', 'principal_kind', 'user_key', 'principal_source'] as const;
+  const principalUpdateCols = ['principal_name', 'user_key', 'principal_source'] as const;
+  const rdpPrincipalsUpsert = await upsertEntity(db, snapshotId, {
+    table: 'rdp_principals',
+    stgTable: '_stg_rdp_principals',
+    keyCols: ['vm_id', 'sid'],
+    insertCols: principalCols,
+    updateCols: principalUpdateCols,
+  });
+  const adminPrincipalsUpsert = await upsertEntity(db, snapshotId, {
+    table: 'vm_admin_principals',
+    stgTable: '_stg_vm_admin_principals',
+    keyCols: ['vm_id', 'sid'],
+    insertCols: principalCols,
+    updateCols: principalUpdateCols,
+  });
 
-  const adminPrincipalsUpsert = (await db.query<{ added: number; updated: number }>(`
-    WITH upserted AS (
-      INSERT INTO vm_admin_principals (snapshot_id, vm_id, sid, principal_name, principal_kind, user_key, principal_source)
-      SELECT $1, vm_id, sid, principal_name, principal_kind, user_key, principal_source FROM _stg_vm_admin_principals
-      ON CONFLICT (snapshot_id, vm_id, sid) DO UPDATE
-        SET principal_name = EXCLUDED.principal_name,
-            user_key = EXCLUDED.user_key,
-            principal_source = EXCLUDED.principal_source
-      WHERE (vm_admin_principals.principal_name, vm_admin_principals.user_key, vm_admin_principals.principal_source)
-         IS DISTINCT FROM
-            (EXCLUDED.principal_name, EXCLUDED.user_key, EXCLUDED.principal_source)
-      RETURNING (xmax = 0) AS inserted
-    )
-    SELECT count(*) FILTER (WHERE inserted)::int AS added,
-           count(*) FILTER (WHERE NOT inserted)::int AS updated
-    FROM upserted
-  `, [snapshotId])).rows[0] ?? { added: 0, updated: 0 };
-
-  // 9. 插入新增的葉節點關聯（僅寫入差異列，rdp_principals.member_count 觸發器僅針對差異量增量更新）
-  const rdpGroupAdded = (await db.query(`
-    INSERT INTO rdp_group_users (snapshot_id, vm_id, group_sid, user_key)
-    SELECT $1, s.vm_id, s.group_sid, s.user_key
-    FROM _stg_rdp_group_users s
-    WHERE NOT EXISTS (
-      SELECT 1 FROM rdp_group_users g
-      WHERE g.snapshot_id = $1 AND g.vm_id = s.vm_id AND g.group_sid = s.group_sid AND g.user_key = s.user_key
-    )
-    ON CONFLICT DO NOTHING
-  `, [snapshotId])).rowCount ?? 0;
-
-  const adminGroupAdded = (await db.query(`
-    INSERT INTO vm_admin_group_users (snapshot_id, vm_id, group_sid, user_key)
-    SELECT $1, s.vm_id, s.group_sid, s.user_key
-    FROM _stg_vm_admin_group_users s
-    WHERE NOT EXISTS (
-      SELECT 1 FROM vm_admin_group_users g
-      WHERE g.snapshot_id = $1 AND g.vm_id = s.vm_id AND g.group_sid = s.group_sid AND g.user_key = s.user_key
-    )
-    ON CONFLICT DO NOTHING
-  `, [snapshotId])).rowCount ?? 0;
-
-  const userPoliciesAdded = (await db.query(`
-    INSERT INTO user_policies (snapshot_id, user_key, policy_id)
-    SELECT $1, s.user_key, s.policy_id
-    FROM _stg_user_policies s
-    WHERE NOT EXISTS (
-      SELECT 1 FROM user_policies up
-      WHERE up.snapshot_id = $1 AND up.user_key = s.user_key AND up.policy_id = s.policy_id
-    )
-    ON CONFLICT DO NOTHING
-  `, [snapshotId])).rowCount ?? 0;
+  // 9. 插入新增的葉節點關聯（僅寫入差異列，member_count 觸發器僅針對差異量增量更新）
+  const rdpGroupAdded = await insertMissingEdges(db, snapshotId, 'rdp_group_users', '_stg_rdp_group_users', ['vm_id', 'group_sid', 'user_key']);
+  const adminGroupAdded = await insertMissingEdges(db, snapshotId, 'vm_admin_group_users', '_stg_vm_admin_group_users', ['vm_id', 'group_sid', 'user_key']);
+  const userPoliciesAdded = await insertMissingEdges(db, snapshotId, 'user_policies', '_stg_user_policies', ['user_key', 'policy_id']);
 
   // 10. 清除不再存在的 users（全部子表參照均已移除）
-  const usersRemoved = isInitial ? 0 : ((await db.query(`
-    DELETE FROM users u
-    WHERE u.snapshot_id = $1
-      AND NOT EXISTS (SELECT 1 FROM _stg_users s WHERE s.account_key = u.account_key)
-  `, [snapshotId])).rowCount ?? 0);
+  const usersRemoved = await deleteMissing(db, snapshotId, isInitial, 'users', '_stg_users', ['account_key']);
 
   const vmsCounts: EntityChangeCounts = { added: vmsUpsert.added, updated: vmsUpsert.updated, removed: vmsRemoved };
   const usersCounts: EntityChangeCounts = { added: usersUpsert.added, updated: usersUpsert.updated, removed: usersRemoved };
@@ -681,7 +578,16 @@ export async function mergeStagedIntoLive(
   return { summary, totalEvidenceChanges, detailsTruncated };
 }
 
-/** 於 materialize_snapshot_grants 完成後比對有效授權交集（Policy ∩ VM ∩ Windows RDP）的增刪改並寫入 sync_changes。 */
+const GRANT_DATA_COLS = [
+  'policy_name', 'ps_computer_name', 'group_name', 'member_name', 'user_key',
+  'is_admin', 'target_match_status', 'policy_match_status',
+] as const;
+const GRANT_COMPARE_COLS = [
+  'policy_name', 'ps_computer_name', 'group_name', 'member_name',
+  'is_admin', 'target_match_status', 'policy_match_status',
+] as const;
+
+/** 於 materialize_snapshot_grants 完成後單次掃描比對有效授權交集（Policy ∩ VM ∩ Windows RDP）並寫入 sync_changes。 */
 export async function recordGrantChanges(
   db: PoolClient,
   snapshotId: string,
@@ -694,125 +600,75 @@ export async function recordGrantChanges(
       'SELECT count(*)::int AS cnt FROM snapshot_grants WHERE snapshot_id = $1 AND user_key IS NOT NULL',
       [snapshotId],
     )).rows[0]?.cnt ?? 0;
-    return {
-      ...summary,
-      grants: { added, updated: 0, removed: 0 },
-    };
+    return { ...summary, grants: { added, updated: 0, removed: 0 } };
   }
 
-  const counts = (await db.query<{ added: number; updated: number; removed: number }>(`
+  const row = (await db.query<{ added: number; updated: number; removed: number; inserted_count: number }>(`
     WITH cur_g AS (
       SELECT policy_id, policy_name, vm_id, ps_computer_name, target_server_raw,
              rdp_id, group_name, user_key, member_name, is_admin,
              target_match_status, policy_match_status
       FROM snapshot_grants
       WHERE snapshot_id = $1 AND user_key IS NOT NULL
+    ),
+    diff AS (
+      SELECT
+        CASE
+          WHEN prev.user_key IS NULL THEN 'added'
+          WHEN cur.user_key IS NULL THEN 'removed'
+          ELSE 'updated'
+        END AS change_type,
+        COALESCE(cur.policy_id, prev.policy_id) || '::' ||
+          COALESCE(cur.vm_id, prev.vm_id, '') || '::' ||
+          COALESCE(cur.rdp_id, prev.rdp_id, '') || '::' ||
+          COALESCE(cur.user_key, prev.user_key) AS entity_key,
+        COALESCE(cur.member_name, prev.member_name, COALESCE(cur.user_key, prev.user_key)) || ' @ ' ||
+          COALESCE(cur.ps_computer_name, prev.ps_computer_name, cur.target_server_raw, prev.target_server_raw, '') ||
+          ' (' || COALESCE(cur.policy_name, prev.policy_name) || ')' AS display_name,
+        CASE WHEN prev.user_key IS NOT NULL THEN ${jsonbObject('prev', GRANT_DATA_COLS)} END AS before_data,
+        CASE WHEN cur.user_key IS NOT NULL THEN ${jsonbObject('cur', GRANT_DATA_COLS)} END AS after_data,
+        COALESCE(cur.user_key, prev.user_key) AS sort_user,
+        COALESCE(cur.ps_computer_name, prev.ps_computer_name, '') AS sort_host,
+        COALESCE(cur.policy_name, prev.policy_name) AS sort_policy
+      FROM _stg_prev_grants prev
+      FULL OUTER JOIN cur_g cur
+        ON cur.policy_id = prev.policy_id
+       AND COALESCE(cur.vm_id, '') = COALESCE(prev.vm_id, '')
+       AND COALESCE(cur.rdp_id, '') = COALESCE(prev.rdp_id, '')
+       AND cur.user_key = prev.user_key
+      WHERE prev.user_key IS NULL OR cur.user_key IS NULL
+         OR ${distinctClause('prev', 'cur', GRANT_COMPARE_COLS)}
+    ),
+    inserted AS (
+      INSERT INTO sync_changes (run_id, entity_type, change_type, entity_key, display_name, before_data, after_data)
+      SELECT $2::bigint, 'grant', change_type, entity_key, display_name, before_data, after_data
+      FROM diff
+      ORDER BY sort_user, sort_host, sort_policy
+      LIMIT $3
+      RETURNING 1
     )
     SELECT
-      count(*) FILTER (WHERE prev.user_key IS NULL)::int AS added,
-      count(*) FILTER (WHERE cur.user_key IS NULL)::int AS removed,
-      count(*) FILTER (
-        WHERE prev.user_key IS NOT NULL AND cur.user_key IS NOT NULL
-          AND (prev.policy_name, prev.ps_computer_name, prev.group_name, prev.member_name,
-               prev.is_admin, prev.target_match_status, prev.policy_match_status)
-              IS DISTINCT FROM
-              (cur.policy_name, cur.ps_computer_name, cur.group_name, cur.member_name,
-               cur.is_admin, cur.target_match_status, cur.policy_match_status)
-      )::int AS updated
-    FROM _stg_prev_grants prev
-    FULL OUTER JOIN cur_g cur
-      ON cur.policy_id = prev.policy_id
-     AND COALESCE(cur.vm_id, '') = COALESCE(prev.vm_id, '')
-     AND COALESCE(cur.rdp_id, '') = COALESCE(prev.rdp_id, '')
-     AND cur.user_key = prev.user_key
-  `, [snapshotId])).rows[0] ?? { added: 0, updated: 0, removed: 0 };
+      count(*) FILTER (WHERE change_type = 'added')::int AS added,
+      count(*) FILTER (WHERE change_type = 'updated')::int AS updated,
+      count(*) FILTER (WHERE change_type = 'removed')::int AS removed,
+      (SELECT count(*)::int FROM inserted) AS inserted_count
+    FROM diff
+  `, [snapshotId, runId, MAX_DETAILS_PER_ENTITY])).rows[0] ?? { added: 0, updated: 0, removed: 0, inserted_count: 0 };
 
-  const grantChanges = counts.added + counts.updated + counts.removed;
-  let truncated = Boolean(summary.details_truncated);
-  if (grantChanges > 0) {
-    truncated = (await insertDetailQuery(db, `
-      WITH cur_g AS (
-        SELECT policy_id, policy_name, vm_id, ps_computer_name, target_server_raw,
-               rdp_id, group_name, user_key, member_name, is_admin,
-               target_match_status, policy_match_status
-        FROM snapshot_grants
-        WHERE snapshot_id = $1 AND user_key IS NOT NULL
-      )
-      INSERT INTO sync_changes (run_id, entity_type, change_type, entity_key, display_name, before_data, after_data)
-      SELECT $2::bigint, 'grant', diff.change_type, diff.entity_key, diff.display_name, diff.before_data, diff.after_data
-      FROM (
-        SELECT
-          CASE
-            WHEN prev.user_key IS NULL THEN 'added'
-            WHEN cur.user_key IS NULL THEN 'removed'
-            ELSE 'updated'
-          END AS change_type,
-          COALESCE(cur.policy_id, prev.policy_id) || '::' ||
-            COALESCE(cur.vm_id, prev.vm_id, '') || '::' ||
-            COALESCE(cur.rdp_id, prev.rdp_id, '') || '::' ||
-            COALESCE(cur.user_key, prev.user_key) AS entity_key,
-          COALESCE(cur.member_name, prev.member_name, COALESCE(cur.user_key, prev.user_key)) || ' @ ' ||
-            COALESCE(cur.ps_computer_name, prev.ps_computer_name, cur.target_server_raw, prev.target_server_raw, '') ||
-            ' (' || COALESCE(cur.policy_name, prev.policy_name) || ')' AS display_name,
-          CASE WHEN prev.user_key IS NOT NULL THEN jsonb_build_object(
-            'policy_name', prev.policy_name, 'ps_computer_name', prev.ps_computer_name,
-            'group_name', prev.group_name, 'member_name', prev.member_name, 'user_key', prev.user_key,
-            'is_admin', prev.is_admin, 'target_match_status', prev.target_match_status,
-            'policy_match_status', prev.policy_match_status
-          ) END AS before_data,
-          CASE WHEN cur.user_key IS NOT NULL THEN jsonb_build_object(
-            'policy_name', cur.policy_name, 'ps_computer_name', cur.ps_computer_name,
-            'group_name', cur.group_name, 'member_name', cur.member_name, 'user_key', cur.user_key,
-            'is_admin', cur.is_admin, 'target_match_status', cur.target_match_status,
-            'policy_match_status', cur.policy_match_status
-          ) END AS after_data
-        FROM _stg_prev_grants prev
-        FULL OUTER JOIN cur_g cur
-          ON cur.policy_id = prev.policy_id
-         AND COALESCE(cur.vm_id, '') = COALESCE(prev.vm_id, '')
-         AND COALESCE(cur.rdp_id, '') = COALESCE(prev.rdp_id, '')
-         AND cur.user_key = prev.user_key
-        WHERE prev.user_key IS NULL OR cur.user_key IS NULL
-           OR (prev.policy_name, prev.ps_computer_name, prev.group_name, prev.member_name,
-               prev.is_admin, prev.target_match_status, prev.policy_match_status)
-              IS DISTINCT FROM
-              (cur.policy_name, cur.ps_computer_name, cur.group_name, cur.member_name,
-               cur.is_admin, cur.target_match_status, cur.policy_match_status)
-        ORDER BY COALESCE(cur.user_key, prev.user_key), COALESCE(cur.ps_computer_name, prev.ps_computer_name, ''),
-                 COALESCE(cur.policy_name, prev.policy_name)
-        LIMIT $3
-      ) diff
-    `, [snapshotId, runId, MAX_DETAILS_PER_ENTITY])) || truncated;
-  }
-
+  const truncated = Boolean(summary.details_truncated) || row.inserted_count >= MAX_DETAILS_PER_ENTITY;
   return {
     ...summary,
     ...(truncated ? { details_truncated: true } : {}),
-    grants: counts,
+    grants: { added: row.added, updated: row.updated, removed: row.removed },
   };
-}
-
-type SyncRunDbRow = Omit<SyncRunRow, 'started_at' | 'finished_at' | 'scheduled_for'> & {
-  scheduled_for: Date | string | null;
-  started_at: Date | string;
-  finished_at: Date | string | null;
-};
-
-type SyncChangeDbRow = Omit<SyncChangeRecord, 'created_at'> & {
-  created_at: Date | string;
-};
-
-function toIso(value: Date | string | null): string | null {
-  if (value == null) return null;
-  return value instanceof Date ? value.toISOString() : value;
 }
 
 export function serializeSyncRun(row: SyncRunDbRow): SyncRunRow {
   return {
     ...row,
-    scheduled_for: toIso(row.scheduled_for),
-    started_at: toIso(row.started_at) ?? '',
-    finished_at: toIso(row.finished_at),
+    scheduled_for: toIsoString(row.scheduled_for),
+    started_at: toIsoString(row.started_at) ?? '',
+    finished_at: toIsoString(row.finished_at),
     change_summary: row.change_summary && typeof row.change_summary === 'object'
       ? { ...row.change_summary, total_changes: row.change_summary.total_changes ?? 0 }
       : { total_changes: 0 },
@@ -830,15 +686,8 @@ export interface SyncChangesQuery {
 /** 查詢指定同步紀錄（預設最近一次已發布同步）之結構化變更明細，支援實體／變更類型篩選與分頁。 */
 export async function querySyncChanges(db: QueryClient, query: SyncChangesQuery): Promise<SyncChangesResponse> {
   const runResult = query.runId
-    ? await db.query<SyncRunDbRow>(
-      `SELECT id, snapshot_id, scheduled_for, started_at, finished_at, status, revision, diagnostics, change_summary
-       FROM sync_runs WHERE id = $1`,
-      [query.runId],
-    )
-    : await db.query<SyncRunDbRow>(
-      `SELECT id, snapshot_id, scheduled_for, started_at, finished_at, status, revision, diagnostics, change_summary
-       FROM sync_runs WHERE status IN ('SUCCESS', 'PARTIAL') ORDER BY id DESC LIMIT 1`,
-    );
+    ? await db.query<SyncRunDbRow>(`SELECT ${SYNC_RUN_COLUMNS} FROM sync_runs WHERE id = $1`, [query.runId])
+    : await db.query<SyncRunDbRow>(`SELECT ${SYNC_RUN_COLUMNS} FROM sync_runs WHERE status IN ('SUCCESS', 'PARTIAL') ORDER BY id DESC LIMIT 1`);
 
   const runRow = runResult.rows[0];
   if (!runRow) {
@@ -867,7 +716,7 @@ export async function querySyncChanges(db: QueryClient, query: SyncChangesQuery)
     run: serializeSyncRun(runRow),
     rows: rowsRes.rows.map(row => ({
       ...row,
-      created_at: toIso(row.created_at) ?? '',
+      created_at: toIsoString(row.created_at) ?? '',
     })),
     total,
     page: query.page,

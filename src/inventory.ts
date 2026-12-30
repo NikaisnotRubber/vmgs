@@ -1,4 +1,5 @@
 import type { InventoryRow, JobLimit, JobLimitsResponse, VmCapacity, VmJob } from './api-contract.ts';
+import { isGrantsMaterialized, LIVE_SNAPSHOT_ID_SQL, UNMATERIALIZED_GRANTS_FROM_SQL } from './db.ts';
 import type { QueryClient } from './db.ts';
 import { InvalidRequest, JOB_CODE } from './schemas.ts';
 
@@ -61,9 +62,7 @@ export async function jobLimits(db: QueryClient): Promise<JobLimitsResponse> {
     readLimits(db),
     db.query<{ policy_name: string }>(`
       SELECT DISTINCT p.policy_name FROM policies p JOIN policy_targets t USING (snapshot_id, policy_id)
-      WHERE t.vm_id IS NOT NULL AND p.snapshot_id = (
-        SELECT id FROM snapshots WHERE status IN ('SUCCESS','PARTIAL') ORDER BY id DESC LIMIT 1
-      )`),
+      WHERE t.vm_id IS NOT NULL AND p.snapshot_id = (${LIVE_SNAPSHOT_ID_SQL})`),
   ]);
   const jobs = new Set(limits.keys());
   for (const { policy_name } of rows) {
@@ -93,28 +92,15 @@ type InventoryEvidence = Omit<InventoryRow, 'capacity' | 'similarity'> & {
 
 /** 授權交集先依 VM 和帳號去重，只與指定主機比對，避免展開所有主機配對。已物化快照直接讀取 snapshot_grants。 */
 export async function serverInventory(db: QueryClient, snapshot: string, focus: string | null) {
-  const [limits, snapMeta] = await Promise.all([
+  const [limits, materialized] = await Promise.all([
     readLimits(db),
-    db.query<{ grants_materialized: boolean }>('SELECT grants_materialized FROM snapshots WHERE id=$1', [snapshot]),
+    isGrantsMaterialized(db, snapshot),
   ]);
-  const grantedCte = snapMeta.rows[0]?.grants_materialized
+  const grantedCte = materialized
     ? `SELECT DISTINCT vm_id, user_key
        FROM snapshot_grants
        WHERE snapshot_id=$1 AND vm_id IS NOT NULL AND user_key IS NOT NULL`
-    : `SELECT DISTINCT t.vm_id, up.user_key
-       FROM policy_targets t
-       JOIN user_policies up ON (up.snapshot_id, up.policy_id) = (t.snapshot_id, t.policy_id)
-       WHERE t.snapshot_id=$1 AND t.vm_id IS NOT NULL
-         AND (
-           EXISTS (
-             SELECT 1 FROM rdp_principals rp
-             WHERE rp.snapshot_id=$1 AND rp.vm_id=t.vm_id AND rp.user_key=up.user_key
-           )
-           OR EXISTS (
-             SELECT 1 FROM rdp_group_users g
-             WHERE g.snapshot_id=$1 AND g.vm_id=t.vm_id AND g.user_key=up.user_key
-           )
-         )`;
+    : `SELECT DISTINCT t.vm_id, up.user_key ${UNMATERIALIZED_GRANTS_FROM_SQL}`;
   const { rows } = await db.query<InventoryEvidence>(`
       WITH granted AS (
         ${grantedCte}

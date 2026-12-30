@@ -107,6 +107,39 @@ export async function withAdvisoryLock<T>(
   }
 }
 
+export const ADVISORY_LOCKS = {
+  MIGRATE: [154213, 1],
+  SNAPSHOT: [154213, 2],
+  SDP_EDIT: [154213, 3],
+  LOA_REINSTATE: [154213, 4],
+  LOA_DEACTIVATE: [154213, 5],
+} as const;
+
+export const LIVE_SNAPSHOT_ID_SQL =
+  "SELECT id FROM snapshots WHERE status IN ('SUCCESS', 'PARTIAL') ORDER BY is_live DESC, id DESC LIMIT 1";
+
+/** 未物化快照的 Policy ∩ VM ∩ Windows RDP 交集來源片段（$1 為 snapshot_id）。 */
+export const UNMATERIALIZED_GRANTS_FROM_SQL = `FROM policy_targets t
+JOIN user_policies up ON (up.snapshot_id, up.policy_id) = (t.snapshot_id, t.policy_id)
+WHERE t.snapshot_id=$1 AND t.vm_id IS NOT NULL
+  AND (
+    EXISTS (SELECT 1 FROM rdp_principals rp WHERE rp.snapshot_id=$1 AND rp.vm_id=t.vm_id AND rp.user_key=up.user_key)
+    OR EXISTS (SELECT 1 FROM rdp_group_users g WHERE g.snapshot_id=$1 AND g.vm_id=t.vm_id AND g.user_key=up.user_key)
+  )`;
+
+export async function isGrantsMaterialized(db: QueryClient, snapshotId: string): Promise<boolean> {
+  const res = await db.query<{ grants_materialized: boolean }>(
+    'SELECT grants_materialized FROM snapshots WHERE id=$1',
+    [snapshotId],
+  );
+  return Boolean(res.rows[0]?.grants_materialized);
+}
+
+export function toIsoString(value: Date | string | null): string | null {
+  if (value == null) return null;
+  return value instanceof Date ? value.toISOString() : value;
+}
+
 const MIGRATIONS = [
   { version: 1, file: '../db/001_initial.sql' },
   { version: 2, file: '../db/002_explorer_users_sdp.sql' },
@@ -151,14 +184,14 @@ async function provisionReadOnlyRole(
 }
 
 export async function migrate(pool: Pool, sqlPassword?: string, integrationPassword?: string, normalization?: { domain: string; dnsSuffix: string }) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query('SELECT pg_advisory_xact_lock(154213, 1)');
+  await withTransaction(pool, async client => {
     await client.query('CREATE SCHEMA IF NOT EXISTS ddp');
     await client.query('CREATE TABLE IF NOT EXISTS ddp.schema_migrations (version INTEGER PRIMARY KEY)');
+    const applied = new Set(
+      (await client.query<{ version: number }>('SELECT version FROM ddp.schema_migrations')).rows.map(r => r.version),
+    );
     for (const migration of MIGRATIONS) {
-      if ((await client.query('SELECT 1 FROM ddp.schema_migrations WHERE version = $1', [migration.version])).rowCount) continue;
+      if (applied.has(migration.version)) continue;
       await client.query(await readFile(new URL(migration.file, import.meta.url), 'utf8'));
       if (migration.version === 3 && normalization) {
         await client.query(`UPDATE snapshots SET diagnostics=diagnostics || jsonb_build_object('normalization',$1::jsonb)`, [JSON.stringify(normalization)]);
@@ -171,18 +204,5 @@ export async function migrate(pool: Pool, sqlPassword?: string, integrationPassw
     if (sqlPassword) {
       await provisionReadOnlyRole(client, 'ddp_sql_reader', sqlPassword, SQL_READER_RELATIONS);
     }
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
-}
-
-export async function insertUsers(client: PoolClient, snapshot: string, accounts: { accountKey: string; username: string }[]) {
-  if (!accounts.length) return;
-  await client.query(`INSERT INTO users (snapshot_id, account_key, username)
-    SELECT $1, "accountKey", username FROM jsonb_to_recordset($2) AS u("accountKey" text, username text)
-    ON CONFLICT DO NOTHING`, [snapshot, JSON.stringify(accounts)]);
+  }, { advisoryXactLock: ADVISORY_LOCKS.MIGRATE });
 }

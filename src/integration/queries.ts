@@ -154,11 +154,14 @@ export async function relations(db: QueryClient, snapshot: string, body: Relatio
     LEFT JOIN rdp_principals r ON (r.snapshot_id,r.vm_id)=(v.snapshot_id,v.vm_id)
     LEFT JOIN ${vmMember} WHERE p.snapshot_id=${snap}${where}
     ${sql.raw(admin ? '' : ' AND ' + excludeAdmin)} ${sql.raw(scope === 'policy_membership' ? ' AND ' + accountPolicy : '')}`;
+  const hasAccountPolicyExpr = scope === 'policy_membership'
+    ? sql.raw('true')
+    : sql`CASE WHEN paged.member_key IS NULL THEN NULL ELSE ${pagedAccountPolicy(snap)} END`;
   const outerSelect = sql`paged.record_source,paged.policy_id,paged.target_id,paged.vm_id,paged.rdp_id,
     paged.policy_name,paged.from_role,paged.access_policy_type,paged.policy_status,paged.policy_match_status,paged.target_match_status,
     paged.target_server_raw,paged.target_server_key,paged.ps_computer_name,paged.server_key,paged.scan_status,
     paged.group_name,paged.group_key,paged.principal_name,paged.object_class,paged.principal_source,
-    paged.member_name,paged.member_key,CASE WHEN paged.member_key IS NULL THEN NULL ELSE ${pagedAccountPolicy(snap)} END AS has_account_policy,
+    paged.member_name,paged.member_key,${hasAccountPolicyExpr} AS has_account_policy,
     CASE WHEN paged.rdp_id IS NULL THEN NULL ELSE paged.member_count END AS member_count,${pagedTargetCount(snap)} AS target_count,NULL::int AS policy_row_no,NULL::int AS target_seq
     ${sql.raw(raw ? ',NULL::text AS name_list_raw,NULL::text AS to_raw' : '')}`;
   return {
@@ -205,14 +208,28 @@ export async function policyTargets(db: QueryClient, snapshot: string, body: Pol
   const outerSelect = sql`paged.record_source,paged.policy_id,paged.target_id,NULL::int AS policy_row_no,NULL::int AS target_seq,
     paged.target_server_raw,paged.target_server_key,paged.vm_id,paged.policy_name,paged.from_role,paged.policy_status,
     paged.access_policy_type,paged.policy_match_status,paged.target_match_status,${pagedTargetCount(snap)} AS target_count,
-    CASE WHEN paged.target_id IS NULL THEN NULL ELSE (SELECT count(*)::int FROM rdp_principals rp WHERE (rp.snapshot_id,rp.vm_id)=(${snap},paged.vm_id)) END AS matched_rdp_count,
+    CASE WHEN paged.target_id IS NULL THEN NULL WHEN paged.vm_id IS NULL THEN 0 ELSE (SELECT count(*)::int FROM rdp_principals rp WHERE (rp.snapshot_id,rp.vm_id)=(${snap},paged.vm_id)) END AS matched_rdp_count,
     paged.server_key,paged.scan_status ${sql.raw(raw ? ',NULL::text AS from_raw,NULL::text AS to_raw' : '')}`;
   return { record_source: 'snapshot', ...await queryPage(db, base, 'policy_id,target_id NULLS FIRST', body, outerSelect) };
 }
 
+type SnapshotUserLookupRow = {
+  user_key: string;
+  found: boolean;
+  username: string | null;
+  sdp_request_ids: string | null;
+  sdp_updated_at: Date | null;
+  nb_hostnames: string | null;
+  sdp_bg: string | null;
+  sdp_bu: string | null;
+  management_status: string | null;
+  loa_start_date: string | null;
+  loa_end_date: string | null;
+};
+
 export async function snapshotUsers(db: QueryClient, snapshot: string, body: SnapshotUsersBody, normalization: Normalization) {
   const accounts = [...new Set(body.accounts.map((value, idx) => accountKey(value, normalization.domain, `accounts[${idx}]`)))];
-  const { rows } = await db.query(`SELECT a.key AS user_key,u.account_key IS NOT NULL AS found,u.username,
+  const { rows } = await db.query<SnapshotUserLookupRow>(`SELECT a.key AS user_key,u.account_key IS NOT NULL AS found,u.username,
     array_to_string(s.sdp_request_ids,', ') AS sdp_request_ids,s.sdp_updated_at,array_to_string(s.nb_hostnames,' / ') AS nb_hostnames,
     s.source_bg AS sdp_bg,s.source_bu AS sdp_bu,e.status AS management_status,
     e.loa_start_date::text AS loa_start_date,e.loa_end_date::text AS loa_end_date
@@ -223,13 +240,31 @@ export async function snapshotUsers(db: QueryClient, snapshot: string, body: Sna
   return { record_source: 'snapshot', rows };
 }
 
+type SdpRequestSearchRow = {
+  record_source: 'sdp_request';
+  request_state: 'pending_activation';
+  request_id: string;
+  ad_account: string;
+  account_key: string;
+  bg: string;
+  bu: string;
+  nb_hostname: string;
+  policy_name: string;
+  group_name: string;
+  group_key: string;
+  vm_hostname: string;
+  server_key: string;
+  imported_at: Date;
+  updated_at: Date;
+};
+
 export async function sdpRequests(db: QueryClient, snapshot: string, body: SdpRequestsBody, normalization: Normalization) {
   const fields = {
     request_ids: 'request_id', accounts: 'user_key', hosts: 'host_key',
     groups: 'lower(group_name)', policy_names: 'lower(policy_name)', bgs: 'lower(bg)',
   };
   const { where } = buildFilterClause(body.filters, fields, normalization);
-  const { rows } = await querySql(db, sql`SELECT 'sdp_request' AS record_source,'pending_activation' AS request_state,request_id,
+  const { rows } = await querySql<SdpRequestSearchRow>(db, sql`SELECT 'sdp_request' AS record_source,'pending_activation' AS request_state,request_id,
     account AS ad_account,user_key AS account_key,bg,bu,array_to_string(nb_hostnames,' / ') AS nb_hostname,policy_name,group_name,
     upper(group_name) AS group_key,hostname AS vm_hostname,upper(host_key) AS server_key,imported_at,updated_at
     FROM v_sdp_request WHERE snapshot_id=${snapshot}${where}

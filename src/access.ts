@@ -1,4 +1,5 @@
 import type { AccessRole, AccessOverview, AccessMember } from './api-contract.ts';
+import { LIVE_SNAPSHOT_ID_SQL } from './db.ts';
 import type { QueryClient } from './db.ts';
 import { AD_SHORT_ACCOUNT_PATTERN, InvalidRequest } from './schemas.ts';
 
@@ -31,8 +32,7 @@ export function createAccess(db: QueryClient, domain: string, initialAdmin = '')
     if (prefix && !AD_SHORT_ACCOUNT_PATTERN.test(prefix)) throw new InvalidRequest('請輸入 AD 短帳號開頭');
     // 不列出其他網域、本機帳號或不能用來登入的名稱。以最新已發布的快照提供建議，登入仍由 AD 驗證。
     const result = await db.query<{ username: string }>(
-      "SELECT lower(username) AS username FROM users WHERE snapshot_id = " +
-      "(SELECT id FROM snapshots WHERE status IN ('SUCCESS','PARTIAL') ORDER BY id DESC LIMIT 1) " +
+      `SELECT lower(username) AS username FROM users WHERE snapshot_id = (${LIVE_SNAPSHOT_ID_SQL}) ` +
       "AND account_key = $1 || lower(username) AND starts_with(account_key, $2) " +
       "AND username ~ '^[a-zA-Z0-9_.-]{1,64}$' ORDER BY account_key LIMIT 30",
       [domain + '\\', domain + '\\' + prefix.toLowerCase()],

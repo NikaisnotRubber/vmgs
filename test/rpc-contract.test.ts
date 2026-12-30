@@ -410,7 +410,8 @@ test('System admin 專屬權限 RPC 使用 AD 短帳號，變更後撤銷登入�
   const pool = database();
   try {
     await migrate(pool);
-    const { rows: [snapshot] } = await pool.query("INSERT INTO snapshots (status) VALUES ('SUCCESS') RETURNING id");
+    await pool.query('UPDATE snapshots SET is_live = false WHERE is_live');
+    const { rows: [snapshot] } = await pool.query("INSERT INTO snapshots (status, is_live) VALUES ('SUCCESS', true) RETURNING id");
     await pool.query("INSERT INTO users (snapshot_id,account_key,username) VALUES ($1,$2,'Ada'), ($1,$3,'Alan'), ($1,$4,'Ann')",
       [snapshot.id, 'ad\\ada', 'other\\alan', 'local:vm1\\ann']);
     const sessions = new Sessions();
@@ -468,8 +469,9 @@ test('VM 盤點與單機共用授權交集、職系上限及超載判定，關�
   const pool = database();
   try {
     await migrate(pool);
+    await pool.query('UPDATE snapshots SET is_live = false WHERE is_live');
     const { rows: [{ id: dataset }] } = await pool.query<{ id: string }>(
-      "INSERT INTO snapshots (status) VALUES ('SUCCESS') RETURNING id",
+      "INSERT INTO snapshots (status, is_live) VALUES ('SUCCESS', true) RETURNING id",
     );
     const insert = (sql: string) => pool.query(sql, [dataset]);
     await insert(`INSERT INTO vms (snapshot_id,vm_id,hostname,host_key,scan_status) VALUES
