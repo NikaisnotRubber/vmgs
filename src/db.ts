@@ -58,6 +58,20 @@ export async function withTransaction<T>(
   const client = await pool.connect();
   let destroy = false;
   try {
+    return await withClientTransaction(client, work, options, () => { destroy = true; });
+  } finally {
+    client.release(destroy);
+  }
+}
+
+/** 在既有連線上執行一次交易。連線與會話鎖的生命週期由呼叫端管理。 */
+export async function withClientTransaction<T>(
+  client: PoolClient,
+  work: (client: PoolClient) => Promise<T>,
+  options?: TransactionOptions,
+  onRollbackFailure?: () => void,
+): Promise<T> {
+  try {
     const begin = options?.repeatableRead
       ? (options.readOnly ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN ISOLATION LEVEL REPEATABLE READ')
       : (options?.readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
@@ -69,10 +83,8 @@ export async function withTransaction<T>(
     await client.query('COMMIT');
     return result;
   } catch (error) {
-    try { await client.query('ROLLBACK'); } catch { destroy = true; }
+    try { await client.query('ROLLBACK'); } catch { onRollbackFailure?.(); }
     throw error;
-  } finally {
-    client.release(destroy);
   }
 }
 

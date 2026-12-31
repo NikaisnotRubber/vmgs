@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'node:http';
 import { database, migrate } from '../src/db.ts';
+import { prepareStagingTables } from '../src/sync-merge.ts';
 import { serverInventory } from '../src/inventory.ts';
 import { collectInto, runSnapshot } from '../src/snapshot.ts';
 import { queryGrants, queryUsers, queryValues, searchFilters, memberDetail, memberNames, serverDetail, summary } from '../src/search.ts';
@@ -77,6 +78,43 @@ test('VM scan replaces a finished worker while another VM is still waiting', { t
   ]);
   assert.deepEqual(progress.filter(([phase]) => phase === 'GROUPS').at(-1)?.[1],
     { processed: 1, total: 1, problems: 0 });
+});
+
+test('跨批次展開共用群組時，以 VM 與成員類型區隔證據並保留不完整的管理員結果', {
+  skip: process.env.DDP_TEST_POSTGRES !== '1',
+}, async () => {
+  const pool = database();
+  const db = await pool.connect();
+  try {
+    await prepareStagingTables(db);
+    const accounts = Array.from({ length: 5001 }, (_, i) => ({ accountKey: 'ad\\u' + i, username: 'u' + i }));
+    const result = await collectInto(db, '1', {
+      ...fakeSources,
+      withWindows: work => fakeSources.withWindows(windows => work({
+        scan: async vm => ({
+          ...await windows.scan(vm),
+          principals: vm === vms[0] ? [group] : [],
+          adminPrincipals: vm === vms[1] ? [group] : [],
+        }),
+        expand: async scan => scan.hostKey === 'vm1'
+          ? { users: accounts, issues: [] }
+          : { users: [accounts[0]], issues: ['PARTIAL'] },
+      })),
+    });
+    assert.equal(result.status, 'PARTIAL');
+    const groups = await db.query(`SELECT vm_id, count(*)::int AS count FROM _stg_rdp_group_users GROUP BY vm_id`);
+    assert.deepEqual(groups.rows, [{ vm_id: 'server-1', count: accounts.length }]);
+    const admins = await db.query('SELECT vm_id, user_key FROM _stg_vm_admin_group_users');
+    assert.deepEqual(admins.rows, [{ vm_id: 'server-2', user_key: accounts[0].accountKey }]);
+    const hosts = await db.query('SELECT scan_status, admin_scan_complete FROM _stg_vms ORDER BY vm_id');
+    assert.deepEqual(hosts.rows, [
+      { scan_status: 'SCANNED', admin_scan_complete: true },
+      { scan_status: 'PARTIAL', admin_scan_complete: false },
+    ]);
+  } finally {
+    db.release(true);
+    await pool.end();
+  }
 });
 
 test('完整與部分快照發布前更新查詢統計，發布後可立即查詢帳號與摘要', {
@@ -927,7 +965,8 @@ test('單一快照增量同步：無異動快路徑、實體增刪改、主機�
     assert.ok((cs.rdp_principals?.added ?? 0) >= 1 && (cs.rdp_principals?.updated ?? 0) >= 1);
     assert.ok((cs.rdp_group_users?.added ?? 0) >= 2 && (cs.rdp_group_users?.removed ?? 0) >= 1);
     assert.ok((cs.grants?.added ?? 0) >= 2 && (cs.grants?.removed ?? 0) >= 2);
-    assert.ok(cs.total_changes > 0);
+    assert.deepEqual(cs.vm_admin_principals, { added: 1, updated: 0, removed: 0 });
+    assert.equal(cs.total_changes, 32, '僅統計 9 張原始證據表，不重複計入衍生的授權交集');
 
     // 驗證即時表狀態、主機名互換、member_count 觸發器、is_admin 與物化交集 100% 一致
     const vmRows = await pool.query<{ vm_id: string; hostname: string; host_key: string }>('SELECT vm_id, hostname, host_key FROM vms WHERE snapshot_id=$1 ORDER BY vm_id', [first.id]);
@@ -997,6 +1036,19 @@ test('單一快照增量同步：無異動快路徑、實體增刪改、主機�
     assert.equal((await pool.query("SELECT 1 FROM vms WHERE vm_id='server-boom'")).rowCount, 0);
     assert.equal((await pool.query<{ revision: string }>('SELECT revision FROM snapshots WHERE id=$1', [first.id])).rows[0]?.revision, rev3?.revision);
     assert.equal((await pool.query('SELECT count(*)::int AS cnt FROM sync_runs')).rows[0]?.cnt, 4);
+
+    // 延後唯一性檢查會在 COMMIT 才失敗，未發布的摘要與明細不得外洩。
+    const duplicateHost = await runSnapshot(pool, null, async db => {
+      await db.query(`INSERT INTO _stg_vms (vm_id, hostname, host_key, scan_status) VALUES
+        ('duplicate-1', 'DUP', 'dup', 'SCANNED'), ('duplicate-2', 'DUP', 'dup', 'SCANNED')`);
+      return { status: 'SUCCESS', diagnostics: {} };
+    });
+    assert.equal(duplicateHost.status, 'FAILED');
+    assert.ok('runId' in duplicateHost);
+    assert.equal(duplicateHost.changeSummary, undefined);
+    assert.equal(duplicateHost.id, first.id);
+    assert.equal((await pool.query('SELECT revision FROM snapshots WHERE id=$1', [first.id])).rows[0].revision, rev3.revision);
+    assert.equal((await pool.query('SELECT 1 FROM sync_changes WHERE run_id=$1', [duplicateHost.runId])).rowCount, 0);
   } finally {
     await pool.end();
   }

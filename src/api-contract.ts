@@ -56,20 +56,24 @@ export interface EdgeChangeCounts {
   removed: number;
 }
 
-export interface SyncChangeSummary {
+/** 一次完整合併的原始證據異動。授權交集為衍生結果，另行統計。 */
+export interface EvidenceChanges {
+  vms: EntityChangeCounts;
+  users: EntityChangeCounts;
+  rdp_principals: EntityChangeCounts;
+  rdp_group_users: EdgeChangeCounts;
+  vm_admin_principals: EntityChangeCounts;
+  vm_admin_group_users: EdgeChangeCounts;
+  policies: EntityChangeCounts;
+  policy_targets: EntityChangeCounts;
+  user_policies: EdgeChangeCounts;
+}
+
+export interface SyncChangeSummary extends Partial<EvidenceChanges> {
   initial_sync?: boolean;
   migrated?: boolean;
   details_truncated?: boolean;
   total_changes: number;
-  vms?: EntityChangeCounts;
-  users?: EntityChangeCounts;
-  rdp_principals?: EntityChangeCounts;
-  rdp_group_users?: EdgeChangeCounts;
-  vm_admin_principals?: EntityChangeCounts;
-  vm_admin_group_users?: EdgeChangeCounts;
-  policies?: EntityChangeCounts;
-  policy_targets?: EntityChangeCounts;
-  user_policies?: EdgeChangeCounts;
   grants?: EntityChangeCounts;
 }
 
