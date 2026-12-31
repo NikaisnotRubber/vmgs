@@ -1,4 +1,5 @@
 import { batch, effect, signal } from 'hono/jsx/signal';
+import { createRequestScope } from '../api.ts';
 import { errorMessage } from '../format.ts';
 import { datasetResetSeq, selectedDatasetId } from '../state/dataset.ts';
 
@@ -7,27 +8,18 @@ export function useDatasetQuery<T>(onReset?: () => void) {
   const busy = signal(false);
   const status = signal('');
   const data = signal<T | null>(null);
-  const scope = signal<{ seq: number; controller: AbortController | null }>({
-    seq: 0,
-    controller: null,
-  }).peek();
-
-  const abortInFlight = () => {
-    scope.controller?.abort();
-    scope.controller = null;
-  };
+  const scope = signal(createRequestScope()).peek();
 
   effect(() => {
     void datasetResetSeq.value;
-    scope.seq += 1;
-    abortInFlight();
+    scope.abort();
     batch(() => {
       busy.value = false;
       status.value = '';
       data.value = null;
       onReset?.();
     });
-    return abortInFlight;
+    return scope.abort;
   });
 
   const run = async (
@@ -35,16 +27,10 @@ export function useDatasetQuery<T>(onReset?: () => void) {
     work: (dataset: string, abortSignal: AbortSignal, isCurrent: () => boolean) => Promise<void>,
     onStart?: () => void,
   ) => {
-    abortInFlight();
-    const controller = new AbortController();
-    scope.controller = controller;
-    const runSeq = ++scope.seq;
+    const request = scope.start();
     const resetSeq = datasetResetSeq.peek();
     const dataset = selectedDatasetId.peek();
-    const isCurrent = () =>
-      !controller.signal.aborted &&
-      runSeq === scope.seq &&
-      resetSeq === datasetResetSeq.peek();
+    const isCurrent = () => !request.aborted && resetSeq === datasetResetSeq.peek();
     batch(() => {
       busy.value = true;
       status.value = '正在查詢';
@@ -52,11 +38,10 @@ export function useDatasetQuery<T>(onReset?: () => void) {
       onStart?.();
     });
     try {
-      await work(dataset, controller.signal, isCurrent);
+      await work(dataset, request, isCurrent);
     } catch (error) {
       if (isCurrent()) status.value = errorMessage(error, fallbackError);
     } finally {
-      if (scope.controller === controller) scope.controller = null;
       if (isCurrent()) busy.value = false;
     }
   };

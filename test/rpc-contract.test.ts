@@ -12,7 +12,8 @@ import type { GuiApiApp, GuiApiSchema } from '../src/api-contract.ts';
 import { createExportBatchFormatter } from '../src/export.ts';
 import { createApp } from '../src/http.ts';
 import type { AppType } from '../src/http.ts';
-import { source } from '../web-src/state/dataset.ts';
+import { sessionScope } from '../web-src/api.ts';
+import { datasets, loadDatasets, selectedDatasetId, source } from '../web-src/state/dataset.ts';
 import { includeItAdmin, optionsOpen, pageSize, SNAPSHOT_FILTERS } from '../web-src/state/query.ts';
 import { localOperations, scheduleStatusText, showLogin } from '../web-src/state/session.ts';
 import { bindCheck, bindInput, bindSelect } from '../web-src/signals.ts';
@@ -152,6 +153,17 @@ test('Hono v5 testClient + hc + parseResponse communicate with chained GUI API r
 
   const datasets = await parseResponse(client.api.datasets.$get());
   assert.deepEqual(datasets, { datasets: [] });
+
+  const local = testClient(app, { peer: '127.0.0.1' }, undefined, {
+    headers: { Host: 'localhost', Origin: 'http://localhost', 'X-SDP-Request': '1' },
+  });
+  for (const api of [local.api.snapshot, local.api.sdp]) {
+    const accounts = ['alice'];
+    assert.equal((await api.users.$post({ json: { dataset: 'bad', accounts } })).status, 400);
+    const missing = await api.users.$post({ json: { dataset: '42', accounts } });
+    assert.equal(missing.status, 404);
+    assert.deepEqual(await missing.json(), { error: '目前無法查詢所選快照' });
+  }
 
   const status = await parseResponse(client.api.status.$get());
   assert.equal('runs' in status, true);
@@ -616,6 +628,38 @@ test('人員目錄沒有回應時，匯出截止後中止在途請求並略過�
     assert.equal(calls, 4);
   } finally {
     await server.stop(true);
+  }
+});
+
+test('重載快照會取消舊請求，即使舊回應晚到也不會覆寫目前清單', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const slow = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<AbortSignal>();
+  let calls = 0;
+  sessionScope.start();
+  try {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { origin: 'http://localhost' } } });
+    Object.assign(globalThis, { fetch: async (_input: RequestInfo | URL, init: RequestInit) => {
+      if (++calls > 1) return Response.json({ datasets: [] });
+      assert.ok(init.signal);
+      started.resolve(init.signal);
+      return slow.promise;
+    } });
+    const older = loadDatasets();
+    const signal = await started.promise;
+    await loadDatasets();
+    assert.ok(signal.aborted);
+    slow.resolve(Response.json({ datasets: [{ id: '1', status: 'SUCCESS' }] }));
+    await older;
+    assert.deepEqual(datasets.value, []);
+    assert.equal(selectedDatasetId.value, '');
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+    showLogin();
   }
 });
 

@@ -1,10 +1,10 @@
 import { batch, computed, signal } from 'hono/jsx/signal';
 import type { Signal } from 'hono/jsx/signal';
-import { getSessionSignal, readResponseError, rpc, unwrap } from '../api.ts';
+import { createRequestScope, readResponseError, rpc, sessionScope, unwrap } from '../api.ts';
 import { errorMessage, fixedKeys, formatExportTimestamp, optionalKeys } from '../format.ts';
 import { readStorage, writeStorage } from '../storage.ts';
 import { mergeSearchTerms, splitSearchTerms } from '../../src/search-shared.ts';
-import type { AccountGroupRow, BgOption, ColumnFilter, MatchMode } from '../types.ts';
+import type { AccountGroupRow, BgOption, ColumnFilter, DatasetRow, MatchMode } from '../types.ts';
 import {
   datasets,
   onDatasetChanged,
@@ -28,11 +28,6 @@ export const psField = signal<SearchFieldState>(emptySearchField());
 export const groupField = signal<SearchFieldState>(emptySearchField());
 export const bgFilter = signal<BgOption | ''>('');
 
-const objectClass = signal('');
-const principalSource = signal('ActiveDirectory');
-const accessPolicyType = signal('Remote Desktop Access');
-const policyMatchStatus = signal('mixed');
-const targetMatchStatus = signal('matched_exact');
 export const pageSize = signal('25');
 export const includeItAdmin = signal(false);
 export const optionsOpen = signal(false);
@@ -46,12 +41,11 @@ interface SnapshotFilterSpec {
   readonly options: readonly (readonly [string, string])[];
 }
 
-export const SNAPSHOT_FILTERS: readonly SnapshotFilterSpec[] = [
+const filterSpecs: readonly Omit<SnapshotFilterSpec, 'signal'>[] = [
   {
     id: 'object-class',
     label: 'RDP 直接成員類型',
     param: 'object_class',
-    signal: objectClass,
     defaultValue: '',
     options: [['', '全部'], ['GROUP', '群組'], ['USER', '使用者']],
   },
@@ -59,7 +53,6 @@ export const SNAPSHOT_FILTERS: readonly SnapshotFilterSpec[] = [
     id: 'principal-source',
     label: 'PrincipalSource',
     param: 'principal_source',
-    signal: principalSource,
     defaultValue: 'ActiveDirectory',
     options: [['', '全部'], ['ActiveDirectory', 'ActiveDirectory'], ['Local', 'Local']],
   },
@@ -67,7 +60,6 @@ export const SNAPSHOT_FILTERS: readonly SnapshotFilterSpec[] = [
     id: 'access-role-type',
     label: 'Access Role Type',
     param: 'access_policy_type',
-    signal: accessPolicyType,
     defaultValue: 'Remote Desktop Access',
     options: [['', '全部'], ['Remote Desktop Access', 'Remote Desktop Access'], ['Overlay Network Access', 'Overlay Network Access']],
   },
@@ -75,7 +67,6 @@ export const SNAPSHOT_FILTERS: readonly SnapshotFilterSpec[] = [
     id: 'policy-status',
     label: 'Policy 全部目標比對',
     param: 'policy_match_status',
-    signal: policyMatchStatus,
     defaultValue: 'mixed',
     options: [['', '全部'], ['matched', '全部吻合'], ['mixed', '至少一個吻合'], ['orphan', '全無吻合'], ['empty', '無目標']],
   },
@@ -83,11 +74,14 @@ export const SNAPSHOT_FILTERS: readonly SnapshotFilterSpec[] = [
     id: 'target-status',
     label: '目標比對',
     param: 'target_match_status',
-    signal: targetMatchStatus,
     defaultValue: 'matched_exact',
     options: [['', '全部'], ['matched_exact', '原名吻合'], ['matched_normalized', '端點 ID 或正規化吻合'], ['orphan', '快照中無對應 VM']],
   },
 ];
+
+export const SNAPSHOT_FILTERS: readonly SnapshotFilterSpec[] = filterSpecs.map(filter => ({
+  ...filter, signal: signal(filter.defaultValue),
+}));
 
 function readInitialColumns(): string[] {
   return optionalKeys.filter(key => readStorage('vmgs.column.' + key) === '1');
@@ -124,7 +118,7 @@ export const activeFilterCount = computed(() => {
   return count;
 });
 
-let queryVersion = 0;
+const queryRequest = createRequestScope();
 let profileQueue: Promise<unknown> = Promise.resolve();
 
 export function enqueueProfileLookup<T>(work: () => Promise<T>): Promise<T> {
@@ -133,7 +127,21 @@ export function enqueueProfileLookup<T>(work: () => Promise<T>): Promise<T> {
   return next;
 }
 
-function resetSearchFields() {
+function resetDatasetFilters(selected?: DatasetRow) {
+  page.value = 1;
+  columnFilters.value = {};
+  if (selected && !selected.diagnostics?.principalSourceRecorded) {
+    for (const filter of SNAPSHOT_FILTERS) {
+      if (filter.param === 'principal_source') filter.signal.value = '';
+    }
+  }
+}
+
+function resetFilters(selected?: DatasetRow) {
+  for (const filter of SNAPSHOT_FILTERS) filter.signal.value = filter.defaultValue;
+  resetDatasetFilters(selected);
+  sortDir.value = 'asc';
+  includeItAdmin.value = false;
   memberField.value = emptySearchField();
   psField.value = emptySearchField();
   groupField.value = emptySearchField();
@@ -148,24 +156,15 @@ function clearQueryResults(message: string) {
 }
 
 onSessionReset(() => {
-  ++queryVersion;
+  queryRequest.abort();
   clearQueryResults('');
-  page.value = 1;
-  columnFilters.value = {};
-  sortDir.value = 'asc';
   pageSize.value = '25';
-  includeItAdmin.value = false;
   optionsOpen.value = false;
-  for (const filter of SNAPSHOT_FILTERS) filter.signal.value = filter.defaultValue;
-  resetSearchFields();
+  exportingFormat.value = null;
+  resetFilters();
 });
 
-onDatasetChanged(selected => {
-  page.value = 1;
-  columnFilters.value = {};
-  if (selected && !selected.diagnostics?.principalSourceRecorded) principalSource.value = '';
-});
-
+onDatasetChanged(resetDatasetFilters);
 onDatasetLoaded(() => runQuery());
 
 onDatasetLoadError(message => {
@@ -199,7 +198,7 @@ export function buildQueryRecord(): Record<string, string> {
 }
 
 export async function runQuery() {
-  const version = ++queryVersion;
+  const signal = queryRequest.start();
   if (!selectedDatasetId.value) {
     batch(() => clearQueryResults('目前沒有已完成的快照'));
     return;
@@ -211,8 +210,8 @@ export async function runQuery() {
     page: String(page.value),
   };
   try {
-    const data = await unwrap(rpc.api.query.$get({ query }));
-    if (version !== queryVersion) return;
+    const data = await unwrap(rpc.api.query.$get({ query }, { init: { signal } }));
+    if (signal.aborted) return;
     batch(() => {
       accountRows.value = data.rows;
       totalAccounts.value = data.total;
@@ -222,14 +221,14 @@ export async function runQuery() {
         : '沒有符合條件的資料';
     });
   } catch (error) {
-    if (version !== queryVersion) return;
+    if (signal.aborted) return;
     batch(() => clearQueryResults(errorMessage(error, '查詢失敗')));
   }
 }
 
 export async function exportQuery(format: 'csv' | 'xlsx') {
   const snapshot = selectedDatasetId.value;
-  const sessionSignal = getSessionSignal();
+  const sessionSignal = sessionScope.signal;
   exportingFormat.value = format;
   try {
     const query = buildQueryRecord();
@@ -254,24 +253,13 @@ export async function exportQuery(format: 'csv' | 'xlsx') {
       queryStatusText.value = errorMessage(error, '匯出失敗');
     }
   } finally {
-    exportingFormat.value = null;
+    if (!sessionSignal?.aborted) exportingFormat.value = null;
   }
 }
 
 export function resetQueryForm() {
   const selected = datasets.value.find(item => String(item.id) === selectedDatasetId.value);
-  batch(() => {
-    page.value = 1;
-    columnFilters.value = {};
-    sortDir.value = 'asc';
-    resetSearchFields();
-    for (const filter of SNAPSHOT_FILTERS) {
-      filter.signal.value = filter.param === 'principal_source' && selected && !selected.diagnostics?.principalSourceRecorded
-        ? ''
-        : filter.defaultValue;
-    }
-    includeItAdmin.value = false;
-  });
+  batch(() => resetFilters(selected));
   void runQuery();
 }
 

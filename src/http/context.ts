@@ -152,20 +152,21 @@ export async function readSql(req: Request) {
   return parseOrThrow(sqlConsoleBodySchema, raw, invalid);
 }
 
-export async function selectedSnapshot(pool: Pool, current: unknown) {
-  if (current != null) parseOrThrow(snapshotIdSchema, current, '無效的快照 ID');
+export async function selectedSnapshot(pool: Pool, current: string | null) {
   return (await pool.query<{ id: string }>(`SELECT id FROM snapshots
     WHERE status IN ('SUCCESS', 'PARTIAL') AND ($1::bigint IS NULL OR id=$1)
-    ORDER BY is_live DESC, id DESC LIMIT 1`, [current ?? null])).rows[0]?.id;
+    ORDER BY is_live DESC, id DESC LIMIT 1`, [current])).rows[0]?.id;
 }
 
 export function requireLookupKey(params: URLSearchParams) {
   return parseOrThrow(lookupKeySchema, params.get('key'), '請輸入有效的主機名稱或使用者帳號');
 }
 
+type JsonInput<S extends v.GenericSchema> = { in: { json: v.InferInput<S> }; out: { json: v.InferOutput<S> } };
+
 /** 保留有大小上限的 JSON 讀取，並把驗證過的輸入型別交給 Hono RPC。 */
 export function jsonInput<S extends v.GenericSchema<unknown, object>>(schema: S, invalidMessage = '無效的操作資料') {
-  return defineMiddleware<{ in: { json: v.InferInput<S> }; out: { json: v.InferOutput<S> } }>(async (c, next) => {
+  return defineMiddleware<JsonInput<S>>(async (c, next) => {
     const raw = await readJsonBody(c.req.raw, 64_000, '操作資料須為 JSON', '操作資料過長', invalidMessage);
     c.req.addValidatedData('json', parseOrThrow(schema, raw, invalidMessage));
     await next();
@@ -224,6 +225,20 @@ export function createHttpHelpers(pool: Pool, options: HttpOptions) {
     await next();
   });
 
+  const withSnapshotPost = <S extends v.GenericSchema<unknown, { dataset: string }>, R extends Response>(
+    schema: S,
+    handler: (c: HttpContext, snapshot: string, body: v.InferOutput<S>) => Promise<R>,
+    invalidMessage?: string,
+  ) => [
+    jsonInput(schema, invalidMessage),
+    async (c: Context<HttpEnv, string, JsonInput<S>>) => {
+      const body = c.req.valid('json');
+      const snapshot = await selectedSnapshot(pool, body.dataset);
+      if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
+      return handler(c, snapshot, body);
+    },
+  ] as const;
+
   const withSnapshotGet = <R extends Response>(
     handler: (c: HttpContext, ctx: GetContext) => Promise<R>,
     requireLocalPath = false,
@@ -235,7 +250,8 @@ export function createHttpHelpers(pool: Pool, options: HttpOptions) {
     if ((source !== 'snapshot' || requireLocalPath) && !local) {
       return c.json({ error: '請透過本機服務網址操作' }, 403);
     }
-    const snapshot = await selectedSnapshot(pool, params.get('dataset'));
+    const id = params.get('dataset');
+    const snapshot = await selectedSnapshot(pool, id === null ? null : parseOrThrow(snapshotIdSchema, id, '無效的快照 ID'));
     if (!snapshot) return c.json({ error: '目前無法查詢所選快照' }, 404);
     return handler(c, { params, source, local, snapshot });
   };
@@ -255,6 +271,7 @@ export function createHttpHelpers(pool: Pool, options: HttpOptions) {
     requireSystemAdmin,
     requireStatusEdit,
     withSnapshotGet,
+    withSnapshotPost,
   };
 }
 

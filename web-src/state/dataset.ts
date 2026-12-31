@@ -1,5 +1,5 @@
 import { batch, computed, signal } from 'hono/jsx/signal';
-import { getSessionSignal, rpc, unwrap } from '../api.ts';
+import { createRequestScope, rpc, unwrap } from '../api.ts';
 import { errorMessage, formatDiagnostics } from '../format.ts';
 import { readStorage, writeStorage } from '../storage.ts';
 import type { DatasetRow, SourceKind, SummaryData } from '../types.ts';
@@ -35,10 +35,12 @@ export function onDatasetLoadError(listener: (message: string) => void) {
   datasetErrorListeners.push(listener);
 }
 
-let summaryVersion = 0;
+const datasetRequest = createRequestScope();
+const summaryRequest = createRequestScope();
 
 onSessionReset(() => {
-  ++summaryVersion;
+  datasetRequest.abort();
+  summaryRequest.abort();
   datasets.value = [];
   selectedDatasetId.value = '';
   source.value = 'snapshot';
@@ -54,21 +56,26 @@ onLocalOperationsChanged(isLocal => {
 onExplorerReady(() => loadDatasets());
 
 export async function refreshSummary() {
-  const request = ++summaryVersion;
+  const signal = summaryRequest.start();
   const id = selectedDatasetId.value;
   const currentSource = source.value;
-  const isCurrent = () => request === summaryVersion && currentSource === source.peek() && id === selectedDatasetId.peek();
+  const isCurrent = () => !signal.aborted && currentSource === source.peek() && id === selectedDatasetId.peek();
   summaryData.value = null;
   if (!id) return;
   try {
-    const data = await unwrap(rpc.api.summary.$get({ query: { dataset: id, source: currentSource } }));
+    const data = await unwrap(rpc.api.summary.$get({ query: { dataset: id, source: currentSource } }, { init: { signal } }));
     if (isCurrent()) summaryData.value = data;
   } catch (error) {
     if (isCurrent()) snapshotMessage.value = errorMessage(error, '無法載入摘要');
   }
 }
 
-export async function changeDataset(id: string) {
+export function changeDataset(id: string) {
+  datasetRequest.abort();
+  return applyDataset(id);
+}
+
+async function applyDataset(id: string) {
   const selected = datasets.value.find(item => String(item.id) === id);
   if (id) writeStorage('vmgs.dataset', id);
   const notes: string[] = [];
@@ -88,15 +95,16 @@ export async function changeDataset(id: string) {
 }
 
 export async function loadDatasets(preferredId = selectedDatasetId.value) {
-  const abortSignal = getSessionSignal();
+  const signal = datasetRequest.start();
   try {
-    const { datasets: list } = await unwrap(rpc.api.datasets.$get());
+    const { datasets: list } = await unwrap(rpc.api.datasets.$get(undefined, { init: { signal } }));
+    if (signal.aborted) return;
     let nextId = preferredId || readStorage('vmgs.dataset') || '';
     if (!list.some(row => String(row.id) === nextId)) nextId = list[0] ? String(list[0].id) : '';
     datasets.value = list;
-    await changeDataset(nextId);
+    await applyDataset(nextId);
   } catch (error) {
-    if (!abortSignal?.aborted) {
+    if (!signal.aborted) {
       const msg = errorMessage(error, '無法載入快照清單');
       for (const listener of datasetErrorListeners) listener(msg);
     }

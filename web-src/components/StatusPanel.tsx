@@ -1,5 +1,5 @@
 import { computed, signal } from 'hono/jsx/signal';
-import { getSessionSignal, rpc, unwrap } from '../api.ts';
+import { rpc, sessionScope, unwrap } from '../api.ts';
 import {
   displayValues,
   errorMessage,
@@ -116,7 +116,7 @@ export function StatusPanel() {
   const submitOperator = async (mode: 'collect' | 'schedule') => {
     if (collectBusy.peek()) return;
     collectBusy.value = true;
-    const signalAbort = getSessionSignal();
+    const signalAbort = sessionScope.signal;
     try {
       if (mode === 'schedule') {
         await unwrap(rpc.api.session.schedule.$post({ json: {} }), '操作失敗');

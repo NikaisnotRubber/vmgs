@@ -1,10 +1,10 @@
 import { batch, computed, signal } from 'hono/jsx/signal';
 import {
-  abortSessionScope,
+  createRequestScope,
   configureApiClient,
   EXPIRED_SESSION,
   rpc,
-  startSessionScope,
+  sessionScope,
   unwrap,
 } from '../api.ts';
 import { errorMessage } from '../format.ts';
@@ -45,7 +45,7 @@ export function onExplorerReady(listener: () => Promise<void>) {
   explorerReadyListeners.push(listener);
 }
 
-let statusVersion = 0;
+const statusRequest = createRequestScope();
 
 configureApiClient({
   isLocalOperations: () => localOperations.peek(),
@@ -53,8 +53,8 @@ configureApiClient({
 });
 
 export function showLogin(message = '') {
-  abortSessionScope();
-  ++statusVersion;
+  sessionScope.abort();
+  statusRequest.abort();
   batch(() => {
     sessionStatus.value = null;
     sessionView.value = 'login';
@@ -123,7 +123,7 @@ async function pollCollection(abortSignal: AbortSignal) {
 }
 
 export function showExplorer(session: SessionStatus) {
-  const signalScope = startSessionScope();
+  const signalScope = sessionScope.start();
   batch(() => {
     sessionStatus.value = session;
     sessionView.value = 'explorer';
@@ -150,13 +150,14 @@ export async function loadSession() {
 }
 
 export async function refreshStatus() {
-  const version = ++statusVersion;
+  const signal = statusRequest.start();
+  const options = { init: { signal } };
   try {
     const [data, session] = await Promise.all([
-      unwrap(rpc.api.status.$get()),
-      unwrap(rpc.api.session.$get()),
+      unwrap(rpc.api.status.$get(undefined, options)),
+      unwrap(rpc.api.session.$get(undefined, options)),
     ]);
-    if (version !== statusVersion) return;
+    if (signal.aborted) return;
     if (session.required && !session.username) {
       showLogin(EXPIRED_SESSION);
       return;
@@ -191,7 +192,7 @@ export async function refreshStatus() {
       if (!localOperations.value && activePanel.value === 'sdp') activePanel.value = 'query';
     });
   } catch (error) {
-    if (version === statusVersion) {
+    if (!signal.aborted) {
       scheduleStatusText.value = errorMessage(error, '無法取得狀態');
     }
   }

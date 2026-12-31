@@ -18,26 +18,29 @@ let hooks: ApiHooks = {
   isLocalOperations: () => false,
   onUnauthorized: () => {},
 };
-let sessionController: AbortController | null = null;
 
 export function configureApiClient(next: ApiHooks): void {
   hooks = next;
 }
 
-export function startSessionScope(): AbortSignal {
-  sessionController?.abort();
-  sessionController = new AbortController();
-  return sessionController.signal;
+/** 每個作用域只保留最新請求。取消也會使已到達、尚未套用的回應失效。 */
+export function createRequestScope() {
+  let controller: AbortController | undefined;
+  return {
+    get signal() { return controller?.signal; },
+    start() {
+      controller?.abort();
+      controller = new AbortController();
+      return controller.signal;
+    },
+    abort() {
+      controller?.abort();
+      controller = undefined;
+    },
+  };
 }
 
-export function abortSessionScope(): void {
-  sessionController?.abort();
-  sessionController = null;
-}
-
-export function getSessionSignal(): AbortSignal | undefined {
-  return sessionController?.signal;
-}
+export const sessionScope = createRequestScope();
 
 function pathnameOf(input: RequestInfo | URL): string {
   if (typeof input === 'string') return new URL(input, window.location.origin).pathname;
@@ -48,7 +51,7 @@ function pathnameOf(input: RequestInfo | URL): string {
 async function sessionFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const path = pathnameOf(input);
   const needsSession = !PUBLIC_PATHS.has(path);
-  const abortSignal = needsSession ? sessionController?.signal : undefined;
+  const abortSignal = needsSession ? sessionScope.signal : undefined;
   if (needsSession && !abortSignal) throw new Error(EXPIRED_SESSION);
 
   const signal = abortSignal && init?.signal
@@ -65,7 +68,7 @@ async function sessionFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     signal,
   });
 
-  abortSignal?.throwIfAborted();
+  signal?.throwIfAborted();
   if (response.status === 401 && needsSession) {
     hooks.onUnauthorized();
     throw new Error(EXPIRED_SESSION);

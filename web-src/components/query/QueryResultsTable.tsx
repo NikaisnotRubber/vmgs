@@ -125,16 +125,9 @@ function buildGroupedRows(accounts: AccountGroupRow[], keys: string[]): { rows: 
   const rows: GroupedRowModel[] = [];
   const copyRows: string[][] = [];
   for (const account of accounts) {
-    const vms = new Map<string, GrantRelation[]>();
-    for (const rel of account.relations) {
-      const vmKey = rel.resolved_vm_key ?? rel.target_server_key ?? rel.ps_computer_name?.toLowerCase() ?? '';
-      let bucket = vms.get(vmKey);
-      if (!bucket) {
-        bucket = [];
-        vms.set(vmKey, bucket);
-      }
-      bucket.push(rel);
-    }
+    const vms = Map.groupBy(account.relations, rel =>
+      rel.resolved_vm_key ?? rel.target_server_key ?? rel.ps_computer_name?.toLowerCase() ?? '',
+    );
     let first = true;
     for (const rels of vms.values()) {
       let unmatched = true;

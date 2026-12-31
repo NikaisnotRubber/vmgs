@@ -1,27 +1,31 @@
 import { batch, signal } from 'hono/jsx/signal';
-import { rpc, unwrap } from '../api.ts';
+import { createRequestScope, rpc, unwrap } from '../api.ts';
 import { errorMessage } from '../format.ts';
 import type { ProfileData, SdpRequestRow } from '../types.ts';
-import { onDatasetLoaded, selectedDatasetId } from './dataset.ts';
+import { onDatasetChanged, onDatasetLoaded, selectedDatasetId } from './dataset.ts';
 import { activePanel, localOperations, onSessionReset, profileEnabled } from './session.ts';
 
 export const sdpRows = signal<SdpRequestRow[]>([]);
 export const sdpProfiles = signal<Record<string, ProfileData | null>>({});
 export const sdpStatusText = signal('');
 
-let sdpVersion = 0;
+const sdpRequest = createRequestScope();
 
-onSessionReset(() => {
-  ++sdpVersion;
+function clearSDP() {
+  sdpRequest.abort();
   sdpRows.value = [];
   sdpProfiles.value = {};
   sdpStatusText.value = '';
-});
+}
+
+onSessionReset(clearSDP);
+onDatasetChanged(clearSDP);
 
 onDatasetLoaded(() => (activePanel.peek() === 'sdp' ? loadSDP() : Promise.resolve()));
 
 export async function loadSDP() {
-  const version = ++sdpVersion;
+  const signal = sdpRequest.start();
+  const options = { init: { signal } };
   const dataset = selectedDatasetId.value;
   batch(() => {
     sdpRows.value = [];
@@ -33,8 +37,8 @@ export async function loadSDP() {
   }
   sdpStatusText.value = '載入申請…';
   try {
-    const { rows } = await unwrap(rpc.api.sdp.requests.$get({ query: { dataset } }));
-    if (version !== sdpVersion || dataset !== selectedDatasetId.value) return;
+    const { rows } = await unwrap(rpc.api.sdp.requests.$get({ query: { dataset } }, options));
+    if (signal.aborted) return;
     batch(() => {
       sdpRows.value = rows;
       sdpStatusText.value = `共 ${rows.length} 筆申請配對`;
@@ -45,8 +49,8 @@ export async function loadSDP() {
       for (let offset = 0; offset < accounts.length; offset += 100) {
         const { users } = await unwrap(rpc.api.sdp.users.$post({
           json: { dataset, accounts: accounts.slice(offset, offset + 100) },
-        }));
-        if (version !== sdpVersion || dataset !== selectedDatasetId.value) return;
+        }, options));
+        if (signal.aborted) return;
         const merged = { ...sdpProfiles.value, ...users };
         for (const key of Object.keys(users)) if (!users[key]) missing++;
         sdpProfiles.value = merged;
@@ -54,6 +58,6 @@ export async function loadSDP() {
       if (missing) sdpStatusText.value = `共 ${rows.length} 筆申請配對，部分人員資料暫不可用，可重新載入。`;
     }
   } catch (error) {
-    if (version === sdpVersion) sdpStatusText.value = errorMessage(error, '載入失敗');
+    if (!signal.aborted) sdpStatusText.value = errorMessage(error, '載入失敗');
   }
 }
