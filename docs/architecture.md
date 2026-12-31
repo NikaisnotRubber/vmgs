@@ -2,15 +2,18 @@
 
 使用獨立 PostgreSQL 16，資料集中在 `ddp` schema。啟動時以單筆交易依序套用 `src/db.ts` 登錄的 migration，並在 `ddp.schema_migrations` 紀錄版本。原 Spring Boot 專案的 PostgreSQL 容器與 Flyway migration 屬於另一個部署。
 
-帳號狀態、SDP 申請與主查詢投影的資料邊界、migration 及 API 說明見 [規格對照與實作狀態](implementation-status.md)。
+查詢與同步用語見 [VMGS Explorer 用語](../CONTEXT.md)。帳號狀態、SDP 申請與主查詢投影的資料邊界、migration 及 API 說明見 [規格對照與實作狀態](implementation-status.md)。
 
 | 表 | 一筆資料的意義 |
 | :--- | :--- |
-| `snapshots` | 一次採集結果與完整度。由採集時段防止排程重複執行 |
+| `snapshots` | 目前發布的即時快照、完整度與版本，`is_live` 部分唯一索引限制最多一份 |
+| `sync_runs` | 一次同步的時間、狀態、診斷及異動摘要，排程依 `scheduled_for` 去重 |
+| `sync_changes` | 一次同步的單筆異動明細，由 `run_id` 關聯執行紀錄 |
 | `vms` | 快照內一個待查詢的 zCenter End Server |
 | `rdp_principals` | 一台 VM 的一個 RDP 直接成員，以 Windows SID 識別 |
 | `users` | 快照內一個 Windows 或 zCenter 帳號 |
 | `rdp_group_users` | 一個 VM 內的 RDP 直接群組與一個展開後的使用者 |
+| `vm_admin_principals`、`vm_admin_group_users` | 每台 VM 的 Administrators 直接成員與群組展開證據 |
 | `policies` | 快照內一條 zCenter RDP Policy 及其角色 |
 | `policy_targets` | 一個 Policy 的一筆端點 ACL |
 | `user_policies` | 一位 zCenter 使用者因角色而與一個 Policy 相關 |
@@ -19,13 +22,18 @@
 
 `v_vm_user` 統一呈現 Windows 直接使用者與群組成員。`v_access_grant` 以相同快照、相同 VM 和相同使用者的 `user_policies` 關聯限制每一筆授權列。沒有使用者證據的 Policy 和目標仍可供查核，使用者欄為空。同一群組可出現在多台 VM，某台 VM 的本機帳號只會出現在該台 VM。zCenter 未加網域的帳號以設定的 AD NetBIOS 網域解讀。
 
-採集期間以短交易分批寫入 `RUNNING` 快照。先寫入 VM、RDP 與 Administrators 直接成員，再寫入展開的群組成員，最後寫入 zCenter Policy、ACL 與角色關聯。個別主機或群組查詢失敗時，只保留已取得證據的關聯，快照標示為部分完成。跨網域群組若無法以設定的單一網域控制站展開，也會標示為部分完成。
+## 同步與發布
 
-歷史快照累積後，單次採集的新增筆數可能低於 PostgreSQL 自動分析門檻。最後一批資料提交後，服務先對上述快照資料表及 `users` 執行 `ANALYZE`，再於發布交易內擷取帳號資料並將快照標示為 `SUCCESS` 或 `PARTIAL`。採集、統計更新或發布發生錯誤時，服務只清理本次快照並記錄 `FAILED`，先前已發布的快照仍可查詢。
+手動採集和排程共用 PostgreSQL 會話鎖。取得鎖後，服務先在 `sync_runs` 登記一筆 `RUNNING`。手動採集回傳的工作 ID 供前端輪詢，服務重啟後可從資料庫查閱同步紀錄。
 
-手動採集與排程共用 PostgreSQL 採集鎖與同一快照流程。手動請求回傳工作 ID，頁面依 ID 查詢結果並切換到指定快照。工作追蹤保留在服務記憶體。服務重啟後可從採集紀錄查閱已提交的快照。
+1. 採集時，同一連線以短交易寫入私有暫存表 `_stg_*`。等待 Windows RPC 和 zCenter 回應期間不開交易。RDP 與 Administrators 分表保留證據，群組成員按 VM、群組 SID 和帳號識別。跨 VM 累積的群組關聯或主機狀態達 5,000 筆就批次寫入，展開結束後寫入剩餘資料。部分 VM 或群組查詢失敗會保留正向證據並標記 `PARTIAL`。
+2. 分析暫存表後，`src/snapshot.ts` 開啟發布交易並鎖定即時快照。`src/sync-merge.ts` 依外鍵順序增刪證據。寫入前先用反連接排除相同列，避免 `ON CONFLICT` 鎖住未變動的資料。主機名唯一性延至交易提交時檢查，允許兩台 VM 交換名稱。
+3. 首次同步、證據有變動或物化結果失效時，更新證據表統計、重建 `snapshot_grants` 並重算摘要。證據或完成狀態改變才更新 `revision`。`total_changes` 加總九張原始證據表的變動，衍生授權交集另計於 `grants`。摘要與異動明細隨快照一起提交。
+4. 採集、統計或發布交易失敗時，保留上次已發布的快照，將本次執行記為 `FAILED`。提交失敗同樣不回傳已回滾的異動摘要。
 
-群組成員、Policy 與 ACL 目標使用 `jsonb_to_recordset` 批次寫入。使用者角色在 PostgreSQL 連接同一快照的 Policy，沿用原有交易和關聯限制。
+## 查詢生命週期
+
+後端先檢查路由權限，再依驗證後的快照 ID 查找已發布資料。前端以 `AbortSignal.any()` 結合工作階段和個別查詢的取消訊號。相同面板重查時取消前次請求，登出時取消整個工作階段。回應寫入畫面前再次確認請求仍有效，避免較慢的舊結果覆寫新選擇。
 
 ## 採集進度與掃描併發
 
